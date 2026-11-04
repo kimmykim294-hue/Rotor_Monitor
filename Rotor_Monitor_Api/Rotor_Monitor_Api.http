@@ -1,0 +1,99 @@
+@host = http://localhost:5098
+
+### Optional manual/admin WO registration (normal ingestion creates it automatically)
+POST {{host}}/work-orders
+Content-Type: application/json
+
+{
+  "workOrder": "36226018852",
+  "model": "PFR0812HE-003BK Q",
+  "targetQty": 2500
+}
+
+### Send one machine result
+POST {{host}}/production-results
+Content-Type: application/json
+
+{
+  "schemaVersion": 1,
+  "processType": "ACTIVE_BALANCE",
+  "operationCode": "ACTIVE_BALANCE",
+  "eventId": "45e17c25-4388-4b20-9151-e19085e63e7f",
+  "resultAt": "2026-10-11T07:42:18.235Z",
+  "machine": {
+    "machineId": "BAL-DS1",
+    "machineName": "DS1",
+    "groupName": "BALANCING",
+    "lineName": "STF_08",
+    "stationName": "BALANCING",
+    "operatorId": "EMP00125",
+    "macAddress": "00-1A-2B-3C-4D-5E"
+  },
+  "production": {
+    "workOrder": "36226018852",
+    "serialNumber": "5D77BCDCCED8C3D54E06302C4CC0A9EDB",
+    "partNo": null,
+    "partName": null
+  },
+  "program": {
+    "subProgram": null,
+    "subProgramVersion": null
+  },
+  "balanceResult": {
+    "result": "PASS",
+    "cycleTimeSeconds": 21.48,
+    "failure": {
+      "code": null,
+      "message": null,
+      "failedStep": null
+    },
+    "measurements": {
+      "P1_mass": 1.82,
+      "P1_Phase": 127.5,
+      "P2_mass": 1.35,
+      "P2_Phase": 245.8,
+      "ST_mass": 0.21,
+      "ST_Phase": 92.4,
+      "Vib1": 0.18,
+      "Vib_p1": 0.11,
+      "Vib2": 0.20,
+      "Vib_p2": 0.12,
+      "RPM_Ref": 4820,
+      "RPM_Max": 4900,
+      "RPM_Min": 4750
+    }
+  },
+  "traceability": {
+    "itemLogId": null,
+    "inlineCkbmId": null,
+    "kpidCkbmId": null,
+    "jigIds": [null, null, null],
+    "pointInspection": null
+  },
+  "source": {
+    "sourceLogId": "261066156406",
+    "testItemFilePath": "10.204.212.22-894A0F0DF8494799E0530CCA940AC604",
+    "logDataFilePath": null
+  }
+}
+
+### Dashboard snapshot
+GET {{host}}/dashboard/overview
+
+### Machine dashboard cards (defaults to the latest 24 hours)
+GET {{host}}/dashboard/machines?from=2026-10-11T00:00:00Z&to=2026-10-12T00:00:00Z
+
+### Production chart grouped by hour
+GET {{host}}/dashboard/production-output?from=2026-10-11T00:00:00Z&to=2026-10-12T00:00:00Z&bucket=hour
+
+### Machine dashboard summary
+GET {{host}}/machines/BAL-DS1/summary?from=2026-10-11T00:00:00Z&to=2026-10-12T00:00:00Z
+
+### Filtered machine result history
+GET {{host}}/machines/BAL-DS1/results?page=1&pageSize=50&result=PASS&shift=DAY&serialNumber=5D77BCDCCED8C3D54E06302C4CC0A9EDB
+
+### WO dashboard summary
+GET {{host}}/work-orders/36226018852/summary
+
+### Filtered WO result history
+GET {{host}}/work-orders/36226018852/results?page=1&pageSize=50&result=FAIL&machineId=BAL-DS1

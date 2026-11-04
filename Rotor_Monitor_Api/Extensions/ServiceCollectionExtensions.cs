@@ -1,0 +1,183 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.IdentityModel.Tokens;
+using Microsoft.OpenApi;
+using Microsoft.AspNetCore.RateLimiting;
+using System.Threading.RateLimiting;
+using System.Security.Cryptography;
+using RotorMonitor.Api.Data;
+using RotorMonitor.Api.Options;
+using RotorMonitor.Api.Services;
+
+namespace RotorMonitor.Api.Extensions;
+
+public static class ServiceCollectionExtensions
+{
+    public static IServiceCollection AddRotorMonitorApi(this IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddProblemDetails();
+        services.AddEndpointsApiExplorer();
+        services.AddSwaggerGen(options =>
+        {
+            options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+            {
+                Type = SecuritySchemeType.Http,
+                Scheme = "bearer",
+                BearerFormat = "JWT",
+                Description = "Paste the access token returned by /auth/login. Do not include 'Bearer '."
+            });
+            options.OperationFilter<BearerSecurityOperationFilter>();
+        });
+        services.AddSignalR();
+        services.AddSingleton<RotorMonitor.Api.Realtime.OverviewSubscriptions>();
+        services.AddHostedService<OverviewBroadcastWorker>();
+        var publicKeyPath = configuration["Authentication:PublicKeyPath"] ?? "Keys/public.key";
+        var resolvedPublicKeyPath = Path.IsPathRooted(publicKeyPath)
+            ? publicKeyPath : Path.Combine(AppContext.BaseDirectory, publicKeyPath);
+        var publicKey = RSA.Create();
+        publicKey.ImportFromPem(File.ReadAllText(resolvedPublicKeyPath));
+        services.AddSingleton(publicKey);
+        services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
+        {
+            options.TokenValidationParameters = new TokenValidationParameters
+            {
+                ValidateIssuerSigningKey = true,
+                IssuerSigningKey = new RsaSecurityKey(publicKey),
+                ValidateIssuer = false,
+                ValidateAudience = false,
+                ValidateLifetime = true,
+                ClockSkew = TimeSpan.FromMinutes(1),
+                NameClaimType = "unique_name",
+                RoleClaimType = "role"
+            };
+            options.Events = new JwtBearerEvents
+            {
+                OnMessageReceived = context =>
+                {
+                    var token = context.Request.Query["access_token"].FirstOrDefault();
+                    if (!string.IsNullOrEmpty(token) && context.HttpContext.Request.Path.StartsWithSegments("/hubs"))
+                        context.Token = token;
+                    return Task.CompletedTask;
+                }
+            };
+        });
+        services.AddAuthorization(options =>
+        {
+            options.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build();
+            foreach (var permission in PermissionCatalog.All)
+                options.AddPolicy(permission, policy => policy.RequireAuthenticatedUser()
+                    .RequireAssertion(context => PermissionClaims.HasPermission(context.User, permission)));
+        });
+        services.Configure<ShiftScheduleOptions>(configuration.GetSection(ShiftScheduleOptions.SectionName));
+        services.Configure<RetentionOptions>(configuration.GetSection(RetentionOptions.SectionName));
+        services.Configure<TimeOptions>(configuration.GetSection(TimeOptions.SectionName));
+        services.Configure<WorkOrderApiOptions>(configuration.GetSection(WorkOrderApiOptions.SectionName));
+        services.Configure<MesArchiveOptions>(configuration.GetSection(MesArchiveOptions.SectionName));
+        services.AddOptions<PerformanceOptions>()
+            .Bind(configuration.GetSection(PerformanceOptions.SectionName))
+            .Validate(x => x.DbContextPoolSize is >= 16 and <= 1024, "DbContextPoolSize must be 16-1024.")
+            .Validate(x => x.DatabaseCommandTimeoutSeconds is >= 5 and <= 300, "DatabaseCommandTimeoutSeconds must be 5-300.")
+            .Validate(x => x.BatchParallelism is >= 1 and <= 32, "BatchParallelism must be 1-32.")
+            .Validate(x => x.RequestTimeoutSeconds is >= 5 and <= 300, "RequestTimeoutSeconds must be 5-300.")
+            .Validate(x => x.BatchRequestTimeoutSeconds is >= 30 and <= 900, "BatchRequestTimeoutSeconds must be 30-900.")
+            .Validate(x => x.IngestionPermitLimit is >= 1 and <= 2000, "IngestionPermitLimit must be 1-2000.")
+            .Validate(x => x.IngestionQueueLimit is >= 0 and <= 10000, "IngestionQueueLimit must be 0-10000.")
+            .Validate(x => x.DashboardPermitLimit is >= 1 and <= 1000, "DashboardPermitLimit must be 1-1000.")
+            .Validate(x => x.DashboardQueueLimit is >= 0 and <= 5000, "DashboardQueueLimit must be 0-5000.")
+            .ValidateOnStart();
+        services.AddMemoryCache();
+        services.AddSingleton<PerformanceMetrics>();
+        services.AddSingleton<PerformanceDbCommandInterceptor>();
+        services.AddResponseCompression();
+        var performance = configuration.GetSection(PerformanceOptions.SectionName).Get<PerformanceOptions>() ?? new();
+        services.AddRequestTimeouts(options =>
+        {
+            options.DefaultPolicy = new Microsoft.AspNetCore.Http.Timeouts.RequestTimeoutPolicy
+            {
+                Timeout = TimeSpan.FromSeconds(performance.RequestTimeoutSeconds)
+            };
+            options.AddPolicy("batch", TimeSpan.FromSeconds(performance.BatchRequestTimeoutSeconds));
+        });
+        services.AddRateLimiter(options =>
+        {
+            options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+            options.AddPolicy("ingestion", context => RateLimitPartition.GetConcurrencyLimiter(
+                context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                _ => new ConcurrencyLimiterOptions
+                {
+                    PermitLimit = performance.IngestionPermitLimit,
+                    QueueLimit = performance.IngestionQueueLimit,
+                    QueueProcessingOrder = QueueProcessingOrder.OldestFirst
+                }));
+            options.AddPolicy("dashboard", context => RateLimitPartition.GetConcurrencyLimiter(
+                context.User.Identity?.Name ?? context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                _ => new ConcurrencyLimiterOptions
+                {
+                    PermitLimit = performance.DashboardPermitLimit,
+                    QueueLimit = performance.DashboardQueueLimit,
+                    QueueProcessingOrder = QueueProcessingOrder.OldestFirst
+                }));
+        });
+        services.AddSingleton(TimeProvider.System);
+        services.AddScoped<ShiftResolver>();
+        services.AddScoped<ProductionResultService>();
+        services.AddScoped<WorkOrderService>();
+        services.AddScoped<WorkOrderAutoProvisionService>();
+        services.AddScoped<MachineRegistrationService>();
+        services.AddScoped<MachineService>();
+        services.AddScoped<MachineProductionHistoryService>();
+        services.AddScoped<MachineActivityTimelineService>();
+        services.AddScoped<ResultQueryService>();
+        services.AddScoped<DashboardQueryService>();
+        services.AddScoped<ProductionHourlySummaryService>();
+        services.AddScoped<ProductionIssueService>();
+        services.AddScoped<MesArchiveService>();
+        services.AddHostedService<RetentionWorker>();
+        services.AddHostedService<ProductionIssueWorker>();
+        services.AddHttpClient<ExternalWorkOrderClient>((provider, client) =>
+        {
+            var options = provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<WorkOrderApiOptions>>().Value;
+            client.BaseAddress = new Uri(options.BaseUrl, UriKind.Absolute);
+            client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
+        });
+        services.AddHttpClient("MesAuthentication", (provider, client) =>
+        {
+            var options = provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<MesArchiveOptions>>().Value;
+            client.BaseAddress = new Uri(options.AuthenticationBaseUrl, UriKind.Absolute);
+            client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
+            client.MaxResponseContentBufferSize = options.MaximumResponseMegabytes * 1024L * 1024L;
+        });
+        services.AddHttpClient("MesData", (provider, client) =>
+        {
+            var options = provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<MesArchiveOptions>>().Value;
+            client.BaseAddress = new Uri(options.DataBaseUrl, UriKind.Absolute);
+            client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
+            client.MaxResponseContentBufferSize = options.MaximumResponseMegabytes * 1024L * 1024L;
+        });
+        services.AddHttpClient("AuthApi", client =>
+        {
+            client.BaseAddress = new Uri(configuration["Authentication:ApiBaseUrl"] ?? "http://10.204.212.28:15000/");
+            client.Timeout = TimeSpan.FromSeconds(10);
+        });
+        services.AddHttpClient("AccountProfileApi", client =>
+        {
+            client.BaseAddress = new Uri(configuration["Authentication:ApiBaseUrl"] ?? "http://10.204.212.28:15000/");
+            client.Timeout = TimeSpan.FromSeconds(3);
+            client.MaxResponseContentBufferSize = 2 * 1024 * 1024;
+        });
+        var rotorMonitorConnection = configuration.GetConnectionString("RotorMonitor");
+        if (string.IsNullOrWhiteSpace(rotorMonitorConnection))
+            throw new InvalidOperationException(
+                "ConnectionStrings:RotorMonitor is required. Set the ConnectionStrings__RotorMonitor environment variable.");
+        services.AddDbContextPool<RotorMonitorDbContext>((provider, options) =>
+            options.UseNpgsql(rotorMonitorConnection, npgsql =>
+                    npgsql.CommandTimeout(performance.DatabaseCommandTimeoutSeconds))
+                .AddInterceptors(provider.GetRequiredService<PerformanceDbCommandInterceptor>()),
+            performance.DbContextPoolSize);
+        var allowedOrigins = configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
+        services.AddCors(options => options.AddDefaultPolicy(policy =>
+            policy.WithOrigins(allowedOrigins).AllowAnyHeader().AllowAnyMethod().AllowCredentials()));
+        return services;
+    }
+}

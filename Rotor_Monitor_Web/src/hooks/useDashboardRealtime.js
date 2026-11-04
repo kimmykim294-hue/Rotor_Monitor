@@ -1,0 +1,135 @@
+import { useEffect, useRef, useState } from 'react'
+import * as signalR from '@microsoft/signalr'
+import { apiBaseUrl } from '../api/rotorApi.js'
+import { auth } from '../auth.js'
+
+function isAuthenticationFailure(error) {
+  return error?.statusCode === 401 || error?.statusCode === 403 || /\b(?:401|403)\b/.test(error?.message || '')
+}
+
+function isTokenExpired() {
+  try {
+    const payload = auth.token().split('.')[1]
+    if (!payload) return false
+    const claims = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')))
+    return Number.isFinite(claims.exp) && Date.now() >= claims.exp * 1000 + 60000
+  } catch {
+    return false
+  }
+}
+
+export function useDashboardRealtime(enabled = true) {
+  const [revision, setRevision] = useState(0)
+  const [transport, setTransport] = useState(null)
+  const [machineRevisions, setMachineRevisions] = useState({})
+  const [workOrderRevisions, setWorkOrderRevisions] = useState({})
+  const [machineStates, setMachineStates] = useState({})
+  const [statusRevision, setStatusRevision] = useState(0)
+  const [connected, setConnected] = useState(false)
+  const refreshTimer = useRef(null)
+  const stateTimer = useRef(null)
+  const pendingMachines = useRef(new Set())
+  const pendingWorkOrders = useRef(new Set())
+  const pendingStates = useRef({})
+  const knownStatuses = useRef({})
+  const knownHeartbeats = useRef({})
+  const pendingStatusChange = useRef(false)
+
+  useEffect(() => {
+    if (!enabled) return undefined
+    let disposed = false
+    let retryTimer = null
+    let retryDelay = 5000
+    const connection = new signalR.HubConnectionBuilder()
+      .withUrl(`${apiBaseUrl}/hubs/dashboard`, { accessTokenFactory: () => auth.token() })
+      .withAutomaticReconnect({
+        nextRetryDelayInMilliseconds: context => {
+          if (!auth.token() || isTokenExpired() || isAuthenticationFailure(context.retryReason)) return null
+          return [2000, 5000, 15000, 30000][context.previousRetryCount] ?? null
+        },
+      })
+      .configureLogging(signalR.LogLevel.Warning)
+      .build()
+    const resultChanged = payload => {
+      if (payload?.machineId) pendingMachines.current.add(payload.machineId)
+      if (payload?.workOrder) pendingWorkOrders.current.add(payload.workOrder)
+      if (refreshTimer.current !== null) return
+      refreshTimer.current = window.setTimeout(() => {
+        refreshTimer.current = null
+        const machines = [...pendingMachines.current]
+        const workOrders = [...pendingWorkOrders.current]
+        pendingMachines.current.clear()
+        pendingWorkOrders.current.clear()
+        setRevision(value => value + 1)
+        if (machines.length) setMachineRevisions(current => Object.fromEntries([...Object.entries(current), ...machines.map(id => [id, (current[id] || 0) + 1])]))
+        if (workOrders.length) setWorkOrderRevisions(current => Object.fromEntries([...Object.entries(current), ...workOrders.map(id => [id, (current[id] || 0) + 1])]))
+      }, 2000)
+    }
+    const stateChanged = payload => {
+      if (!payload?.machineId) return
+      const signature = `${payload.status || ''}\u0000${payload.message || ''}`
+      const heartbeatTime = Date.parse(payload.lastHeartbeatAt || '')
+      const previousTime = knownHeartbeats.current[payload.machineId] || 0
+      if (Number.isFinite(heartbeatTime) && heartbeatTime <= previousTime) return
+      const changed = knownStatuses.current[payload.machineId] !== signature
+      if (!changed && Number.isFinite(heartbeatTime) && heartbeatTime - previousTime < 30000) return
+      knownStatuses.current[payload.machineId] = signature
+      if (Number.isFinite(heartbeatTime)) knownHeartbeats.current[payload.machineId] = heartbeatTime
+      if (changed) pendingStatusChange.current = true
+      pendingStates.current[payload.machineId] = payload
+      if (stateTimer.current !== null) return
+      stateTimer.current = window.setTimeout(() => {
+        stateTimer.current = null
+        const updates = pendingStates.current
+        pendingStates.current = {}
+        setMachineStates(current => ({ ...current, ...updates }))
+        if (pendingStatusChange.current) {
+          pendingStatusChange.current = false
+          setStatusRevision(value => value + 1)
+        }
+      }, 300)
+    }
+    connection.on('ProductionResultReceived', resultChanged)
+    connection.on('MachineStateChanged', stateChanged)
+    connection.onreconnecting(() => setConnected(false))
+    connection.onreconnected(() => {
+      retryDelay = 5000
+      setConnected(true)
+      connection.invoke('SubscribeProductionEvents').catch(() => {})
+    })
+    const scheduleRetry = error => {
+      if (disposed) return
+      setConnected(false)
+      if (!auth.token() || isTokenExpired() || isAuthenticationFailure(error)) {
+        if (auth.token()) auth.clear()
+        return
+      }
+      window.clearTimeout(retryTimer)
+      retryTimer = window.setTimeout(start, retryDelay + Math.random() * 1000)
+      retryDelay = Math.min(retryDelay * 2, 60000)
+    }
+    const start = async () => {
+      if (disposed || connection.state !== signalR.HubConnectionState.Disconnected) return
+      try {
+        await connection.start()
+        connection.invoke('SubscribeProductionEvents').catch(() => {})
+        if (!disposed) { retryDelay = 5000; setTransport(connection); setConnected(true) }
+      } catch (error) {
+        scheduleRetry(error)
+      }
+    }
+    connection.onclose(scheduleRetry)
+    start()
+    return () => {
+      disposed = true
+      window.clearTimeout(retryTimer)
+      window.clearTimeout(refreshTimer.current)
+      window.clearTimeout(stateTimer.current)
+      refreshTimer.current = null
+      stateTimer.current = null
+      connection.stop()
+    }
+  }, [enabled])
+
+  return { revision, transport, machineRevisions, workOrderRevisions, machineStates, statusRevision, connected }
+}

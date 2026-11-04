@@ -1,0 +1,38 @@
+import { useSyncExternalStore } from 'react'
+
+const changed = 'rotor:navigate'
+function subscribe(listener) {
+  window.addEventListener('popstate', listener)
+  window.addEventListener(changed, listener)
+  return () => {
+    window.removeEventListener('popstate', listener)
+    window.removeEventListener(changed, listener)
+  }
+}
+export function navigate(path, { replace = false } = {}) {
+  if (path === window.location.pathname) return
+  window.history[replace ? 'replaceState' : 'pushState'](
+    { rotorFrom: window.location.pathname }, '', path,
+  )
+  window.dispatchEvent(new Event(changed))
+  window.scrollTo(0, 0)
+}
+export function useRoute() {
+  return useSyncExternalStore(subscribe, () => window.location.pathname)
+}
+export function parseRoute(path) {
+  if (/^\/balance\/retention\/?$/.test(path)) return { systemKey: 'balance', page: 'retention', id: null }
+  const pageMatch = /^\/(balance|magnet)\/(overview|machines|query-wo|trace|issues)\/?$/.exec(path)
+  const machineMatch = /^\/(balance|magnet)\/machine\/([^/]+)\/?$/.exec(path)
+  const machineHistoryMatch = /^\/(balance|magnet)\/machine\/([^/]+)\/production-history\/?$/.exec(path)
+  const machineResultsMatch = /^\/(balance|magnet)\/machine\/([^/]+)\/results\/?$/.exec(path)
+  const recordMatch = /^\/(balance|magnet)\/record\/([^/]+)\/?$/.exec(path)
+  if (!pageMatch && !machineMatch && !machineHistoryMatch && !machineResultsMatch && !recordMatch) return null
+  try {
+    if (recordMatch) return { systemKey: recordMatch[1], page: 'record', id: decodeURIComponent(recordMatch[2]) }
+    if (machineHistoryMatch) return { systemKey: machineHistoryMatch[1], page: 'machine-history', id: decodeURIComponent(machineHistoryMatch[2]) }
+    if (machineResultsMatch) return { systemKey: machineResultsMatch[1], page: 'machine-results', id: decodeURIComponent(machineResultsMatch[2]) }
+    if (machineMatch) return { systemKey: machineMatch[1], page: 'machine', id: decodeURIComponent(machineMatch[2]) }
+    return { systemKey: pageMatch[1], page: pageMatch[2], id: null }
+  } catch { return null }
+}

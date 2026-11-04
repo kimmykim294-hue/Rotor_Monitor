@@ -1,0 +1,286 @@
+using System.Text.Json;
+using System.Text;
+using Microsoft.EntityFrameworkCore;
+using RotorMonitor.Api.Contracts;
+using RotorMonitor.Api.Data;
+using RotorMonitor.Api.Domain;
+using RotorMonitor.Api.Validation;
+
+namespace RotorMonitor.Api.Services;
+
+public sealed class ResultQueryService(RotorMonitorDbContext db)
+{
+    public static string? Validate(ResultQueryParameters parameters)
+    {
+        if (parameters.Page < 1) return "page must be greater than zero.";
+        if (parameters.PageSize is < 1 or > 100) return "pageSize must be between 1 and 100.";
+        if (!string.IsNullOrWhiteSpace(parameters.Cursor) && !TryDecodeCursor(parameters.Cursor, out _, out _))
+            return "cursor is invalid.";
+        if (parameters.From is { } from && !UtcTimestampValidator.IsUtc(from))
+            return "from must be a UTC timestamp ending with Z.";
+        if (parameters.To is { } to && !UtcTimestampValidator.IsUtc(to))
+            return "to must be a UTC timestamp ending with Z.";
+        if (parameters.From > parameters.To) return "from must be earlier than or equal to to.";
+        if (!string.IsNullOrWhiteSpace(parameters.Result) &&
+            parameters.Result.Trim().ToUpperInvariant() is not ("PASS" or "FAIL"))
+            return "result must be PASS or FAIL.";
+        if (parameters.Search?.Trim().Length > 200)
+            return "search must be at most 200 characters.";
+        if (parameters.Sort is not null && parameters.Sort.Trim().ToLowerInvariant() is not ("newest" or "oldest"))
+            return "sort must be newest or oldest.";
+        return null;
+    }
+
+    public async Task<object?> GetByEventIdAsync(Guid eventId, CancellationToken cancellationToken)
+    {
+        var x = await db.ProductionResultEvents.AsNoTracking().Include(x => x.BalanceDetails)
+            .SingleOrDefaultAsync(x => x.EventId == eventId, cancellationToken);
+        return x is null ? null : ToDetail(x);
+    }
+
+    public Task<object> GetByWorkOrderAsync(
+        string workOrder,
+        ResultQueryParameters parameters,
+        CancellationToken cancellationToken) =>
+        GetPagedAsync(parameters, cancellationToken, workOrder: workOrder);
+
+    public Task<object> GetAllAsync(
+        ResultQueryParameters parameters,
+        CancellationToken cancellationToken) =>
+        GetPagedAsync(parameters, cancellationToken);
+
+    public Task<object> GetByMachineAsync(
+        string machineId,
+        ResultQueryParameters parameters,
+        CancellationToken cancellationToken) =>
+        GetPagedAsync(parameters, cancellationToken, machineId: machineId);
+
+    private async Task<object> GetPagedAsync(
+        ResultQueryParameters parameters,
+        CancellationToken cancellationToken,
+        string? workOrder = null,
+        string? machineId = null)
+    {
+        var query = ApplyFilters(db.ProductionResultEvents.AsNoTracking()
+            .Where(x => x.Disposition == "PRODUCTION"), parameters);
+        if (!string.IsNullOrWhiteSpace(workOrder))
+            query = query.Where(x => x.WorkOrder == workOrder);
+        if (!string.IsNullOrWhiteSpace(machineId))
+            query = query.Where(x => x.MachineId == machineId);
+
+        var oldestFirst = string.Equals(parameters.Sort?.Trim(), "oldest", StringComparison.OrdinalIgnoreCase);
+        // Exact COUNT(*) is intentionally opt-in. On multi-million-row histories it can
+        // cost more than fetching the cursor page itself.
+        int? total = parameters.IncludeTotal == true
+            ? await query.CountAsync(cancellationToken)
+            : null;
+
+        if (!string.IsNullOrWhiteSpace(parameters.Cursor) &&
+            TryDecodeCursor(parameters.Cursor, out var cursorAt, out var cursorId))
+            query = oldestFirst
+                ? query.Where(x => x.ResultAt > cursorAt || (x.ResultAt == cursorAt && x.Id > cursorId))
+                : query.Where(x => x.ResultAt < cursorAt || (x.ResultAt == cursorAt && x.Id < cursorId));
+
+        var ordered = oldestFirst
+            ? query.OrderBy(x => x.ResultAt).ThenBy(x => x.Id)
+            : query.OrderByDescending(x => x.ResultAt).ThenByDescending(x => x.Id);
+        var rows = await ordered
+            .Skip(string.IsNullOrWhiteSpace(parameters.Cursor)
+                ? (parameters.Page - 1) * parameters.PageSize
+                : 0)
+            .Take(parameters.PageSize + 1)
+            .Select(x => new
+            {
+                x.Id,
+                x.EventId,
+                x.ProcessType,
+                x.OperationCode,
+                x.MachineId,
+                x.MachineName,
+                x.WorkOrder,
+                Model = db.WorkOrders.Where(workOrder => workOrder.WorkOrderNumber == x.WorkOrder)
+                    .Select(workOrder => workOrder.Model).FirstOrDefault(),
+                x.SerialNumber,
+                x.AttemptNo,
+                x.Result,
+                x.Disposition,
+                x.OperatorId,
+                x.ResultAt,
+                x.ReceivedAt,
+                x.Shift,
+                x.CycleTimeSeconds,
+                x.FailureCode,
+                x.SubProgram,
+                x.SubProgramVersion,
+                x.PartNo,
+                x.PartName
+            }).ToListAsync(cancellationToken);
+        var hasMore = rows.Count > parameters.PageSize;
+        var items = rows.Take(parameters.PageSize).Select(x => new
+        {
+            x.EventId,
+            x.ProcessType,
+            x.OperationCode,
+            x.MachineId,
+            x.MachineName,
+            x.WorkOrder,
+            x.Model,
+            x.SerialNumber,
+            x.AttemptNo,
+            x.Result,
+            x.Disposition,
+            x.OperatorId,
+            x.ResultAt,
+            x.ReceivedAt,
+            x.Shift,
+            x.CycleTimeSeconds,
+            x.FailureCode,
+            x.SubProgram,
+            x.SubProgramVersion,
+            x.PartNo,
+            x.PartName
+        }).ToList();
+        var last = rows.Take(parameters.PageSize).LastOrDefault();
+
+        return new
+        {
+            page = parameters.Page,
+            pageSize = parameters.PageSize,
+            total,
+            totalPages = total.HasValue ? (int)Math.Ceiling(total.Value / (double)parameters.PageSize) : (int?)null,
+            hasMore,
+            nextCursor = hasMore && last is not null ? EncodeCursor(last.ResultAt, last.Id) : null,
+            items
+        };
+    }
+
+    private static string EncodeCursor(DateTimeOffset resultAt, long id) =>
+        Convert.ToBase64String(Encoding.UTF8.GetBytes($"{resultAt.UtcTicks}:{id}"))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    private static bool TryDecodeCursor(string value, out DateTimeOffset resultAt, out long id)
+    {
+        resultAt = default;
+        id = default;
+        try
+        {
+            var base64 = value.Replace('-', '+').Replace('_', '/');
+            base64 = base64.PadRight(base64.Length + (4 - base64.Length % 4) % 4, '=');
+            var parts = Encoding.UTF8.GetString(Convert.FromBase64String(base64)).Split(':');
+            return parts.Length == 2 && long.TryParse(parts[0], out var ticks) &&
+                long.TryParse(parts[1], out id) &&
+                (resultAt = new DateTimeOffset(ticks, TimeSpan.Zero)) != default;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    private static IQueryable<ProductionResultEvent> ApplyFilters(
+        IQueryable<ProductionResultEvent> query,
+        ResultQueryParameters parameters)
+    {
+        if (parameters.From is { } from) query = query.Where(x => x.ResultAt >= from);
+        if (parameters.To is { } to) query = query.Where(x => x.ResultAt <= to);
+        if (!string.IsNullOrWhiteSpace(parameters.Result))
+        {
+            var result = parameters.Result.Trim().ToUpperInvariant();
+            query = query.Where(x => x.Result == result);
+        }
+        if (!string.IsNullOrWhiteSpace(parameters.SerialNumber))
+        {
+            var serialNumber = parameters.SerialNumber.Trim();
+            query = query.Where(x => x.SerialNumber == serialNumber);
+        }
+        if (!string.IsNullOrWhiteSpace(parameters.WorkOrder))
+        {
+            var workOrder = parameters.WorkOrder.Trim();
+            query = query.Where(x => x.WorkOrder == workOrder);
+        }
+        if (!string.IsNullOrWhiteSpace(parameters.MachineId))
+        {
+            var machineId = parameters.MachineId.Trim();
+            query = query.Where(x => x.MachineId == machineId);
+        }
+        if (!string.IsNullOrWhiteSpace(parameters.ProcessType))
+        {
+            var processType = ProductionProcesses.Normalize(parameters.ProcessType);
+            query = query.Where(x => x.ProcessType == processType);
+        }
+        if (!string.IsNullOrWhiteSpace(parameters.OperationCode))
+        {
+            var operationCode = parameters.OperationCode.Trim().ToUpperInvariant();
+            query = query.Where(x => x.OperationCode == operationCode);
+        }
+        if (!string.IsNullOrWhiteSpace(parameters.Shift))
+        {
+            var shift = parameters.Shift.Trim().ToUpperInvariant();
+            query = query.Where(x => x.Shift == shift);
+        }
+        if (!string.IsNullOrWhiteSpace(parameters.Search))
+        {
+            var search = parameters.Search.Trim();
+            query = query.Where(x => x.SerialNumber == search || x.MachineId == search || x.WorkOrder == search);
+        }
+        return query;
+    }
+
+    private static object ToDetail(ProductionResultEvent x) => new
+    {
+        x.EventId,
+        x.SchemaVersion,
+        x.ProcessType,
+        x.OperationCode,
+        x.ResultAt,
+        x.SentAt,
+        x.ReceivedAt,
+        x.Disposition,
+        machine = new
+        {
+            x.MachineId,
+            x.MachineName,
+            x.GroupName,
+            x.LineName,
+            x.StationName,
+            x.OperatorId,
+            x.MacAddress
+        },
+        production = new { x.WorkOrder, x.SerialNumber, x.PartNo, x.PartName, x.AttemptNo, x.Shift },
+        program = new { x.SubProgram, x.SubProgramVersion },
+        balanceResult = new
+        {
+            x.Result,
+            x.CycleTimeSeconds,
+            failure = new
+            {
+                code = x.FailureCode,
+                message = x.FailureMessage,
+                failedStep = x.FailedStep
+            },
+            measurements = new MeasurementsPayload(
+                x.BalanceDetails?.P1Mass,
+                x.BalanceDetails?.P1Phase,
+                x.BalanceDetails?.P2Mass,
+                x.BalanceDetails?.P2Phase,
+                x.BalanceDetails?.StMass,
+                x.BalanceDetails?.StPhase,
+                x.BalanceDetails?.Vib1,
+                x.BalanceDetails?.VibP1,
+                x.BalanceDetails?.Vib2,
+                x.BalanceDetails?.VibP2,
+                x.BalanceDetails?.RpmRef,
+                x.BalanceDetails?.RpmMax,
+                x.BalanceDetails?.RpmMin)
+        },
+        traceability = new
+        {
+            x.ItemLogId,
+            x.InlineCkbmId,
+            x.KpidCkbmId,
+            jigIds = JsonSerializer.Deserialize<JsonElement>(x.JigIdsJson),
+            x.PointInspection
+        },
+        source = new { x.SourceLogId, x.TestItemFilePath, x.LogDataFilePath }
+    };
+}

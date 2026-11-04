@@ -1,0 +1,85 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using RotorMonitor.Api.Data;
+using RotorMonitor.Api.Options;
+
+namespace RotorMonitor.Api.Services;
+
+public sealed class ProductionHourlySummaryService(
+    RotorMonitorDbContext db,
+    IOptions<TimeOptions> timeOptions)
+{
+    private readonly TimeZoneInfo _plantTimeZone = ResolveTimeZone(timeOptions.Value.PlantTimeZoneId);
+
+    public Task RecordAttemptAsync(
+        DateTimeOffset resultAt,
+        string machineId,
+        string workOrder,
+        string processType,
+        string operationCode,
+        string result,
+        decimal? cycleTimeSeconds,
+        decimal? rpm,
+        DateTimeOffset updatedAt,
+        CancellationToken cancellationToken)
+    {
+        var bucketStart = GetBucketStart(resultAt);
+        var pass = result == "PASS" ? 1 : 0;
+        var fail = result == "FAIL" ? 1 : 0;
+        var cycleTotal = cycleTimeSeconds ?? 0;
+        var cycleSamples = cycleTimeSeconds.HasValue ? 1 : 0;
+        var rpmTotal = rpm ?? 0;
+        var rpmSamples = rpm.HasValue ? 1 : 0;
+        return db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO production_hourly_summaries
+                ("BucketStart", "MachineId", "WorkOrder", "ProcessType", "OperationCode", "PassAttempts", "FailAttempts",
+                 "Output", "CycleTimeTotalSeconds", "CycleTimeSamples", "RpmTotal", "RpmSamples", "UpdatedAt")
+            VALUES ({bucketStart}, {machineId}, {workOrder}, {processType}, {operationCode}, {pass}, {fail}, 0,
+                    {cycleTotal}, {cycleSamples}, {rpmTotal}, {rpmSamples}, {updatedAt})
+            ON CONFLICT ("BucketStart", "MachineId", "WorkOrder", "ProcessType", "OperationCode") DO UPDATE SET
+                "PassAttempts" = production_hourly_summaries."PassAttempts" + EXCLUDED."PassAttempts",
+                "FailAttempts" = production_hourly_summaries."FailAttempts" + EXCLUDED."FailAttempts",
+                "CycleTimeTotalSeconds" = production_hourly_summaries."CycleTimeTotalSeconds" + EXCLUDED."CycleTimeTotalSeconds",
+                "CycleTimeSamples" = production_hourly_summaries."CycleTimeSamples" + EXCLUDED."CycleTimeSamples",
+                "RpmTotal" = production_hourly_summaries."RpmTotal" + EXCLUDED."RpmTotal",
+                "RpmSamples" = production_hourly_summaries."RpmSamples" + EXCLUDED."RpmSamples",
+                "UpdatedAt" = EXCLUDED."UpdatedAt";
+            """, cancellationToken);
+    }
+
+    public Task AdjustOutputAsync(
+        DateTimeOffset resultAt,
+        string machineId,
+        string workOrder,
+        string processType,
+        string operationCode,
+        int delta,
+        DateTimeOffset updatedAt,
+        CancellationToken cancellationToken)
+    {
+        var bucketStart = GetBucketStart(resultAt);
+        return db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO production_hourly_summaries
+                ("BucketStart", "MachineId", "WorkOrder", "ProcessType", "OperationCode", "PassAttempts", "FailAttempts",
+                 "Output", "CycleTimeTotalSeconds", "CycleTimeSamples", "RpmTotal", "RpmSamples", "UpdatedAt")
+            VALUES ({bucketStart}, {machineId}, {workOrder}, {processType}, {operationCode}, 0, 0, {delta}, 0, 0, 0, 0, {updatedAt})
+            ON CONFLICT ("BucketStart", "MachineId", "WorkOrder", "ProcessType", "OperationCode") DO UPDATE SET
+                "Output" = GREATEST(0, production_hourly_summaries."Output" + EXCLUDED."Output"),
+                "UpdatedAt" = EXCLUDED."UpdatedAt";
+            """, cancellationToken);
+    }
+
+    private DateTimeOffset GetBucketStart(DateTimeOffset value)
+    {
+        var local = TimeZoneInfo.ConvertTime(value, _plantTimeZone);
+        var localHour = new DateTimeOffset(
+            local.Year, local.Month, local.Day, local.Hour, 0, 0, local.Offset);
+        return localHour.ToUniversalTime();
+    }
+
+    private static TimeZoneInfo ResolveTimeZone(string id)
+    {
+        try { return TimeZoneInfo.FindSystemTimeZoneById(id); }
+        catch (TimeZoneNotFoundException) { return TimeZoneInfo.FindSystemTimeZoneById("SE Asia Standard Time"); }
+    }
+}

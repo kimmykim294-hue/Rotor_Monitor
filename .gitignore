@@ -1,0 +1,12 @@
+**/bin/
+**/obj/
+**/dist/
+**/node_modules/
+.env
+.env.*
+.nuget/
+.verify-build/
+.verify-*/
+.tmp/
+publish/
+appsettings.Production.json

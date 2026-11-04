@@ -1,0 +1,74 @@
+import { Icon, ProductionChart, RecentLogs } from '../components/Dashboard.jsx'
+import { systems } from '../data/dashboardData.js'
+import { toLogRow } from '../api/rotorApi.js'
+import { navigate } from '../useRoute.js'
+import { summarizeAlarmReason } from '../utils/machineStatus.js'
+
+const machineStatuses=['Online','Offline','Idle','Maintenance','CALCULATE','Alarm']
+const statusColors={Online:'#16865f',Offline:'#8995a5',Idle:'#3b82f6',Maintenance:'#e79a34',CALCULATE:'#8b5cf6',Alarm:'#d14343'}
+
+function FleetStatusChart({machines,summary,live}){
+ const counts=summary?{Online:summary.online,Offline:summary.offline,Idle:summary.idle,Maintenance:summary.maintenance,CALCULATE:summary.calculate,Alarm:summary.alarm}:Object.fromEntries(machineStatuses.map(status=>[status,machines.filter(m=>m.status===status).length]))
+ const statuses=machineStatuses.map(status=>({status,count:counts[status]})).filter(x=>x.count)
+ let cursor=0
+ const actualTotal=summary?.total??machines.length
+ const total=Math.max(actualTotal,1)
+ const stops=statuses.length?statuses.map(item=>{const start=cursor;cursor+=item.count/total*100;return `${statusColors[item.status]} ${start}% ${cursor}%`}).join(','):'#dfe5ec 0 100%'
+ return <article className="visual-panel fleet-chart"><div className="visual-heading"><div><h2>Machine Status</h2><p>Latest machine state</p></div><span className="chart-live"><i/>{live?'LIVE':'SNAPSHOT'}</span></div><div className="fleet-chart-body"><div className="fleet-donut" style={{background:`conic-gradient(${stops})`}}><div><strong>{actualTotal}</strong><span>TOTAL M/C</span></div></div><div className="fleet-legend">{statuses.map(item=><div key={item.status}><i style={{background:statusColors[item.status]}}/><span>{item.status}</span><strong>{item.count}</strong><small>{Math.round(item.count/total*100)}%</small></div>)}</div></div><div className="fleet-summary"><span><b>{counts.Online}</b> Online</span><span><b>{counts.Offline}</b> Offline</span><span><b>{counts.Idle}</b> Idle</span><span><b>{counts.Maintenance}</b> Maintenance</span><span><b>{counts.CALCULATE || 0}</b> CALCULATE</span><span><b>{counts.Alarm}</b> Alarm</span></div></article>
+}
+
+function OutputByMachineChart({machines,openMachine}){
+ const max=Math.max(...machines.map(m=>m.output),1)
+ return <article className="visual-panel output-bars"><div className="visual-heading"><div><h2>Output by Machine</h2><p>5 most recently active machines · selected period</p></div><span className="chart-unit">PCS</span></div><div className="bar-scale"><span>0</span><span>{Math.round(max/2).toLocaleString()}</span><span>{max.toLocaleString()}</span></div><div className="bar-list">{machines.map(m=><button key={m.id} onClick={()=>openMachine(m.id)}><span className="bar-label"><strong>{m.name}</strong><small>{m.id}</small></span><span className="bar-track"><i style={{width:`${m.output/max*100}%`}}><em>{m.output.toLocaleString()}</em></i></span><span className={'bar-state '+m.status.toLowerCase()}><i/>{m.status}</span></button>)}</div></article>
+}
+
+function RunningWorkOrdersChart({items=[]}){
+ return <article className="visual-panel output-bars work-order-bars"><div className="visual-heading"><div><h2>Running Work Orders</h2><p>Current cumulative PASS output against each WO target</p></div><span className="chart-unit">{items.length} WO</span></div>{items.length===0?<div className="work-order-empty">No work orders are currently running.</div>:<div className="bar-list work-order-list">{items.map(item=>{const progress=Math.min(100,Math.max(0,Number(item.progressPercent||0)));return <button key={item.workOrder} onClick={()=>navigate(`/balance/query-wo?workOrder=${encodeURIComponent(item.workOrder)}`)}><span className="bar-label"><strong>{item.workOrder}</strong><small>{item.model||'Model not supplied'}</small></span><span className="bar-track"><i style={{width:`${progress}%`}}><em>{progress.toFixed(1)}%</em></i></span><span className="wo-bar-output"><strong>{Number(item.actualQty||0).toLocaleString()}</strong><small>/ {Number(item.targetQty||0).toLocaleString()} pcs</small></span><span className="bar-state running"><i/>{item.machineCount} M/C</span></button>})}</div>}</article>
+}
+
+function MachineLoadChart({machines,system,openMachine}){
+ const target=system===systems.balance?5000:40
+ return <article className="visual-panel load-chart"><div className="visual-heading"><div><h2>Machine Load</h2><p>5 most recently active machines · average RPM</p></div><span className="chart-unit">%</span></div><div className="load-gauges">{machines.map(m=>{const value=Math.min(100,Math.round(m.speed/target*100));return <button key={m.id} onClick={()=>openMachine(m.id)}><span className={'mini-gauge '+m.status.toLowerCase()} style={{'--load':`${value}%`}}><i><strong>{value}</strong><small>%</small></i></span><b>{m.name}</b><small>{m.speed.toLocaleString()} {system===systems.balance?'RPM':'pcs/min'}</small></button>})}</div></article>
+}
+
+function Overview({system,systemKey,machines,overview,live=false,outputSeries,recentResults,loading,error,openMachine,openRecord,days=1,onDaysChange}){
+ const statusSummary=overview?.machineStatus
+ const running=statusSummary?.online??machines.filter(m=>m.status==='Online').length
+ const offline=statusSummary?.offline??machines.filter(m=>m.status==='Offline').length
+ const idle=statusSummary?.idle??machines.filter(m=>m.status==='Idle').length
+ const maintenance=statusSummary?.maintenance??machines.filter(m=>m.status==='Maintenance').length
+ const attention=machines.filter(m=>m.status==='Alarm')
+ const alarmCount=statusSummary?.alarm??attention.length
+ const machineTotal=statusSummary?.total??machines.length
+ const passRate=overview?.production?.yieldPercent??0
+ const averageCycle=overview?.production?.averageCycleTimeSeconds??0
+ const recentRows=(recentResults||[]).map(toLogRow)
+ if(overview?.period?.days!==days) return <section className="panel api-state" aria-live="polite"><h2>{error?'Unable to load selected period':'Loading selected period…'}</h2><p>{error||'Updating all dashboard values together.'}</p>{error&&<button onClick={()=>onDaysChange(overview?.period?.days??1)}>Return to previous period</button>}</section>
+ return <div className="factory-dashboard">
+   {days>1&&<p className="data-pending">แสดงเฉพาะ Result ที่ยังเก็บในระบบ ข้อมูลของ WO ที่ถูกลบตาม Retention จะไม่รวมในยอดนี้</p>}
+   {<section className="overview-period"><div><strong>Production period</strong><p>{overview?.period ? `${overview.period.from.slice(0,10)} — ${overview.period.to.slice(0,10)}` : 'Loading period…'} · Machine availability is live</p></div><div role="group" aria-label="Production period">{[[1,'วันนี้'],[7,'7 วัน'],[30,'30 วัน']].map(([value,label])=><button key={value} aria-pressed={days===value} onClick={()=>onDaysChange(value)}>{label}</button>)}</div></section>}
+   {<section className="result-kpis" aria-label="Result totals" aria-busy={loading}>
+    {[['PASS',overview?.production?.passAttempts,'pass'],['FAIL',overview?.production?.failAttempts,'fail'],['Total results',(overview?.production?.passAttempts??0)+(overview?.production?.failAttempts??0),'total']].map(([label,value,tone])=><article key={label} className={tone}><span>{label}</span><strong>{overview?.period?.days===days?Number(value??0).toLocaleString():'—'}</strong><small>Attempts · {days===1?'Today':`Last ${days} days`}</small></article>)}
+   </section>}
+   <div className="factory-title"><div><span>PRODUCTION MONITOR</span><h1>{system.name}</h1><p>{days===1?'Today':`Last ${days} days`}</p></div><span className="data-status-label">{live?'LIVE DATA':overview?'API DATA':'CONNECTING'}</span></div>
+   {loading&&<div className="data-pending"><Icon name="clock"/><div><strong>Loading production data</strong><span>Connecting to Rotor Monitor API...</span></div></div>}
+   {error&&<div className="data-pending api-error"><Icon name="bell"/><div><strong>Dashboard API unavailable</strong><span>{error}</span></div></div>}
+   {systemKey==='balance'&&overview?.productionIssues?.length>0&&<section className="production-issues" aria-label="Production issues" aria-live="polite">
+     <div className="production-issues-head"><Icon name="bell"/><div><strong>Production needs attention</strong><span>WO full / closed or production line locked · incidents remain until verified or resolved</span></div><button onClick={()=>navigate('/balance/issues')}>View all issues</button><b>{overview.productionIssueCount ?? overview.productionIssues.length} active</b></div>
+     <div className="production-issues-list">{overview.productionIssues.map(issue=><button key={`${issue.machineId}:${issue.workOrder}`} onClick={()=>issue.lastEventId?openRecord(issue.lastEventId):openMachine(issue.machineId)}>
+       <strong>{issue.machineId}</strong><span>WO {issue.workOrder}<br/>{summarizeAlarmReason(issue.lastFailureMessage||issue.lastFailureCode||issue.category.replaceAll('_',' '))}</span><small>{issue.status} · {issue.occurrenceCount} occurrence{issue.occurrenceCount===1?'':'s'} · {new Date(issue.lastSeenAt).toLocaleTimeString()}</small><Icon name="chev" size={15}/>
+     </button>)}</div>
+   </section>}
+   <section className="floor-kpis" aria-label="Production summary">
+     {<><article className="result-pass"><span>PASS</span><strong>{Number(overview?.production?.passAttempts??0).toLocaleString()}</strong><p>Attempts · {days===1?'Today':`Last ${days} days`}</p></article><article className="result-fail"><span>FAIL</span><strong>{Number(overview?.production?.failAttempts??0).toLocaleString()}</strong><p>Attempts · {days===1?'Today':`Last ${days} days`}</p></article><article className="result-total"><span>Total results</span><strong>{Number((overview?.production?.passAttempts??0)+(overview?.production?.failAttempts??0)).toLocaleString()}</strong><p>All production attempts</p></article></>}
+     <article><span>Online machines</span><strong>{running}<small>/ {machineTotal}</small></strong><p>{offline} offline · {idle} idle · {maintenance} maintenance · {statusSummary?.calculate ?? machines.filter(m => m.status === 'CALCULATE').length} CALCULATE · {alarmCount} alarm</p></article>
+     <article><span>Pass rate</span><strong>{Number(passRate).toFixed(1)}<small>%</small></strong><p>{overview?.production?.passAttempts??'—'} PASS · {overview?.production?.failAttempts??'—'} FAIL</p></article>
+     <article><span>Average cycle time</span><strong>{Number(averageCycle||0).toFixed(1)}<small>sec</small></strong><p>Current period average</p></article>
+   </section>
+   {attention.length>0&&<div className="floor-alert"><Icon name="bell"/><strong>Requires attention</strong><span>{attention.map(machine=>`${machine.name} — ${machine.status}`).join(' / ')}</span></div>}
+   <section className="visual-dashboard"><ProductionChart data={outputSeries} bucket={days===1?'hour':'day'}/><FleetStatusChart machines={machines} summary={statusSummary} live={live}/><OutputByMachineChart machines={machines} openMachine={openMachine}/><MachineLoadChart machines={machines} system={system} openMachine={openMachine}/>{<RunningWorkOrdersChart items={overview?.runningWorkOrders}/>}</section>
+   <RecentLogs rows={recentRows} onOpenRecord={openRecord}/>
+ </div>
+}
+export default Overview
+

@@ -1,0 +1,128 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using RotorMonitor.Api.Data;
+using RotorMonitor.Api.Domain;
+
+namespace RotorMonitor.Api.Endpoints;
+
+public static class ProductionIssueEndpoints
+{
+    public static RouteGroupBuilder MapProductionIssueEndpoints(this RouteGroupBuilder group)
+    {
+        group.MapGet("/production-issues", ListAsync).WithTags("Production Issues");
+        group.MapGet("/production-issues/{id:long}", GetAsync).WithTags("Production Issues");
+        group.MapGet("/production-issues/{id:long}/actions", ActionsAsync).WithTags("Production Issues");
+        group.MapPost("/production-issues/{id:long}/acknowledge", AcknowledgeAsync).WithTags("Production Issues");
+        group.MapPost("/production-issues/{id:long}/resolve", ResolveAsync).WithTags("Production Issues");
+        return group;
+    }
+
+    private static async Task<IResult> ListAsync([FromQuery] bool includeResolved,
+        [FromQuery] int page, RotorMonitorDbContext db, CancellationToken cancellationToken)
+    {
+        if (page < 1) page = 1;
+        var query = db.ProductionIssues.AsNoTracking();
+        if (!includeResolved) query = query.Where(x => x.ActiveKey != null);
+        var items = await query.OrderByDescending(x => x.LastSeenAt)
+            .Skip((page - 1) * 50).Take(50).ToListAsync(cancellationToken);
+        return Results.Ok(new { page, pageSize = 50, items });
+    }
+
+    private static async Task<IResult> GetAsync(long id, RotorMonitorDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var issue = await db.ProductionIssues.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+        return issue is null ? Results.NotFound() : Results.Ok(issue);
+    }
+
+    private static async Task<IResult> ActionsAsync(long id, RotorMonitorDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var items = await db.ProductionIssueActions.AsNoTracking()
+            .Where(x => x.ProductionIssueId == id)
+            .OrderByDescending(x => x.At).ThenByDescending(x => x.Id)
+            .Take(50).ToListAsync(cancellationToken);
+        return Results.Ok(items);
+    }
+
+    private static async Task<IResult> AcknowledgeAsync(long id, [FromBody] AcknowledgeRequest request, ClaimsPrincipal user,
+        RotorMonitorDbContext db, TimeProvider clock, CancellationToken cancellationToken)
+    {
+        var actor = user.Identity?.Name ?? user.FindFirst("sub")?.Value;
+        if (string.IsNullOrWhiteSpace(actor)) return Results.Forbid();
+        var now = clock.GetUtcNow();
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var changed = await db.ProductionIssues
+            .Where(x => x.Id == id && x.Status == "OPEN" && x.ActiveKey != null &&
+                x.LastSeenAt == request.LastSeenAt)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(x => x.Status, "ACKNOWLEDGED")
+                .SetProperty(x => x.AcknowledgedAt, now)
+                .SetProperty(x => x.AcknowledgedBy, actor), cancellationToken);
+        if (changed == 0) return Results.Conflict(new { error = "Issue changed since it was displayed. Refresh before acknowledging." });
+        db.ProductionIssueActions.Add(new ProductionIssueAction
+        {
+            ProductionIssueId = id,
+            At = now,
+            Action = "ACKNOWLEDGED",
+            Actor = actor
+        });
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return Results.Ok(await db.ProductionIssues.AsNoTracking()
+            .SingleAsync(x => x.Id == id, cancellationToken));
+    }
+
+    private static async Task<IResult> ResolveAsync(long id, [FromBody] ManualResolutionRequest request,
+        ClaimsPrincipal user, RotorMonitorDbContext db, TimeProvider clock, CancellationToken cancellationToken)
+    {
+        var actor = user.Identity?.Name ?? user.FindFirst("sub")?.Value;
+        if (string.IsNullOrWhiteSpace(actor)) return Results.Forbid();
+        var workOrder = request.CorrectedWorkOrder?.Trim();
+        var note = request.Note?.Trim();
+        if (string.IsNullOrWhiteSpace(workOrder) || string.IsNullOrWhiteSpace(note) || note.Length < 8 ||
+            workOrder.Length > 100 || note.Length > 1000)
+            return Results.BadRequest(new { error = "Corrected work order and a note of 8–1000 characters are required." });
+        var issue = await db.ProductionIssues.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.Id == id && x.ActiveKey != null, cancellationToken);
+        if (issue is null) return Results.Conflict(new { error = "Issue is already resolved or does not exist." });
+        if (issue.WorkOrder == workOrder)
+            return Results.BadRequest(new { error = "Corrected WO must differ from the rejected WO." });
+        var confirmed = await db.ProductionResultEvents.AsNoTracking().AnyAsync(x =>
+            x.MachineId == issue.MachineId && x.WorkOrder == workOrder &&
+            x.Disposition == "PRODUCTION" && x.ResultAt > issue.LastResultAt,
+            cancellationToken);
+        if (!confirmed)
+            return Results.Conflict(new { error = "No accepted result from this machine under the corrected WO was found after the rejection." });
+        var now = clock.GetUtcNow();
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var changed = await db.ProductionIssues
+            .Where(x => x.Id == id && x.ActiveKey != null && x.LastSeenAt == issue.LastSeenAt)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(x => x.Status, "RESOLVED")
+                .SetProperty(x => x.ActiveKey, (string?)null)
+                .SetProperty(x => x.CorrectionWorkOrder, workOrder)
+                .SetProperty(x => x.ResolvedAt, now)
+                .SetProperty(x => x.ResolvedBy, actor)
+                .SetProperty(x => x.ResolutionNote, note), cancellationToken);
+        if (changed == 0) return Results.Conflict(new { error = "Issue is resolved, missing, or the corrected WO equals the old WO." });
+        db.ProductionIssueActions.Add(new ProductionIssueAction
+        {
+            ProductionIssueId = id,
+            At = now,
+            Action = "MANUALLY_RESOLVED",
+            Actor = actor,
+            WorkOrder = workOrder,
+            Note = note
+        });
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return Results.Ok(await db.ProductionIssues.AsNoTracking()
+            .SingleAsync(x => x.Id == id, cancellationToken));
+    }
+
+    public sealed record ManualResolutionRequest(string? CorrectedWorkOrder, string? Note);
+    public sealed record AcknowledgeRequest(DateTimeOffset LastSeenAt);
+}

@@ -1,0 +1,15 @@
+{
+  "application": "rotor",
+  "permissions": [
+    {
+      "code": "rotor.machines.location.edit",
+      "description": "Edit or clear the machine location",
+      "assignToRoles": ["Admin", "Rotor_Admin"]
+    },
+    {
+      "code": "rotor.workorders.process.close",
+      "description": "Manually close a Balance or Insert work-order process and begin retention",
+      "assignToRoles": ["Admin", "Rotor_Admin"]
+    }
+  ]
+}

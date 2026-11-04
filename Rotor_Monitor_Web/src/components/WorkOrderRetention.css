@@ -1,0 +1,48 @@
+.retention-view{display:grid;gap:20px;color:#193b32}
+.retention-overview{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+.retention-summary{display:flex;align-items:center;gap:16px;padding:22px;background:#fff;border:1px solid #d5e1dc;border-radius:12px;text-align:left;color:inherit;cursor:pointer;transition:background .15s,border-color .15s}
+.retention-summary[aria-pressed=true]{border-color:#20715b;background:#f1f8f4;box-shadow:inset 0 0 0 1px #20715b}
+.retention-summary-icon{display:grid;place-items:center;width:46px;height:46px;flex-shrink:0;border-radius:12px;background:#edf3f0;color:#2a6955}
+.retention-summary.waiting .retention-summary-icon{background:#fff4df;color:#a16a10}
+.retention-summary.active .retention-summary-icon{background:#e8f1fb;color:#28659a}
+.retention-summary.archived .retention-summary-icon{background:#e3f4eb;color:#198257}
+.retention-summary-label{display:block;font-size:14px;color:#5c746a;margin-bottom:7px}
+.retention-summary strong{font-size:30px;line-height:1.1;font-variant-numeric:tabular-nums}
+.retention-selection{margin-left:auto;color:#24745b}
+.retention-directory{overflow:hidden;border-radius:12px}
+.retention-toolbar{display:flex;justify-content:space-between;align-items:center;gap:20px;flex-wrap:wrap;padding:24px}
+.retention-toolbar h2{font-size:20px;margin:0 0 6px}
+.retention-toolbar p{font-size:14px;color:#657c72;margin:0}
+.retention-toolbar form{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.retention-search{display:flex;align-items:center;gap:9px;border:1px solid #cbdcd4;background:#f8fbf9;border-radius:7px;padding:0 12px;color:#71867b}
+.retention-search input{border:0;outline:0;background:transparent;min-width:0;width:220px;height:42px;font:inherit;font-size:14px}
+.retention-search:focus-within{outline:2px solid #20715b;outline-offset:2px}
+.retention-toolbar button,.retention-pagination button{border:1px solid #d2dfd8;background:white;color:#254f40;border-radius:7px;padding:10px 14px;font:inherit;font-size:14px;cursor:pointer;min-height:42px}
+.retention-toolbar .retention-search-submit{background:#205e4c;border-color:#205e4c;color:white}
+.retention-refresh{display:flex;align-items:center;gap:6px}
+.retention-view button:disabled{opacity:.45;cursor:default}
+.retention-view button:focus-visible{outline:2px solid #20715b;outline-offset:3px}
+.retention-list-meta{display:flex;justify-content:space-between;gap:12px;padding:12px 24px;border-top:1px solid #e3ece6;color:#657c72;font-size:13px}
+.retention-table{min-width:930px}
+.retention-table th{background:#f0f5f2;font-size:12px;text-transform:uppercase;letter-spacing:.5px;padding:15px 20px;color:#597064}
+.retention-table td{padding:20px;font-size:14px;color:#314d41;border-color:#edf2ee}
+.retention-table tbody tr:hover{background:#f8fbf9}
+.retention-table td small{display:block;margin-top:6px;color:#718477;font-size:13px}
+.retention-table .retention-wo-link{padding:0;color:#16694f;font:inherit;font-size:15px;font-weight:700;text-decoration:none;border:0;background:none;cursor:pointer}
+.retention-table .retention-wo-link:hover{text-decoration:underline}
+.retention-muted{color:#718477}
+.retention-badge{display:inline-flex;align-items:center;gap:7px;padding:6px 10px;border-radius:20px;font-size:12px;font-weight:700;white-space:nowrap}
+.retention-badge i{width:6px;height:6px;border-radius:50%;background:currentColor}
+.retention-badge.active{background:#e8f1fb;color:#28659a}.retention-badge.waiting{background:#fff4dd;color:#91600b}.retention-badge.due{background:#fff0e7;color:#ad541b}.retention-badge.done{background:#e6f5ec;color:#18764c}
+.retention-table .retention-open-row{width:36px;height:36px;display:grid;place-items:center;border:1px solid #dce7df;border-radius:7px;background:white;color:#48715c;cursor:pointer}
+.retention-pagination{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;border-top:1px solid #e2ebe5;padding:20px 24px;font-size:14px;color:#627b6c}
+.retention-pagination>span small{display:block;font-size:12px;margin-top:5px}
+.retention-pagination>div{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.retention-pagination button[aria-current=page]{background:#205e4c;color:white;border-color:#205e4c}
+.retention-page-number{min-width:42px}
+.retention-empty{display:flex;flex-direction:column;align-items:center;gap:12px;padding:45px 16px;color:#708678}.retention-empty strong{font-size:18px;color:#365747}
+.retention-explanation{display:flex;gap:10px;align-items:flex-start;color:#657d6d;padding:0 4px;font-size:13px;line-height:1.7}.retention-explanation .icon{flex-shrink:0;margin-top:3px}.retention-explanation p{margin:0}
+.retention-error{padding:14px 24px;background:#fff1ed;color:#a83928}
+.retention-sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(max-width:1100px){.retention-overview{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:800px){.retention-overview{grid-template-columns:1fr}.retention-summary{padding:16px}.retention-summary strong{font-size:25px}.retention-toolbar{padding:18px}.retention-toolbar form{width:100%}.retention-search{flex:1}.retention-search input{width:100%}.retention-list-meta{padding:12px 18px;flex-wrap:wrap}.retention-pagination{padding:18px}.retention-pagination>div{width:100%}}

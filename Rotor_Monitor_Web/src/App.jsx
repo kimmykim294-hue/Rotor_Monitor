@@ -47,7 +47,7 @@ export default function App() {
     return () => { active = false }
   }, [session?.token, session?.thumbnailPhoto])
   if (checking) return <div className="rotor-login-checking"><span className="rotor-login-mark" aria-hidden="true"><i/></span><p>Checking session…</p></div>
-  return session?.token ? <DashboardApp username={session.username} photo={photoUrl(session.thumbnailPhoto || fetchedPhoto)} canCloseWorkOrderProcess={profile?.canCloseWorkOrderProcess === true} onLogout={() => auth.clear()}/> : <LoginPage/>
+  return session?.token ? <DashboardApp username={session.username} photo={photoUrl(session.thumbnailPhoto || fetchedPhoto)} canCloseWorkOrderProcess={profile?.canCloseWorkOrderProcess === true} onLogout={() => rotorApi.logout().finally(() => auth.clear())}/> : <LoginPage/>
 }
 
 function DashboardApp({ username, photo, canCloseWorkOrderProcess, onLogout }) {
@@ -70,7 +70,7 @@ function DashboardApp({ username, photo, canCloseWorkOrderProcess, onLogout }) {
     document.addEventListener('visibilitychange', updateClock)
     return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', updateClock) }
   }, [isBalance])
-  const { revision, transport, machineRevisions, workOrderRevisions, machineStates, statusRevision, connected } =
+  const { revision, transport, machineRevisions, workOrderRevisions, machineStates, connected } =
     useDashboardRealtime(true)
   useAlarmSound(machineStates, system.processType, route?.page === 'machines')
   const dashboard = useOverviewStream(isBalance ? transport : null, isBalance ? connected : false,
@@ -110,7 +110,7 @@ function DashboardApp({ username, photo, canCloseWorkOrderProcess, onLogout }) {
   } else if (route.page === 'issues' && isBalance) {
     content = <ProductionIssues revision={revision}/>
   } else if (route.page === 'machines') {
-    content = <Machines key={path} system={system} systemKey={systemKey} machineStates={machineStates} statusNow={statusNow} statusRevision={statusRevision} openMachine={openMachine}/>
+    content = <Machines key={path} system={system} systemKey={systemKey} machineStates={machineStates} statusNow={statusNow} openMachine={openMachine}/>
   } else if (route.page === 'query-wo') {
     content = <QueryWorkOrder key={path} systemKey={systemKey} system={system} revisions={workOrderRevisions} canCloseWorkOrderProcess={canCloseWorkOrderProcess}/>
   } else if (route.page === 'retention' && isBalance) {

@@ -10,7 +10,7 @@ public sealed class ProductionIssueWorker(IServiceScopeFactory scopeFactory, Tim
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
-        do
+        while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
@@ -57,7 +57,11 @@ public sealed class ProductionIssueWorker(IServiceScopeFactory scopeFactory, Tim
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception exception) { logger.LogError(exception, "Production issue verification failed."); }
+            try
+            {
+                if (!await timer.WaitForNextTickAsync(stoppingToken)) break;
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
         }
-        while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 }

@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
@@ -23,67 +22,24 @@ public sealed class MesArchiveService(
     RotorMonitorDbContext db,
     IHttpClientFactory httpClientFactory,
     IMemoryCache cache,
+    MesSessionStore sessionStore,
     IOptions<MesArchiveOptions> archiveOptions,
     IOptions<TimeOptions> timeOptions,
-    TimeProvider timeProvider,
     ILogger<MesArchiveService> logger)
 {
-    public const string SessionCookie = "rotor_mes_session";
     private readonly MesArchiveOptions _options = archiveOptions.Value;
     private readonly TimeZoneInfo _plantTimeZone = ResolveTimeZone(timeOptions.Value.PlantTimeZoneId);
 
-    public async Task<object> LoginAsync(MesLoginRequest request, HttpContext context, CancellationToken cancellationToken)
+    public async Task<object> GetSessionStatusAsync(HttpContext context, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrWhiteSpace(request.Password))
-            throw new MesArchiveException("Username and password are required.", StatusCodes.Status400BadRequest);
-
-        using var response = await PostAsync("MesAuthentication", "auth/mes-login",
-            new { username = request.Username.Trim(), password = request.Password }, cancellationToken);
-        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-            throw new MesArchiveException("MES username or password is incorrect.", StatusCodes.Status401Unauthorized);
-        if (!response.IsSuccessStatusCode)
-            throw new MesArchiveException($"MES login is unavailable ({(int)response.StatusCode}).");
-
-        var loginResponse = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: cancellationToken);
-        if (loginResponse.ValueKind != JsonValueKind.Object) throw new MesArchiveException("MES returned an invalid session.");
-        var sessionJson = loginResponse.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object
-            ? data
-            : loginResponse;
-        var session = sessionJson.Deserialize<MesSession>()
-            ?? throw new MesArchiveException("MES returned an invalid session.");
-        if (!session.IsActive || string.IsNullOrWhiteSpace(session.Token) || session.ExpiresAt <= timeProvider.GetUtcNow())
-            throw new MesArchiveException("MES returned an inactive or expired session.", StatusCodes.Status401Unauthorized);
-
-        var sessionKey = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        // The MES data API expects the MesLoginResponse itself, not an optional
-        // outer "data" wrapper returned by the authentication API.
-        var storedSession = new StoredMesSession(session, sessionJson.Clone());
-        cache.Set(SessionKey(sessionKey), storedSession, session.ExpiresAt);
-        context.Response.Cookies.Append(SessionCookie, sessionKey, new CookieOptions
-        {
-            HttpOnly = true,
-            Secure = context.Request.IsHttps,
-            SameSite = SameSiteMode.Lax,
-            Expires = session.ExpiresAt,
-            IsEssential = true,
-            Path = "/"
-        });
-        return new { authenticated = true, session.EmployeeId, session.Plant, session.ExpiresAt };
-    }
-
-    public object GetSessionStatus(HttpContext context)
-    {
-        var storedSession = GetSession(context, false);
+        var storedSession = await sessionStore.GetForRequestAsync(context, false, cancellationToken);
         return storedSession is null
             ? new { authenticated = false, employeeId = (string?)null, plant = (string?)null, expiresAt = (DateTimeOffset?)null }
             : new { authenticated = true, storedSession.Details.EmployeeId, storedSession.Details.Plant, expiresAt = (DateTimeOffset?)storedSession.Details.ExpiresAt };
     }
 
-    public void Logout(HttpContext context)
-    {
-        if (context.Request.Cookies.TryGetValue(SessionCookie, out var key)) cache.Remove(SessionKey(key));
-        context.Response.Cookies.Delete(SessionCookie, new CookieOptions { Path = "/" });
-    }
+    public Task LogoutAsync(HttpContext context, CancellationToken cancellationToken) =>
+        sessionStore.LogoutAsync(context, cancellationToken);
 
     public async Task<object?> GetScopeAsync(string workOrder, CancellationToken cancellationToken)
     {
@@ -116,7 +72,7 @@ public sealed class MesArchiveService(
 
     public async Task<object> SearchAsync(string workOrder, MesArchiveSearchRequest request, HttpContext context, CancellationToken cancellationToken)
     {
-        var session = GetSession(context, true)!;
+        var session = (await sessionStore.GetForRequestAsync(context, true, cancellationToken))!;
         if (!AuthenticationHeaderValue.TryParse(context.Request.Headers.Authorization.ToString(), out var authorization) ||
             !string.Equals(authorization.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase) ||
             string.IsNullOrWhiteSpace(authorization.Parameter))
@@ -166,6 +122,7 @@ public sealed class MesArchiveService(
         using var response = await PostAsync("MesData", "mes/get-test-data", payload, cancellationToken, websiteToken);
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
         {
+            await sessionStore.RevokeAsync(storedSession, cancellationToken);
             var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
             logger.LogWarning(
                 "MES archive rejected session for employee {EmployeeId}, plant {Plant}, status {StatusCode}: {ResponseBody}",
@@ -236,15 +193,6 @@ public sealed class MesArchiveService(
             throw new MesArchiveException("Page must be at least 1 and pageSize must be between 1 and 100.", StatusCodes.Status400BadRequest);
     }
 
-    private StoredMesSession? GetSession(HttpContext context, bool required)
-    {
-        StoredMesSession? session = null;
-        if (context.Request.Cookies.TryGetValue(SessionCookie, out var key)) cache.TryGetValue(SessionKey(key), out session);
-        if (session is not null && (!session.Details.IsActive || session.Details.ExpiresAt <= timeProvider.GetUtcNow())) session = null;
-        if (required && session is null) throw new MesArchiveException("MES_SESSION_REQUIRED", StatusCodes.Status401Unauthorized);
-        return session;
-    }
-
     private string FormatMesTime(DateTimeOffset value) =>
         TimeZoneInfo.ConvertTime(value, _plantTimeZone).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
 
@@ -256,7 +204,6 @@ public sealed class MesArchiveService(
         return new DateTimeOffset(DateTime.SpecifyKind(local, DateTimeKind.Unspecified), offset);
     }
 
-    private static string SessionKey(string key) => $"mes-session:{key}";
     private static bool Contains(string? value, string search) => value?.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase) == true;
     private static string GetMesSessionError(string responseBody, HttpStatusCode statusCode)
     {
@@ -286,7 +233,8 @@ public sealed class MesArchiveService(
     }
 }
 
-internal sealed record StoredMesSession(MesSession Details, JsonElement LoginResponse);
+public sealed record StoredMesSession(MesSession Details, JsonElement LoginResponse,
+    string? AccessToken = null, DateTimeOffset? AccessTokenExpiresAt = null);
 
 public sealed record MesArchiveResult(
     string? LogId, string? SerialNumber, string? WorkOrder, string? Model,

@@ -14,7 +14,7 @@ public sealed class RetentionWorker(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromHours(1));
-        do
+        while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
@@ -28,8 +28,12 @@ public sealed class RetentionWorker(
             {
                 logger.LogError(exception, "The retention job failed and will retry on its next schedule.");
             }
+            try
+            {
+                if (!await timer.WaitForNextTickAsync(stoppingToken)) break;
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
         }
-        while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 
     private async Task PurgeExpiredWorkOrdersAsync(CancellationToken cancellationToken)

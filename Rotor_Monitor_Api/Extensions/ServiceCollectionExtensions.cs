@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
 using Microsoft.AspNetCore.RateLimiting;
@@ -87,6 +88,16 @@ public static class ServiceCollectionExtensions
             .Validate(x => x.DashboardQueueLimit is >= 0 and <= 5000, "DashboardQueueLimit must be 0-5000.")
             .ValidateOnStart();
         services.AddMemoryCache();
+        var configuredKeyRingPath = configuration["DataProtection:KeyRingPath"];
+        var keyRingPath = string.IsNullOrWhiteSpace(configuredKeyRingPath)
+            ? Path.Combine(AppContext.BaseDirectory, "DataProtection-Keys")
+            : Path.GetFullPath(configuredKeyRingPath);
+        Directory.CreateDirectory(keyRingPath);
+        var dataProtection = services.AddDataProtection()
+            .SetApplicationName("RotorMonitor")
+            .PersistKeysToFileSystem(new DirectoryInfo(keyRingPath));
+        if (OperatingSystem.IsWindows())
+            dataProtection.ProtectKeysWithDpapi(protectToLocalMachine: true);
         services.AddSingleton<PerformanceMetrics>();
         services.AddSingleton<PerformanceDbCommandInterceptor>();
         services.AddResponseCompression();
@@ -133,8 +144,12 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ProductionHourlySummaryService>();
         services.AddScoped<ProductionIssueService>();
         services.AddScoped<MesArchiveService>();
+        services.AddScoped<MesSessionStore>();
+        services.AddScoped<MesProductionSyncService>();
+        services.AddSingleton<MesProductionSyncTrigger>();
         services.AddHostedService<RetentionWorker>();
         services.AddHostedService<ProductionIssueWorker>();
+        services.AddHostedService<MesProductionSyncWorker>();
         services.AddHttpClient<ExternalWorkOrderClient>((provider, client) =>
         {
             var options = provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<WorkOrderApiOptions>>().Value;

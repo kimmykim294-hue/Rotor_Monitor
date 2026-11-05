@@ -10,7 +10,7 @@ const PAGE_SIZE = 10
 const MACHINE_PAGE_SIZES = [9, 12, 24, 48, 100]
 const statuses = ['Online', 'Offline', 'Idle', 'Maintenance', 'CALCULATE', 'Alarm']
 
-export default function Machines({ system, systemKey, machineStates = {}, statusNow, statusRevision = 0, openMachine }) {
+export default function Machines({ system, systemKey, machineStates = {}, statusNow, openMachine }) {
   const [filter, setFilter] = useState('All')
   const [view, setView] = useState('machines')
   const [query, setQuery] = useState('')
@@ -36,13 +36,13 @@ export default function Machines({ system, systemKey, machineStates = {}, status
     () => view === 'machines'
       ? rotorApi.machines({ page, pageSize: machinePageSize, search, status: filter === 'All' ? null : filter, processType: system.processType, ...utcPeriod(1) })
       : Promise.resolve(null),
-    [systemKey, view, page, machinePageSize, search, filter, statusRevision, refreshRevision],
+    [systemKey, view, page, machinePageSize, search, filter, refreshRevision],
   )
   const workOrderResource = useApiResource(
     () => view === 'work-orders'
       ? rotorApi.dashboardWorkOrders({ page, pageSize: PAGE_SIZE, search, processType: system.processType })
       : Promise.resolve(null),
-    [systemKey, view, page, search, statusRevision, refreshRevision],
+    [systemKey, view, page, search, refreshRevision],
   )
 
   const response = resource.data
@@ -124,6 +124,9 @@ export default function Machines({ system, systemKey, machineStates = {}, status
           return <article className="work-order-group" key={group.workOrder}>
           <header><div><small>WORK ORDER</small><h3>{group.workOrder}</h3><p>{group.model || 'Model not available'}</p></div><div className="wo-machine-total"><strong>{group.machineCount}</strong><span>machines</span></div></header>
           <div className="wo-status-summary"><span className="online"><i/>{onlineCount} Online</span><span className="offline"><i/>{offlineCount} Offline</span><span className="idle"><i/>{idleCount} Idle</span><span className="maintenance"><i/>{maintenanceCount} Maintenance</span><span className="calculate"><i/>{calculateCount} CALCULATE</span><span className="alarm"><i/>{alarmCount} Alarm</span><em>{group.actualQty.toLocaleString()} / {group.targetQty.toLocaleString()} pcs</em></div>
+          <div className="wo-status-summary"><small>{group.quantitySource === 'MES'
+            ? `MES · Last synced ${group.mesSyncedAt ? new Date(group.mesSyncedAt).toLocaleString() : 'unknown'}`
+            : 'MES sync pending · Displaying local count'}{group.mesSyncFailed ? ' · Last sync failed' : ''}</small></div>
           <div className="wo-machine-list">{liveMachines.map(machine => <button key={machine.machineId} onClick={() => openMachine(machine.machineId)}><span className={`wo-machine-state ${machine.status.toLowerCase()}`}><i/></span><span><b>{machine.machineName}</b><small>{machine.machineId}{['Alarm', 'Maintenance', 'CALCULATE'].includes(machine.status) && machine.message ? ` · ${summarizeAlarmReason(machine.message)}` : ''}</small></span><em className={machine.status.toLowerCase()}>{machine.status}</em><Icon name="chev" size={15}/></button>)}</div>
         </article>})}
       </div>}

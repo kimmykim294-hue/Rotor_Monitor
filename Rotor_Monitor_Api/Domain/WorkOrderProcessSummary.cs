@@ -10,6 +10,10 @@ public sealed class WorkOrderProcessSummary
     public int CurrentFailQty { get; set; }
     public int PassAttemptQty { get; set; }
     public int FailAttemptQty { get; set; }
+    public string? MesGroupName { get; set; }
+    public int? MesPassQty { get; set; }
+    public DateTimeOffset? MesSyncedAt { get; set; }
+    public string? MesSyncError { get; set; }
     public string Status { get; set; } = "ACTIVE";
     public DateTimeOffset? CompletedAt { get; set; }
     public DateTimeOffset? PurgeAfter { get; set; }

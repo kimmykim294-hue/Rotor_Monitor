@@ -8,7 +8,6 @@ public static class MesArchiveEndpoints
 {
     public static RouteGroupBuilder MapMesArchiveEndpoints(this RouteGroupBuilder group)
     {
-        group.MapPost("/mes-session/login", LoginAsync).WithTags("MES Archive");
         group.MapGet("/mes-session", Status).WithTags("MES Archive");
         group.MapDelete("/mes-session", Logout).WithTags("MES Archive");
         group.MapGet("/work-orders/{workOrder}/mes-archive/scope", ScopeAsync).WithTags("MES Archive");
@@ -16,12 +15,10 @@ public static class MesArchiveEndpoints
         return group;
     }
 
-    private static async Task<IResult> LoginAsync([FromBody] MesLoginRequest request, HttpContext context,
-        MesArchiveService service, CancellationToken cancellationToken) =>
-        Results.Ok(await service.LoginAsync(request, context, cancellationToken));
-
-    private static IResult Status(HttpContext context, MesArchiveService service) => Results.Ok(service.GetSessionStatus(context));
-    private static IResult Logout(HttpContext context, MesArchiveService service) { service.Logout(context); return Results.NoContent(); }
+    private static async Task<IResult> Status(HttpContext context, MesArchiveService service, CancellationToken token) =>
+        Results.Ok(await service.GetSessionStatusAsync(context, token));
+    private static async Task<IResult> Logout(HttpContext context, MesArchiveService service, CancellationToken token)
+    { await service.LogoutAsync(context, token); return Results.NoContent(); }
 
     private static async Task<IResult> ScopeAsync(string workOrder, MesArchiveService service, CancellationToken cancellationToken)
     {

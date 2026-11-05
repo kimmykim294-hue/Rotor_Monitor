@@ -22,6 +22,7 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
     public DbSet<WorkOrderProcessSummary> WorkOrderProcessSummaries => Set<WorkOrderProcessSummary>();
     public DbSet<ProductionIssue> ProductionIssues => Set<ProductionIssue>();
     public DbSet<ProductionIssueAction> ProductionIssueActions => Set<ProductionIssueAction>();
+    public DbSet<MesSessionLease> MesSessionLeases => Set<MesSessionLease>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -90,6 +91,16 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
             entity.ToTable("work_orders");
             entity.HasIndex(x => x.WorkOrderNumber).IsUnique();
             entity.HasIndex(x => new { x.Status, x.PurgeAfter });
+        });
+
+        modelBuilder.Entity<MesSessionLease>(entity =>
+        {
+            entity.ToTable("mes_session_leases");
+            entity.Property(x => x.SessionKeyHash).HasMaxLength(64);
+            entity.Property(x => x.EmployeeId).HasMaxLength(100);
+            entity.Property(x => x.Plant).HasMaxLength(50);
+            entity.HasIndex(x => x.SessionKeyHash).IsUnique();
+            entity.HasIndex(x => new { x.ExpiresAt, x.RevokedAt });
         });
 
         modelBuilder.Entity<MachineState>(entity =>
@@ -167,6 +178,8 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
             entity.Property(x => x.CompletionSource).HasMaxLength(40);
             entity.Property(x => x.CompletedBy).HasMaxLength(200);
             entity.Property(x => x.CompletionNote).HasMaxLength(1000);
+            entity.Property(x => x.MesGroupName).HasMaxLength(100);
+            entity.Property(x => x.MesSyncError).HasMaxLength(1000);
             entity.HasIndex(x => new { x.WorkOrder, x.ProcessType, x.OperationCode }).IsUnique();
             entity.HasIndex(x => new { x.Status, x.PurgeAfter });
             entity.HasIndex(x => new { x.ProcessType, x.LastResultAt });

@@ -14,8 +14,8 @@ async function request(path, options) {
     const problem = await response.json().catch(() => null)
     const error = new Error(problem?.error || problem?.title || `API request failed (${response.status})`)
     error.status = response.status
-    if (response.status === 401 && path !== '/auth/login' &&
-        !path.startsWith('/mes-session') && !path.includes('/mes-archive/')) auth.clear()
+    const mesOnlyRequest = path.startsWith('/mes-session') || path.includes('/mes-archive/')
+    if (response.status === 401 && path !== '/auth/login' && !mesOnlyRequest) auth.clear()
     throw error
   }
   if (response.status === 204) return null
@@ -35,7 +35,9 @@ export const rotorApi = {
   login: (username, password) => request('/auth/login', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }),
   }),
+  logout: () => request('/mes-session', { method: 'DELETE' }),
   me: () => request('/auth/me'),
+  mesSession: () => request('/mes-session'),
   updateMachineLocation: (machineId, location) => request(`/machines/${encodeURIComponent(machineId)}/location`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ location }),
   }),
@@ -71,11 +73,6 @@ export const rotorApi = {
   mesArchiveSearch: (workOrder, body) => request(`/work-orders/${encodeURIComponent(workOrder)}/mes-archive/search`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   }),
-  mesSession: () => request('/mes-session'),
-  mesLogin: (username, password) => request('/mes-session/login', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }),
-  }),
-  mesLogout: () => request('/mes-session', { method: 'DELETE' }),
   results: (filters) => request(`/production-results${queryString(filters)}`),
   result: (eventId) => request(`/production-results/${encodeURIComponent(eventId)}`),
 }

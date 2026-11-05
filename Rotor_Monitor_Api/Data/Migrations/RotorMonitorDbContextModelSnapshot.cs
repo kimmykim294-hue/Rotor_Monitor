@@ -382,6 +382,55 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.ToTable("machine_status_events", (string)null);
                 });
 
+            modelBuilder.Entity("RotorMonitor.Api.Domain.MesSessionLease", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("EmployeeId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("LastUsedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Plant")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<string>("ProtectedSession")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("SessionKeyHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SessionKeyHash")
+                        .IsUnique();
+
+                    b.HasIndex("ExpiresAt", "RevokedAt");
+
+                    b.ToTable("mes_session_leases", (string)null);
+                });
+
             modelBuilder.Entity("RotorMonitor.Api.Domain.ProductionDailySummary", b =>
                 {
                     b.Property<long>("Id")
@@ -972,6 +1021,20 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset?>("LastResultAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("MesGroupName")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<int?>("MesPassQty")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("MesSyncError")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTimeOffset?>("MesSyncedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("OperationCode")

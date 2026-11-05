@@ -2,6 +2,7 @@ using System.Net.Http.Json;
 using System.Net.Http.Headers;
 using System.Security.Claims;
 using System.Text.Json;
+using RotorMonitor.Api.Services;
 
 namespace RotorMonitor.Api.Endpoints;
 
@@ -12,7 +13,9 @@ public static class AuthEndpoints
     public static IEndpointRouteBuilder MapAuthEndpoints(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapPost("/auth/login", async (LoginRequest credentials,
-            IHttpClientFactory clients, CancellationToken cancellationToken) =>
+            IHttpClientFactory clients, MesSessionStore mesSessions, MesProductionSyncTrigger mesSync,
+            HttpContext context,
+            CancellationToken cancellationToken) =>
         {
             if (string.IsNullOrWhiteSpace(credentials.Username) || string.IsNullOrWhiteSpace(credentials.Password))
                 return Results.BadRequest(new { message = "Username and password are required." });
@@ -22,6 +25,13 @@ public static class AuthEndpoints
                     "auth/login", new { username = credentials.Username.Trim(), password = credentials.Password },
                     cancellationToken);
                 var body = await response.Content.ReadAsStringAsync(cancellationToken);
+                if (!response.IsSuccessStatusCode)
+                    return Results.Content(body, response.Content.Headers.ContentType?.ToString() ?? "application/json",
+                        statusCode: (int)response.StatusCode);
+                var syncCredentials = MesSyncCredentials.FromLoginResponse(body, TimeProvider.System.GetUtcNow());
+                await mesSessions.LoginAsync(credentials.Username, credentials.Password, context, cancellationToken,
+                    syncCredentials.AccessToken, syncCredentials.ExpiresAt);
+                mesSync.Request();
                 return Results.Content(body, response.Content.Headers.ContentType?.ToString() ?? "application/json",
                     statusCode: (int)response.StatusCode);
             }

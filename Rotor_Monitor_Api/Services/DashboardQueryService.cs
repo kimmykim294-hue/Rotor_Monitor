@@ -204,16 +204,18 @@ public sealed class DashboardQueryService(
         var activeWorkOrders = await (from process in db.WorkOrderProcessSummaries.AsNoTracking()
                                       join order in db.WorkOrders.AsNoTracking() on process.WorkOrder equals order.WorkOrderNumber
                                       where process.ProcessType == processType && process.Status == "ACTIVE" &&
-                                          process.CurrentPassQty < order.TargetQty
+                                          (process.MesPassQty ?? process.CurrentPassQty) < order.TargetQty
                                       orderby process.LastResultAt descending, order.WorkOrderNumber
                                       select new
                                       {
                                           workOrder = order.WorkOrderNumber,
                                           order.Model,
                                           order.TargetQty,
-                                          ActualQty = process.CurrentPassQty,
+                                          ActualQty = process.MesPassQty ?? process.CurrentPassQty,
+                                          LocalActualQty = process.CurrentPassQty,
+                                          process.MesSyncedAt,
                                           progressPercent = order.TargetQty <= 0 ? 0 :
-                                              Math.Min(100m, process.CurrentPassQty * 100m / order.TargetQty),
+                                              Math.Min(100m, (process.MesPassQty ?? process.CurrentPassQty) * 100m / order.TargetQty),
                                           process.LastResultAt
                                       })
             .Take(5)
@@ -231,6 +233,8 @@ public sealed class DashboardQueryService(
             x.Model,
             x.TargetQty,
             x.ActualQty,
+            x.LocalActualQty,
+            x.MesSyncedAt,
             x.progressPercent,
             machineCount = activeMachineCounts.GetValueOrDefault(x.workOrder),
             x.LastResultAt
@@ -533,14 +537,21 @@ public sealed class DashboardQueryService(
             .Where(summary => summary.ProcessType == processType &&
                 workOrderNumbers.Contains(summary.WorkOrder))
             .GroupBy(summary => summary.WorkOrder)
-            .Select(group => new { WorkOrder = group.Key, ActualQty = group.Sum(x => x.CurrentPassQty) })
-            .ToDictionaryAsync(item => item.WorkOrder, item => item.ActualQty, cancellationToken);
+            .Select(group => new
+            {
+                WorkOrder = group.Key,
+                ActualQty = group.Sum(x => x.MesPassQty ?? x.CurrentPassQty),
+                LocalActualQty = group.Sum(x => x.CurrentPassQty),
+                HasMesQty = group.Count(x => x.MesPassQty == null) == 0,
+                MesSyncedAt = group.Min(x => x.MesSyncedAt),
+                HasMesSyncError = group.Count(x => x.MesSyncError != null) > 0
+            }).ToDictionaryAsync(item => item.WorkOrder, cancellationToken);
         var heartbeatCutoff = timeProvider.GetUtcNow().AddMinutes(-2);
 
         var items = workOrderNumbers.Select(number =>
         {
             workOrders.TryGetValue(number, out var workOrder);
-            actualByWorkOrder.TryGetValue(number, out var actualQty);
+            actualByWorkOrder.TryGetValue(number, out var quantities);
             var assignedMachines = states.Where(state => state.CurrentWorkOrder == number)
                 .OrderBy(state => state.MachineId)
                 .Select(state =>
@@ -560,7 +571,11 @@ public sealed class DashboardQueryService(
                 workOrder = number,
                 model = workOrder?.Model,
                 targetQty = workOrder?.TargetQty ?? 0,
-                actualQty,
+                actualQty = quantities?.ActualQty ?? 0,
+                localActualQty = quantities?.LocalActualQty ?? 0,
+                quantitySource = quantities?.HasMesQty == true ? "MES" : "LOCAL",
+                mesSyncedAt = quantities?.MesSyncedAt,
+                mesSyncFailed = quantities?.HasMesSyncError ?? false,
                 machineCount = assignedMachines.Count,
                 onlineCount = assignedMachines.Count(machine => machine.status == MachineStatus.Run),
                 offlineCount = assignedMachines.Count(machine => machine.status == MachineStatus.Offline),
@@ -692,7 +707,8 @@ public sealed class DashboardQueryService(
                     (latestResult == null || x.OperationCode == latestResult.OperationCode))
                 .OrderByDescending(x => x.LastResultAt)
                 .FirstOrDefaultAsync(cancellationToken);
-        var actualQty = processSummary?.CurrentPassQty ?? 0;
+        var localActualQty = processSummary?.CurrentPassQty ?? 0;
+        var actualQty = processSummary?.MesPassQty ?? localActualQty;
         var workOrder = workOrderEntity is null ? null : new
         {
             workOrder = workOrderEntity.WorkOrderNumber,
@@ -703,6 +719,9 @@ public sealed class DashboardQueryService(
             latestResultAt = latestResult?.ResultAt,
             workOrderEntity.TargetQty,
             actualQty,
+            localActualQty,
+            mesGroupName = processSummary?.MesGroupName,
+            mesSyncedAt = processSummary?.MesSyncedAt,
             remainingQty = Math.Max(workOrderEntity.TargetQty - actualQty, 0),
             progressPercent = workOrderEntity.TargetQty == 0 ? 0 : actualQty * 100m / workOrderEntity.TargetQty,
             status = processSummary?.Status ?? workOrderEntity.Status
@@ -814,9 +833,14 @@ public sealed class DashboardQueryService(
             workOrder = workOrder.WorkOrderNumber,
             workOrder.Model,
             workOrder.TargetQty,
-            actualQty = process.CurrentPassQty,
-            remainingQty = Math.Max(workOrder.TargetQty - process.CurrentPassQty, 0),
-            progressPercent = workOrder.TargetQty == 0 ? 0 : process.CurrentPassQty * 100m / workOrder.TargetQty,
+            actualQty = process.MesPassQty ?? process.CurrentPassQty,
+            localActualQty = process.CurrentPassQty,
+            remainingQty = Math.Max(workOrder.TargetQty - (process.MesPassQty ?? process.CurrentPassQty), 0),
+            progressPercent = workOrder.TargetQty == 0 ? 0 : (process.MesPassQty ?? process.CurrentPassQty) * 100m / workOrder.TargetQty,
+            process.MesGroupName,
+            process.MesPassQty,
+            process.MesSyncedAt,
+            process.MesSyncError,
             process.CurrentPassQty,
             process.CurrentFailQty,
             process.PassAttemptQty,

@@ -24,7 +24,6 @@ export function useDashboardRealtime(enabled = true) {
   const [machineRevisions, setMachineRevisions] = useState({})
   const [workOrderRevisions, setWorkOrderRevisions] = useState({})
   const [machineStates, setMachineStates] = useState({})
-  const [statusRevision, setStatusRevision] = useState(0)
   const [connected, setConnected] = useState(false)
   const refreshTimer = useRef(null)
   const stateTimer = useRef(null)
@@ -33,7 +32,6 @@ export function useDashboardRealtime(enabled = true) {
   const pendingStates = useRef({})
   const knownStatuses = useRef({})
   const knownHeartbeats = useRef({})
-  const pendingStatusChange = useRef(false)
 
   useEffect(() => {
     if (!enabled) return undefined
@@ -75,7 +73,6 @@ export function useDashboardRealtime(enabled = true) {
       if (!changed && Number.isFinite(heartbeatTime) && heartbeatTime - previousTime < 30000) return
       knownStatuses.current[payload.machineId] = signature
       if (Number.isFinite(heartbeatTime)) knownHeartbeats.current[payload.machineId] = heartbeatTime
-      if (changed) pendingStatusChange.current = true
       pendingStates.current[payload.machineId] = payload
       if (stateTimer.current !== null) return
       stateTimer.current = window.setTimeout(() => {
@@ -83,10 +80,6 @@ export function useDashboardRealtime(enabled = true) {
         const updates = pendingStates.current
         pendingStates.current = {}
         setMachineStates(current => ({ ...current, ...updates }))
-        if (pendingStatusChange.current) {
-          pendingStatusChange.current = false
-          setStatusRevision(value => value + 1)
-        }
       }, 300)
     }
     connection.on('ProductionResultReceived', resultChanged)
@@ -131,5 +124,5 @@ export function useDashboardRealtime(enabled = true) {
     }
   }, [enabled])
 
-  return { revision, transport, machineRevisions, workOrderRevisions, machineStates, statusRevision, connected }
+  return { revision, transport, machineRevisions, workOrderRevisions, machineStates, connected }
 }

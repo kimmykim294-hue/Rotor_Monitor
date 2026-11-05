@@ -39,6 +39,8 @@ public sealed class MesArchiveOptions
     public int MaximumRecords { get; set; } = 5000;
     public int MaximumResponseMegabytes { get; set; } = 25;
     public int CacheMinutes { get; set; } = 10;
+    public int ProductionSyncMinutes { get; set; } = 10;
+    public int ProductionSyncBatchSize { get; set; } = 100;
 }
 
 public sealed class PerformanceOptions

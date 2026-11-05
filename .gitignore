@@ -10,3 +10,4 @@
 .tmp/
 publish/
 appsettings.Production.json
+**/DataProtection-Keys/

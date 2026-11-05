@@ -56,6 +56,7 @@ public static class ServiceCollectionExtensions
             {
                 OnMessageReceived = context =>
                 {
+                    SwaggerAccess.ReadDocumentationToken(context);
                     var token = context.Request.Query["access_token"].FirstOrDefault();
                     if (!string.IsNullOrEmpty(token) && context.HttpContext.Request.Path.StartsWithSegments("/hubs"))
                         context.Token = token;
@@ -150,6 +151,7 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<RetentionWorker>();
         services.AddHostedService<ProductionIssueWorker>();
         services.AddHostedService<MesProductionSyncWorker>();
+        services.AddHostedService<WorkOrderGroupBackfillWorker>();
         services.AddHttpClient<ExternalWorkOrderClient>((provider, client) =>
         {
             var options = provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<WorkOrderApiOptions>>().Value;

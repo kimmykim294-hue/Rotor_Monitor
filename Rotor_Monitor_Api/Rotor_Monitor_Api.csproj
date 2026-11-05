@@ -16,5 +16,9 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="Keys\public.key" CopyToOutputDirectory="PreserveNewest" />
+    <Content Update="appsettings.Development.json" CopyToPublishDirectory="Never" />
+    <Content Update="appsettings.Production.json" CopyToPublishDirectory="Never" />
+    <Content Remove="DataProtection-Keys/**" />
+    <None Remove="DataProtection-Keys/**" />
   </ItemGroup>
 </Project>

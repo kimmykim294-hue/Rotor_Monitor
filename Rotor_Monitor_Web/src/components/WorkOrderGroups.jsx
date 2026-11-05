@@ -1,0 +1,30 @@
+import { effectiveMachineStatus } from '../utils/machineStatus.js'
+import { toUiStatus } from '../api/rotorApi.js'
+import './WorkOrderGroups.css'
+
+export function WorkOrderGroups({ workOrder, machineStates, statusNow, openMachine }) {
+  const groups = Array.isArray(workOrder?.groups) ? workOrder.groups.filter(Boolean) : []
+  return <div className="wo-production-groups">
+    {!workOrder?.historyReady && <p className="wo-group-note" role="status">Preparing historical group totals… Quantities may be incomplete.</p>}
+    {groups.map((group, groupIndex) => {
+      const machines = Array.isArray(group.machines) ? group.machines.filter(Boolean) : []
+      return <details className="wo-production-group" key={`${group.groupName || 'unknown'}-${groupIndex}`}>
+      <summary><span>{group.groupName || 'Group not provided'}<small>{machines.length} machines</small></span>
+        <span className="wo-group-quantity">{group.mesPassQty == null ? 'Pending' : Number(group.mesPassQty).toLocaleString()}<small>MES · pcs</small></span>
+      </summary>
+      <div className="wo-group-note">
+        {group.mesSyncedAt ? `Last synced ${new Date(group.mesSyncedAt).toLocaleString()}` : 'No MES quantity available yet'}
+        {group.mesSyncError && <span role="status"> · {group.mesSyncError}</span>}
+      </div>
+      <div className="wo-group-machines">{machines.map(machine => {
+        const state = machineStates[machine.machineId]
+        const status = state ? toUiStatus(effectiveMachineStatus(state.status, state.lastHeartbeatAt, statusNow)) : null
+        return <button type="button" key={machine.machineId} onClick={() => openMachine(machine.machineId)}>
+          <span><b>{machine.machineName || machine.machineId}</b><small>{machine.machineId}{status ? ` · ${status}` : ''}</small></span>
+          <span className="wo-group-quantity"><b>{Number(machine.passQty).toLocaleString()}</b><small>Local PASS · pcs</small></span>
+        </button>
+      })}</div>
+    </details>})}
+    {workOrder?.historyReady && groups.length === 0 && <p className="wo-group-note">No production results with group details available.</p>}
+  </div>
+}

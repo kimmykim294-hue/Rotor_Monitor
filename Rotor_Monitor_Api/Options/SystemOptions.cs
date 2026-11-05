@@ -31,6 +31,7 @@ public sealed class WorkOrderApiOptions
 
 public sealed class MesArchiveOptions
 {
+    public bool ProductionSyncEnabled { get; set; }
     public const string SectionName = "MesArchive";
     public string AuthenticationBaseUrl { get; set; } = "";
     public string DataBaseUrl { get; set; } = "";

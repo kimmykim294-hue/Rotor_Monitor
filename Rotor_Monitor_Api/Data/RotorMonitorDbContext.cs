@@ -5,6 +5,8 @@ namespace RotorMonitor.Api.Data;
 
 public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext> options) : DbContext(options)
 {
+    public DbSet<WorkOrderGroup> WorkOrderGroups => Set<WorkOrderGroup>();
+    public DbSet<WorkOrderGroupMachine> WorkOrderGroupMachines => Set<WorkOrderGroupMachine>();
     public DbSet<ProductionResultEvent> ProductionResultEvents => Set<ProductionResultEvent>();
     public DbSet<BalanceResultDetail> BalanceResultDetails => Set<BalanceResultDetail>();
     public DbSet<SerialLatestResult> SerialLatestResults => Set<SerialLatestResult>();
@@ -26,6 +28,17 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<WorkOrderGroup>(entity =>
+        {
+            entity.ToTable("work_order_groups");
+            entity.HasKey(x => new { x.WorkOrder, x.ProcessType, x.GroupName });
+            entity.HasIndex(x => x.MesAttemptedAt);
+        });
+        modelBuilder.Entity<WorkOrderGroupMachine>(entity =>
+        {
+            entity.ToTable("work_order_group_machines");
+            entity.HasKey(x => new { x.WorkOrder, x.ProcessType, x.GroupName, x.MachineId });
+        });
         modelBuilder.Entity<MachineStatusEvent>(entity =>
         {
             entity.ToTable("machine_status_events");

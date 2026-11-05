@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Diagnostics;
 using System.Reflection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -43,7 +44,7 @@ async Task WithDb(Func<RotorMonitorDbContext, Task> action) {
     await using var scope = provider.CreateAsyncScope();
     await action(scope.ServiceProvider.GetRequiredService<RotorMonitorDbContext>());
 }
-await WithDb(db => db.Database.EnsureCreatedAsync(token));
+await WithDb(db => db.Database.MigrateAsync(token));
 Console.WriteLine($"Isolated test database: {database}");
 async Task Seed(string wo) => await WithDb(async db => {
     db.WorkOrders.Add(new WorkOrder { WorkOrderNumber = wo, Model = "TEST", TargetQty = 100000, Status = "ACTIVE", CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow });
@@ -63,8 +64,12 @@ async Task Purge() {
     var method = typeof(RetentionWorker).GetMethod("PurgeExpiredWorkOrdersAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
     await (Task)method.Invoke(worker, [token])!;
 }
-async Task Expire(string wo) => await WithDb(db => db.WorkOrders.Where(x => x.WorkOrderNumber == wo)
-    .ExecuteUpdateAsync(set => set.SetProperty(x => x.Status, "COMPLETED").SetProperty(x => x.PurgeAfter, DateTimeOffset.UtcNow.AddDays(-1)), token));
+async Task Expire(string wo) => await WithDb(async db => {
+    await db.WorkOrders.Where(x => x.WorkOrderNumber == wo)
+        .ExecuteUpdateAsync(set => set.SetProperty(x => x.Status, "COMPLETED").SetProperty(x => x.PurgeAfter, DateTimeOffset.UtcNow.AddDays(-1)), token);
+    await db.WorkOrderProcessSummaries.Where(x => x.WorkOrder == wo)
+        .ExecuteUpdateAsync(set => set.SetProperty(x => x.Status, "COMPLETED").SetProperty(x => x.PurgeAfter, DateTimeOffset.UtcNow.AddDays(-1)), token);
+});
 
 await Seed("DUPLICATES");
 var original = Request("DUPLICATES", "log-1");
@@ -124,6 +129,29 @@ await WithDb(async db => Check(await db.ProductionDailySummaries.Where(x => x.Wo
     !await db.ProductionResultEvents.AnyAsync(x => x.WorkOrder == "INGEST-FIRST", token), "ingestion committed first is included before raw data is purged"));
 Check(ProductionConcurrency.IsRetryable(new DbUpdateException("wrapped", new PostgresException("deadlock", "ERROR", "ERROR", "40P01"))), "wrapped deadlocks are retryable");
 Check(!ProductionConcurrency.IsRetryable(new PostgresException("unique", "ERROR", "ERROR", "23505")), "unique conflicts are not blindly retried");
+await WithDb(async db => Check(await db.WorkOrderGroupMachines.Where(x => x.WorkOrder == "DUPLICATES").SumAsync(x => x.PassQty, token) == 3,
+    "group counters remain correct after retries and parallel duplicate ingestion"));
+foreach (var enabled in new[] { false, true })
+{
+    var wo = enabled ? "BENCH-GROUPS" : "BENCH-BASELINE";
+    await Seed(wo);
+    // This executable only connects to its newly created DB in the disposable cluster.
+    await WithDb(db => db.Database.ExecuteSqlRawAsync(enabled
+        ? "ALTER TABLE production_result_events ENABLE TRIGGER project_group_after_insert"
+        : "ALTER TABLE production_result_events DISABLE TRIGGER project_group_after_insert", token));
+    var measurements = new List<double>();
+    try
+    {
+        for (var i = 0; i < 60; i++)
+        {
+            var watch = Stopwatch.StartNew(); await Send(Request(wo, wo + "-bench-" + i));
+            if (i >= 10) measurements.Add(watch.Elapsed.TotalMilliseconds);
+        }
+    }
+    finally { await WithDb(db => db.Database.ExecuteSqlRawAsync("ALTER TABLE production_result_events ENABLE TRIGGER project_group_after_insert", token)); }
+    measurements.Sort();
+    Console.WriteLine($"AcceptAsync {(enabled ? "with group projection" : "baseline")}: median {measurements[25]:F1} ms; p95 {measurements[47]:F1} ms (50 measured events after warm-up, single machine, isolated DB).");
+}
 Console.WriteLine("All checks passed. Test data is retained in the isolated local cluster for inspection.");
 
 sealed class Faults : DbCommandInterceptor {

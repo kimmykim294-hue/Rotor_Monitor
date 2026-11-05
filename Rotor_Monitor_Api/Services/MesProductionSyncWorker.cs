@@ -25,6 +25,11 @@ public sealed class MesProductionSyncWorker(
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (!options.Value.ProductionSyncEnabled)
+        {
+            logger.LogInformation("MES production sync is disabled for this environment.");
+            return;
+        }
         try
         {
             await SyncAsync(stoppingToken);
@@ -47,9 +52,15 @@ public sealed class MesProductionSyncWorker(
     {
         try
         {
-            await using var scope = scopes.CreateAsyncScope();
-            await scope.ServiceProvider.GetRequiredService<MesProductionSyncService>()
-                .SyncActiveAsync(Math.Clamp(options.Value.ProductionSyncBatchSize, 1, 500), token);
+            for (var batch = 0; batch < 10; batch++)
+            {
+                token.ThrowIfCancellationRequested();
+                await using var scope = scopes.CreateAsyncScope();
+                var count = await scope.ServiceProvider.GetRequiredService<MesProductionSyncService>()
+                    .SyncActiveAsync(Math.Clamp(options.Value.ProductionSyncBatchSize, 1, 100), token);
+                if (count == 0) break;
+                await Task.Delay(1000, token);
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (MesArchiveException exception)

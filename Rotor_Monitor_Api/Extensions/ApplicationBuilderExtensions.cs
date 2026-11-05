@@ -12,21 +12,12 @@ public static class ApplicationBuilderExtensions
 {
     public static WebApplication UseRotorMonitorApi(this WebApplication app)
     {
-        if (app.Environment.IsDevelopment())
-        {
-            app.UseSwagger();
-            app.UseSwaggerUI(options =>
-            {
-                options.SwaggerEndpoint("/swagger/v1/swagger.json", "Rotor Monitor API v1");
-                options.DocumentTitle = "Rotor Monitor API";
-                options.DisplayRequestDuration();
-            });
-        }
         app.UseCors();
         app.UseResponseCompression();
         app.UseRequestTimeouts();
         app.UseMiddleware<PerformanceMetricsMiddleware>();
         app.UseAuthentication();
+        app.UseConfiguredSwagger();
         app.UseRateLimiter();
         app.UseAuthorization();
         app.UseExceptionHandler(errorApp => errorApp.Run(WriteProblemAsync));

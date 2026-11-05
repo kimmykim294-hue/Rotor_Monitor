@@ -1,99 +1,128 @@
-using System.Net;
-using System.Net.Http.Json;
-using System.Text.Json;
+﻿using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using RotorMonitor.Api.Data;
-using RotorMonitor.Api.Domain;
+using RotorMonitor.Api.Options;
 
 namespace RotorMonitor.Api.Services;
 
 public sealed class MesProductionSyncService(
-    RotorMonitorDbContext db,
-    MesSessionStore sessions,
-    IHttpClientFactory clients,
-    TimeProvider timeProvider,
-    ILogger<MesProductionSyncService> logger)
+    RotorMonitorDbContext db, MesSessionStore sessions, IHttpClientFactory clients,
+    TimeProvider timeProvider, ILogger<MesProductionSyncService> logger,
+    IOptions<MesArchiveOptions> options)
 {
     public async Task<int> SyncActiveAsync(int batchSize, CancellationToken cancellationToken)
     {
-        var session = await sessions.GetLatestActiveAsync(cancellationToken);
-        if (session is null)
+        // One sync per database; no transaction/row locks held during the HTTP request.
+        await db.Database.OpenConnectionAsync(cancellationToken);
+        var locked = false;
+        try
         {
-            logger.LogWarning("MES production synchronization skipped: no active MES session with an unexpired API bearer token. Sign in again to establish sync credentials.");
-            return 0;
+            locked = await db.Database.SqlQueryRaw<bool>("SELECT pg_try_advisory_lock(741904, 1) AS \"Value\"")
+                .SingleAsync(cancellationToken);
+            if (!locked) return 0;
+            return await SyncBatchAsync(batchSize, cancellationToken);
         }
-        var staleBefore = timeProvider.GetUtcNow().AddMinutes(-9);
-        var summaries = await db.WorkOrderProcessSummaries.Where(x => x.Status == "ACTIVE" &&
-                (x.MesSyncedAt == null || x.MesSyncedAt < staleBefore))
-            .OrderBy(x => x.MesSyncedAt).Take(batchSize).ToListAsync(cancellationToken);
-        if (summaries.Count == 0) return 0;
-
-        var keys = summaries.Select(x => new { x.WorkOrder, x.ProcessType, x.OperationCode }).ToList();
-        var workOrders = keys.Select(x => x.WorkOrder).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var latestGroups = await db.ProductionResultEvents.AsNoTracking()
-            .Where(x => x.Disposition == "PRODUCTION" && workOrders.Contains(x.WorkOrder) && x.GroupName != null)
-            .GroupBy(x => new { x.WorkOrder, x.ProcessType, x.OperationCode })
-            .Select(group => group.OrderByDescending(x => x.ResultAt).ThenByDescending(x => x.Id)
-                .Select(x => new { x.WorkOrder, x.ProcessType, x.OperationCode, x.GroupName }).First())
-            .ToListAsync(cancellationToken);
-        var groupByProcess = latestGroups.ToDictionary(
-            x => ProcessKey(x.WorkOrder, x.ProcessType, x.OperationCode), x => x.GroupName!, StringComparer.OrdinalIgnoreCase);
-
-        using var request = new MesSyncCredentials(session.AccessToken!, session.AccessTokenExpiresAt!.Value)
-            .CreateRequest(workOrders, session.LoginResponse);
-        using var response = await clients.CreateClient("MesData").SendAsync(request, cancellationToken);
-        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        finally
         {
-            // A bearer/permission rejection does not prove the MES session itself is invalid.
-            foreach (var summary in summaries)
-                summary.MesSyncError = $"MES rejected production synchronization (HTTP {(int)response.StatusCode}).";
-            await db.SaveChangesAsync(cancellationToken);
-            throw new MesArchiveException($"MES rejected production synchronization (HTTP {(int)response.StatusCode}); check API bearer authorization and MES session.");
+            try
+            {
+                if (locked) await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_unlock(741904, 1)", CancellationToken.None);
+            }
+            finally { await db.Database.CloseConnectionAsync(); }
         }
-        if (!response.IsSuccessStatusCode)
-            throw new MesArchiveException($"MES production count is unavailable ({(int)response.StatusCode}).");
+    }
 
-        using var document = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(cancellationToken));
-        var rows = Parse(document.RootElement);
+    private async Task<int> SyncBatchAsync(int batchSize, CancellationToken token)
+    {
         var now = timeProvider.GetUtcNow();
-        var synchronized = 0;
+        var due = now.AddMinutes(-Math.Max(1, options.Value.ProductionSyncMinutes));
+        var workOrders = await db.WorkOrderGroups.Where(g => g.GroupName != "" &&
+                (g.MesAttemptedAt == null || g.MesAttemptedAt <= due) &&
+                db.WorkOrderProcessSummaries.Any(p => p.WorkOrder == g.WorkOrder &&
+                    p.ProcessType == g.ProcessType && p.Status != "ARCHIVED"))
+            .GroupBy(g => g.WorkOrder).OrderBy(g => g.Min(x => x.MesAttemptedAt))
+            .ThenBy(g => g.Key).Select(g => g.Key).Take(Math.Clamp(batchSize, 1, 100)).ToArrayAsync(token);
+        if (workOrders.Length == 0) return 0;
+        var groups = await db.WorkOrderGroups.Where(g => workOrders.Contains(g.WorkOrder)).ToListAsync(token);
+        string? failure = null;
+        Dictionary<string, int>? rows = null;
+        var session = await sessions.GetLatestActiveAsync(token);
+        if (session is null) failure = "MES login required: no active session and API token.";
+        else
+        {
+            try
+            {
+                using var request = new MesSyncCredentials(session.AccessToken!, session.AccessTokenExpiresAt!.Value)
+                    .CreateRequest(workOrders, session.LoginResponse);
+                using var response = await clients.CreateClient("MesData").SendAsync(request, token);
+                if (!response.IsSuccessStatusCode) failure = $"MES sync failed (HTTP {(int)response.StatusCode}).";
+                else
+                {
+                    using var document = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(token));
+                    rows = Parse(document.RootElement);
+                }
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested) { failure = "MES request timed out."; }
+            catch (HttpRequestException) { failure = "MES connection failed."; }
+            catch (JsonException) { failure = "MES returned an invalid response."; }
+            catch (MesArchiveException e) { failure = e.Message; }
+        }
+        foreach (var group in groups)
+        {
+            // Missing/failed rows retain their last successful quantity and timestamp.
+            if (session != null) group.MesAttemptedAt = now;
+            if (failure != null) group.MesSyncError = failure;
+            else if (group.GroupName.Length == 0) group.MesSyncError = "Production result has no group name.";
+            else if (rows!.TryGetValue(RowKey(group.WorkOrder, group.GroupName), out var quantity))
+            {
+                group.MesPassQty = quantity;
+                group.MesSyncedAt = timeProvider.GetUtcNow();
+                group.MesSyncError = null;
+            }
+            else group.MesSyncError = "MES has no unambiguous quantity for this WO and group.";
+        }
+        // Existing detail/overview consumers retain their latest-group snapshot contract.
+        var latestGroups = await db.ProductionResultEvents.AsNoTracking()
+            .Where(x => workOrders.Contains(x.WorkOrder) && x.Disposition == "PRODUCTION" && x.GroupName != null)
+            .GroupBy(x => new { x.WorkOrder, x.ProcessType, x.OperationCode })
+            .Select(g => g.OrderByDescending(x => x.ResultAt).ThenByDescending(x => x.Id)
+                .Select(x => new { x.WorkOrder, x.ProcessType, x.OperationCode, x.GroupName }).First()).ToListAsync(token);
+        var summaries = await db.WorkOrderProcessSummaries.Where(x => workOrders.Contains(x.WorkOrder)).ToListAsync(token);
         foreach (var summary in summaries)
         {
-            var processKey = ProcessKey(summary.WorkOrder, summary.ProcessType, summary.OperationCode);
-            if (!groupByProcess.TryGetValue(processKey, out var groupName))
-            {
-                summary.MesSyncError = "The latest production result does not contain groupName.";
-                continue;
-            }
-            if (!rows.TryGetValue(RowKey(summary.WorkOrder, groupName), out var passQty))
-            {
-                summary.MesSyncError = $"MES response does not contain group_NAME '{groupName}'.";
-                continue;
-            }
-            summary.MesGroupName = groupName;
-            summary.MesPassQty = passQty;
-            summary.MesSyncedAt = now;
-            summary.MesSyncError = null;
-            synchronized++;
+            var latest = latestGroups.FirstOrDefault(x => x.WorkOrder == summary.WorkOrder && x.ProcessType == summary.ProcessType && x.OperationCode == summary.OperationCode);
+            var snapshot = groups.FirstOrDefault(x => x.WorkOrder == summary.WorkOrder && x.ProcessType == summary.ProcessType && x.GroupName == latest?.GroupName?.Trim().ToUpperInvariant());
+            if (snapshot == null) continue;
+            summary.MesGroupName = snapshot.GroupName;
+            summary.MesPassQty = snapshot.MesPassQty;
+            summary.MesSyncedAt = snapshot.MesSyncedAt;
+            summary.MesSyncError = snapshot.MesSyncError;
         }
-        await db.SaveChangesAsync(cancellationToken);
-        logger.LogInformation("Synchronized MES pass_QTY for {Count} active work-order processes.", synchronized);
-        return synchronized;
+        await db.SaveChangesAsync(token);
+        logger.LogInformation("MES group sync attempted {Count} work orders; status={Status}.", workOrders.Length, failure ?? "response processed");
+        return failure is null ? workOrders.Length : 0;
     }
 
     internal static Dictionary<string, int> Parse(JsonElement root)
     {
+        if (root.ValueKind != JsonValueKind.Object ||
+            (root.TryGetProperty("success", out var success) && success.ValueKind == JsonValueKind.False) ||
+            !root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
+            throw new MesArchiveException("MES returned an unsuccessful or invalid response.");
         var rows = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array) return rows;
+        var ambiguous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in data.EnumerateArray())
         {
-            if (item.ValueKind != JsonValueKind.Object ||
-                !TryString(item, "mo_NUMBER", out var workOrder) ||
-                !TryString(item, "group_NAME", out var groupName) ||
-                !TryString(item, "pass_QTY", out var passText) ||
-                !int.TryParse(passText, out var passQty) || passQty < 0) continue;
-            rows[RowKey(workOrder, groupName)] = passQty;
+            if (item.ValueKind != JsonValueKind.Object || !TryString(item, "mo_NUMBER", out var wo) ||
+                !TryString(item, "group_NAME", out var group)) continue;
+            var key = RowKey(wo, group);
+            if (!TryString(item, "pass_QTY", out var text) || !int.TryParse(text, out var quantity) || quantity < 0)
+            { ambiguous.Add(key); continue; }
+            if (rows.TryGetValue(key, out var previous) && previous != quantity) ambiguous.Add(key);
+            else rows[key] = quantity;
         }
+        foreach (var key in ambiguous) rows.Remove(key);
         return rows;
     }
 
@@ -104,7 +133,5 @@ public sealed class MesProductionSyncService(
         value = property.ValueKind == JsonValueKind.String ? property.GetString()?.Trim() ?? "" : property.ToString();
         return value.Length > 0;
     }
-    private static string RowKey(string workOrder, string groupName) => $"{workOrder.Trim()}\u001f{groupName.Trim()}";
-    private static string ProcessKey(string workOrder, string processType, string operationCode) =>
-        $"{workOrder.Trim()}\u001f{processType.Trim()}\u001f{operationCode.Trim()}";
+    private static string RowKey(string wo, string group) => $"{wo.Trim()}\u001f{group.Trim()}";
 }

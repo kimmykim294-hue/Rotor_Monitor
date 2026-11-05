@@ -533,19 +533,7 @@ public sealed class DashboardQueryService(
         var workOrders = await db.WorkOrders.AsNoTracking()
             .Where(workOrder => workOrderNumbers.Contains(workOrder.WorkOrderNumber))
             .ToDictionaryAsync(workOrder => workOrder.WorkOrderNumber, cancellationToken);
-        var actualByWorkOrder = await db.WorkOrderProcessSummaries.AsNoTracking()
-            .Where(summary => summary.ProcessType == processType &&
-                workOrderNumbers.Contains(summary.WorkOrder))
-            .GroupBy(summary => summary.WorkOrder)
-            .Select(group => new
-            {
-                WorkOrder = group.Key,
-                ActualQty = group.Sum(x => x.MesPassQty ?? x.CurrentPassQty),
-                LocalActualQty = group.Sum(x => x.CurrentPassQty),
-                HasMesQty = group.Count(x => x.MesPassQty == null) == 0,
-                MesSyncedAt = group.Min(x => x.MesSyncedAt),
-                HasMesSyncError = group.Count(x => x.MesSyncError != null) > 0
-            }).ToDictionaryAsync(item => item.WorkOrder, cancellationToken);
+        var actualByWorkOrder = await WorkOrderGroupQuery.LoadAsync(db, workOrderNumbers.ToArray(), processType, cancellationToken);
         var heartbeatCutoff = timeProvider.GetUtcNow().AddMinutes(-2);
 
         var items = workOrderNumbers.Select(number =>
@@ -571,11 +559,14 @@ public sealed class DashboardQueryService(
                 workOrder = number,
                 model = workOrder?.Model,
                 targetQty = workOrder?.TargetQty ?? 0,
-                actualQty = quantities?.ActualQty ?? 0,
+                actualQty = quantities?.ActualQty,
+                knownMesQty = quantities?.KnownMesQty ?? 0,
+                groups = quantities?.Groups ?? [],
+                historyReady = quantities?.HistoryReady ?? false,
                 localActualQty = quantities?.LocalActualQty ?? 0,
-                quantitySource = quantities?.HasMesQty == true ? "MES" : "LOCAL",
-                mesSyncedAt = quantities?.MesSyncedAt,
-                mesSyncFailed = quantities?.HasMesSyncError ?? false,
+                quantitySource = quantities?.ActualQty != null ? "MES" : "PENDING",
+                mesSyncedAt = quantities?.Groups.Min(x => x.MesSyncedAt),
+                mesSyncFailed = quantities?.Groups.Any(x => x.MesSyncError != null) ?? false,
                 machineCount = assignedMachines.Count,
                 onlineCount = assignedMachines.Count(machine => machine.status == MachineStatus.Run),
                 offlineCount = assignedMachines.Count(machine => machine.status == MachineStatus.Offline),

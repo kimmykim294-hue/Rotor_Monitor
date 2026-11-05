@@ -985,6 +985,65 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.ToTable("work_orders", (string)null);
                 });
 
+            modelBuilder.Entity("RotorMonitor.Api.Domain.WorkOrderGroup", b =>
+                {
+                    b.Property<string>("WorkOrder")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ProcessType")
+                        .HasColumnType("text");
+
+                    b.Property<string>("GroupName")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("MesAttemptedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("MesPassQty")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("MesSyncError")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("MesSyncedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("WorkOrder", "ProcessType", "GroupName");
+
+                    b.HasIndex("MesAttemptedAt");
+
+                    b.ToTable("work_order_groups", (string)null);
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.WorkOrderGroupMachine", b =>
+                {
+                    b.Property<string>("WorkOrder")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ProcessType")
+                        .HasColumnType("text");
+
+                    b.Property<string>("GroupName")
+                        .HasColumnType("text");
+
+                    b.Property<string>("MachineId")
+                        .HasColumnType("text");
+
+                    b.Property<long>("LastEventId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("MachineName")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("PassQty")
+                        .HasColumnType("integer");
+
+                    b.HasKey("WorkOrder", "ProcessType", "GroupName", "MachineId");
+
+                    b.ToTable("work_order_group_machines", (string)null);
+                });
+
             modelBuilder.Entity("RotorMonitor.Api.Domain.WorkOrderProcessSummary", b =>
                 {
                     b.Property<long>("Id")

@@ -51,11 +51,11 @@ export const rotorApi = {
   resolveIssue: (id, correctedWorkOrder, note) => request(`/production-issues/${id}/resolve`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ correctedWorkOrder, note }),
   }),
-  machines: (filters) => request(`/dashboard/machines${queryString(filters)}`),
+  machines: (filters, options) => request(`/dashboard/machines${queryString(filters)}`, options),
   workOrderRetention: (filters) => request(`/work-orders/retention${queryString(filters)}`),
   statusStatistics: (machineId, status, days, options) => request(`/machines/${encodeURIComponent(machineId)}/status-statistics${queryString({ status, days })}`, options),
   calibrationStatistics: (machineId, days, options) => request(`/machines/${encodeURIComponent(machineId)}/calibration-statistics${queryString({ days })}`, options),
-  dashboardWorkOrders: (filters) => request(`/dashboard/work-orders${queryString(filters)}`),
+  dashboardWorkOrders: (filters, options) => request(`/dashboard/work-orders${queryString(filters)}`, options),
   productionOutput: (filters) => request(`/dashboard/production-output${queryString(filters)}`),
   machine: (machineId, filters) => request(`/machines/${encodeURIComponent(machineId)}/summary${queryString(filters)}`),
   machineDashboard: (machineId, filters) => request(`/machines/${encodeURIComponent(machineId)}/dashboard${queryString(filters)}`),

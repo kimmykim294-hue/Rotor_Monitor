@@ -2,6 +2,9 @@
 
 ASP.NET Core API for machine-result ingestion and dashboard summaries.
 
+For separate Dev/Production settings, Task Scheduler deployment and Admin-only
+production Swagger, see [deployment instructions](../deployment/README.md).
+
 ## Project structure
 
 ```text

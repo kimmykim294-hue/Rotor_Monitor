@@ -45,6 +45,11 @@ public sealed class RetentionWorker(
         var plantOffsetHours = TimeZoneInfo.FindSystemTimeZoneById(timeOptions.PlantTimeZoneId)
             .BaseUtcOffset.TotalHours;
         var now = timeProvider.GetUtcNow();
+        // Do not delete source history before the resumable group projection has consumed it.
+        var groupHistoryReady = await db.Database.SqlQueryRaw<bool>(
+            "SELECT (\"LastId\" >= \"TargetId\") AS \"Value\" FROM work_order_group_backfill WHERE \"Id\" = 1")
+            .SingleAsync(cancellationToken);
+        if (!groupHistoryReady) return;
         var expired = await db.WorkOrderProcessSummaries
             .Where(x => x.Status == "COMPLETED" && x.PurgeAfter != null && x.PurgeAfter <= now)
             .OrderBy(x => x.PurgeAfter)
@@ -167,6 +172,11 @@ public sealed class RetentionWorker(
                 parent.UpdatedAt = now;
             }
             await db.SaveChangesAsync(cancellationToken);
+            if (!await db.WorkOrderProcessSummaries.AsNoTracking().AnyAsync(x =>
+                    x.WorkOrder == workOrder && x.ProcessType == processType && x.Status != "ARCHIVED", cancellationToken))
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    DELETE FROM work_order_group_serials WHERE "WorkOrder" = {workOrder} AND "ProcessType" = {processType}
+                    """, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             logger.LogInformation("Archived expired work order {WorkOrder}.", workOrder);
         }

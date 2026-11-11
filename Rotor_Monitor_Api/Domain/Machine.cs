@@ -5,6 +5,7 @@ public sealed class Machine
     public long Id { get; set; }
     public string MachineId { get; set; } = "";
     public string MachineName { get; set; } = "";
+    public string? DeviceName { get; set; }
     public string ProcessType { get; set; } = ProductionProcesses.ActiveBalance;
     public string? Location { get; set; }
     public long CalibrationRequestCount { get; set; }

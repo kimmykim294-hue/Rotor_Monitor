@@ -101,6 +101,7 @@ export function toMachineCard(item) {
     ...item,
     id: item.machineId,
     name: item.machineName,
+    deviceName: item.deviceName,
     status: toUiStatus(item.status),
     rawStatus: item.status,
     statusMessage: item.statusMessage || item.message || null,

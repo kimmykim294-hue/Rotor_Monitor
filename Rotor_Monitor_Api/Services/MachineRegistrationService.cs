@@ -25,6 +25,7 @@ public sealed class MachineRegistrationService(
             payload.LineName,
             payload.StationName,
             payload.MacAddress,
+            null,
             "PRODUCTION_RESULT",
             processType,
             seenAt,
@@ -33,6 +34,7 @@ public sealed class MachineRegistrationService(
     public Task<string> RegisterFromHeartbeatAsync(
         string machineId,
         string macAddress,
+        string? deviceName,
         string processType,
         DateTimeOffset seenAt,
         CancellationToken cancellationToken) =>
@@ -44,6 +46,7 @@ public sealed class MachineRegistrationService(
             null,
             null,
             macAddress,
+            deviceName,
             "HEARTBEAT",
             processType,
             seenAt,
@@ -89,6 +92,7 @@ public sealed class MachineRegistrationService(
         string? lineName,
         string? stationName,
         string? macAddress,
+        string? deviceName,
         string source,
         string processType,
         DateTimeOffset seenAt,
@@ -120,6 +124,7 @@ public sealed class MachineRegistrationService(
                 {
                     MachineId = machineId,
                     MachineName = machineName,
+                    DeviceName = Clean(deviceName),
                     ProcessType = processType,
                     GroupName = Clean(groupName),
                     LineName = Clean(lineName),
@@ -136,6 +141,8 @@ public sealed class MachineRegistrationService(
             else
             {
                 machine.MachineName = machineName;
+                if (source == "HEARTBEAT")
+                    machine.DeviceName = Clean(deviceName) ?? machine.DeviceName;
                 if (!string.Equals(machine.ProcessType, processType, StringComparison.Ordinal))
                     throw new ArgumentException($"Machine is registered as {machine.ProcessType}, not {processType}.");
                 if (source == "PRODUCTION_RESULT")

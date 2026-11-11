@@ -36,6 +36,8 @@ public sealed class MachineService(
             return "Invalid machine status. Allowed values are ONLINE, OFFLINE, IDLE, MAINTENANCE, CALCULATE, and ALARM (or RUN, STANDBY, and ERROR).";
         if (request.Message?.Length > 1000)
             return "message must not exceed 1000 characters.";
+        if (request.DeviceName?.Length > 100)
+            return "deviceName must not exceed 100 characters.";
         if (!ProductionProcesses.All.Contains(ProductionProcesses.Normalize(request.ProcessType)))
             return "processType must be ACTIVE_BALANCE or AUTO_INSERT_MAGNET_RUBBER.";
         return null;
@@ -52,7 +54,7 @@ public sealed class MachineService(
         var processType = ProductionProcesses.Normalize(request.ProcessType);
         MachineStatus.TryNormalize(request.Status, out var status);
         await machineRegistrationService.RegisterFromHeartbeatAsync(
-            request.MachineId, request.MacAddress, processType,
+            request.MachineId, request.MacAddress, request.DeviceName, processType,
             now, cancellationToken);
 
         // Serialize heartbeat transitions with production ingestion. Persist the count and
@@ -285,6 +287,7 @@ public sealed class MachineService(
         {
             machine.MachineId,
             machine.MachineName,
+            machine.DeviceName,
             machine.ProcessType,
             machine.Location,
             machine.CalibrationRequestCount,

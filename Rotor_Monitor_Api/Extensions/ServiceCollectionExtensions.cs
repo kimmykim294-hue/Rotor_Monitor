@@ -56,7 +56,6 @@ public static class ServiceCollectionExtensions
             {
                 OnMessageReceived = context =>
                 {
-                    SwaggerAccess.ReadDocumentationToken(context);
                     var token = context.Request.Query["access_token"].FirstOrDefault();
                     if (!string.IsNullOrEmpty(token) && context.HttpContext.Request.Path.StartsWithSegments("/hubs"))
                         context.Token = token;

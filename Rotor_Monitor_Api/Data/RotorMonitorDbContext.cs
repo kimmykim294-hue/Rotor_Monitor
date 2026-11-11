@@ -126,6 +126,7 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
         modelBuilder.Entity<Machine>(entity =>
         {
             entity.ToTable("machines");
+            entity.Property(x => x.DeviceName).HasMaxLength(100);
             entity.Property(x => x.Location).HasMaxLength(300);
             entity.Property(x => x.ProcessType).HasMaxLength(50).HasDefaultValue(ProductionProcesses.ActiveBalance);
             entity.HasIndex(x => x.MachineId).IsUnique();

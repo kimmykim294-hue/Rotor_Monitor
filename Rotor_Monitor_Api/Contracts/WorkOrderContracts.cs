@@ -18,4 +18,5 @@ public sealed record HeartbeatRequest(
     [Required, MaxLength(50)] string MacAddress,
     [Required] string Status,
     [MaxLength(1000)] string? Message = null,
-    [MaxLength(50)] string? ProcessType = null);
+    [MaxLength(50)] string? ProcessType = null,
+    [MaxLength(100)] string? DeviceName = null);

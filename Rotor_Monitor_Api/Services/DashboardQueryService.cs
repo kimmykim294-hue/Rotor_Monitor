@@ -411,6 +411,7 @@ public sealed class DashboardQueryService(
             query = query.Where(machine =>
                 EF.Functions.ILike(machine.MachineId, pattern) ||
                 EF.Functions.ILike(machine.MachineName, pattern) ||
+                (machine.DeviceName != null && EF.Functions.ILike(machine.DeviceName, pattern)) ||
                 (machine.GroupName != null && EF.Functions.ILike(machine.GroupName, pattern)) ||
                 (machine.StationName != null && EF.Functions.ILike(machine.StationName, pattern)) ||
                 (machine.LineName != null && EF.Functions.ILike(machine.LineName, pattern)) ||
@@ -728,6 +729,7 @@ public sealed class DashboardQueryService(
             {
                 machine.MachineId,
                 machine.MachineName,
+                machine.DeviceName,
                 machine.GroupName,
                 machine.LineName,
                 machine.StationName,
@@ -989,6 +991,7 @@ public sealed class DashboardQueryService(
             return new MachineDashboardRow(
                 machine.MachineId,
                 machine.MachineName,
+                machine.DeviceName,
                 machine.GroupName,
                 machine.LineName,
                 machine.StationName,
@@ -1026,6 +1029,7 @@ public sealed class DashboardQueryService(
     private sealed record MachineDashboardRow(
         string MachineId,
         string MachineName,
+        string? DeviceName,
         string? GroupName,
         string? LineName,
         string? StationName,

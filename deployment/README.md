@@ -101,3 +101,17 @@ Frontend hosting and IIS port 8080 are unchanged.
 
 If the server IP changes, local PostgreSQL connections still work. Update the
 frontend's API URL and production CORS origin if they use literal IP addresses.
+
+## Optional: allow automatic migrations through rotor_app
+
+The default least-privilege approach runs migration SQL with a database owner.
+If operations explicitly chooses automatic startup migrations instead, run
+`transfer-public-ownership-to-rotor-app.sql` once as `postgres` while connected
+to `rotor_monitor`, then run the release migration. The script transfers only
+non-extension tables, sequences, views and functions in schema `public`.
+
+This makes `rotor_app` capable of altering and dropping application schema
+objects, in addition to normal data access. Treat compromise of the application
+credential as a schema-level database incident. Back up the database, stop the
+API during the ownership transfer, retain the script output, and use a distinct
+strong password for `rotor_app`.

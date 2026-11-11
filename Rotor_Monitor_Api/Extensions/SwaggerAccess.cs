@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Authorization;
 
@@ -11,17 +10,16 @@ public static class SwaggerAccess
     private static ITimeLimitedDataProtector Protector(HttpContext context) => context.RequestServices
         .GetRequiredService<IDataProtectionProvider>().CreateProtector("RotorMonitor.Swagger.v1").ToTimeLimitedDataProtector();
 
-    public static void ReadDocumentationToken(MessageReceivedContext context)
+    private static bool HasDocumentationAccess(HttpContext context)
     {
-        // This cookie can only authorize documentation, never business API requests.
-        if (!context.Request.Path.StartsWithSegments("/swagger") ||
-            context.Request.Headers.ContainsKey("Authorization") ||
-            !HttpMethods.IsGet(context.Request.Method)) return;
-        if (context.Request.Cookies.TryGetValue(CookieName, out var encrypted))
+        if (!context.Request.Cookies.TryGetValue(CookieName, out var encrypted)) return false;
+        try
         {
-            try { context.Token = Protector(context.HttpContext).Unprotect(encrypted); }
-            catch (CryptographicException) { /* Authentication will return 401. */ }
+            return CryptographicOperations.FixedTimeEquals(
+                System.Text.Encoding.UTF8.GetBytes(Protector(context).Unprotect(encrypted)),
+                "swagger-admin"u8);
         }
+        catch (CryptographicException) { return false; }
     }
 
     public static WebApplication UseConfiguredSwagger(this WebApplication app)
@@ -46,7 +44,10 @@ public static class SwaggerAccess
                 var header = context.Request.Headers.Authorization.ToString();
                 if (!header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)) return Results.Unauthorized();
                 context.Response.Headers.CacheControl = "no-store";
-                context.Response.Cookies.Append(CookieName, Protector(context).Protect(header[7..].Trim(), TimeSpan.FromMinutes(20)), new CookieOptions
+                // Store a small, signed documentation ticket instead of the JWT. Admin JWTs can
+                // contain enough permission claims that protecting the whole token exceeds the
+                // browser's per-cookie size limit and causes a redirect loop.
+                context.Response.Cookies.Append(CookieName, Protector(context).Protect("swagger-admin", TimeSpan.FromMinutes(20)), new CookieOptions
                 {
                     HttpOnly = true, Secure = context.Request.IsHttps, SameSite = SameSiteMode.Strict,
                     Path = "/swagger", MaxAge = TimeSpan.FromMinutes(20), IsEssential = true
@@ -62,16 +63,11 @@ public static class SwaggerAccess
             {
                 context.Response.Headers.CacheControl = "no-store";
                 context.Response.Headers["X-Frame-Options"] = "DENY";
-                if (adminOnly && context.User.Identity?.IsAuthenticated != true)
+                if (adminOnly && !HasDocumentationAccess(context))
                 {
                     if (context.Request.Path.Value is "/swagger" or "/swagger/" or "/swagger/index.html")
                         context.Response.Redirect(context.Request.PathBase + "/swagger-access");
                     else context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                    return;
-                }
-                if (adminOnly && !AdminAccess.IsAdmin(context.User))
-                {
-                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
                     return;
                 }
             }

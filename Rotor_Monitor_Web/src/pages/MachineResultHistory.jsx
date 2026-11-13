@@ -18,7 +18,7 @@ export default function MachineResultHistory({ machineId, system, systemKey, goB
   const [draftSearch, setDraftSearch] = useState('')
   const [search, setSearch] = useState('')
   const period = utcPeriod(days)
-  const resource = useApiResource(() => rotorApi.machineResults(machineId, {
+  const resource = useApiResource(options => rotorApi.machineResults(machineId, {
     page: 1,
     cursor: cursors[page - 1],
     includeTotal: false,
@@ -26,7 +26,8 @@ export default function MachineResultHistory({ machineId, system, systemKey, goB
     from: period.from,
     to: period.to,
     search,
-  }), [machineId, days, page, cursors[page - 1], search, revision])
+    processType: system.processType,
+  }, options), [machineId, days, page, cursors[page - 1], search, system.processType], revision)
   const rows = (resource.data?.items || []).map(toLogRow)
 
   function changePeriod(value) {
@@ -55,7 +56,7 @@ export default function MachineResultHistory({ machineId, system, systemKey, goB
       <form className="log-toolbar" onSubmit={submitSearch}><label><Icon name="search" size={17}/><input value={draftSearch} onChange={event => setDraftSearch(event.target.value)} placeholder="Search serial number or work order..."/></label><button type="submit">Search</button>{search && <button type="button" onClick={() => { setDraftSearch(''); setSearch(''); setPage(1); setCursors([null]) }}>Clear</button>}</form>
       {resource.error && <div className="api-inline-error">{resource.error}</div>}
       {resource.loading ? <div className="api-loading">Loading traceability history...</div> : rows.length ? <LogTable rows={rows} detailed onOpenRecord={eventId => navigate(`/${systemKey}/record/${eventId}`)}/> : <div className="api-loading">No results found for this period</div>}
-      <div className="api-pagination"><span>Page <b>{page}</b></span><button disabled={resource.loading || page <= 1} onClick={() => setPage(value => value - 1)}>Previous</button><button disabled={resource.loading || !resource.data?.hasMore} onClick={nextPage}>Next</button></div>
+      <div className="api-pagination"><span aria-live="polite">{resource.loading ? 'Loading records…' : `Showing ${rows.length ? (page - 1) * 20 + 1 : 0}–${rows.length ? (page - 1) * 20 + rows.length : 0} records`}</span><span>Page <b>{page}</b></span><button disabled={resource.loading || page <= 1} onClick={() => setPage(value => value - 1)}>Previous</button><button disabled={resource.loading || !resource.data?.hasMore} onClick={nextPage}>Next</button></div>
     </section>
   </>
 }

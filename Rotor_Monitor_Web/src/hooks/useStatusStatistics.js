@@ -3,10 +3,10 @@ import { useEffect, useState } from 'react'
 import { rotorApi } from '../api/rotorApi.js'
 
 // Deliberately independent of heartbeat, production revisions and polling timers.
-export function useStatusStatistics(machineId, days, status = 'CALCULATE') {
+export function useStatusStatistics(machineId, days, status = 'CALCULATE', processType = 'ACTIVE_BALANCE') {
   const [refresh, setRefresh] = useState(0)
   const [state, setState] = useState({ key: '', data: null, loading: true, error: '' })
-  const key = `${machineId}:${status}:${days}`
+  const key = `${machineId}:${status}:${days}:${processType}`
 
   useEffect(() => {
     const controller = new AbortController()
@@ -17,7 +17,7 @@ export function useStatusStatistics(machineId, days, status = 'CALCULATE') {
       controller.abort()
     }, 15000)
     setState(previous => ({ key, data: previous.key === key ? previous.data : null, loading: true, error: '' }))
-    rotorApi.statusStatistics(machineId, status, days, { signal: controller.signal })
+    rotorApi.statusStatistics(machineId, status, days, { signal: controller.signal }, processType)
       .then(data => {
         if (active) setState({ key, data, loading: false, error: data ? '' : 'Status statistics unavailable.' })
       })
@@ -31,7 +31,7 @@ export function useStatusStatistics(machineId, days, status = 'CALCULATE') {
       window.clearTimeout(timeout)
       controller.abort()
     }
-  }, [machineId, days, status, key, refresh])
+  }, [machineId, days, status, key, refresh, processType])
 
   // Never show the previous period's values under the newly selected period.
   const current = state.key === key ? state : { data: null, loading: true, error: '' }

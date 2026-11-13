@@ -22,8 +22,12 @@ public sealed class OverviewBroadcastWorker(
         {
             while (await timer.WaitForNextTickAsync(stoppingToken))
             {
-                foreach (var days in subscriptions.ActivePeriods())
+                await Parallel.ForEachAsync(subscriptions.ActiveScopes(),new ParallelOptions {
+                    MaxDegreeOfParallelism=2,CancellationToken=stoppingToken
+                },async (subscription,token)=>
                 {
+                    var days=subscription.Days;
+                    var processType=subscription.ProcessType;
                     try
                     {
                         // No overlapping rounds; a slow database cannot create a queue of refreshes.
@@ -31,27 +35,27 @@ public sealed class OverviewBroadcastWorker(
                         timeout.CancelAfter(TimeSpan.FromSeconds(15));
                         await using var scope = scopes.CreateAsyncScope();
                         var data = await scope.ServiceProvider.GetRequiredService<DashboardQueryService>()
-                            .GetOverviewAsync(timeout.Token, days);
+                            .GetOverviewAsync(timeout.Token, days,processType);
                         var comparison = JsonSerializer.SerializeToNode(data, JsonOptions)!;
                         // The moving query end time alone is not a data change.
                         if (comparison["period"] is JsonObject period) period.Remove("to");
                         var version = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(comparison.ToJsonString())));
-                        var previous = subscriptions.Latest(days);
-                        var snapshot = new OverviewSnapshot(days, version, DateTimeOffset.UtcNow, data);
+                        var previous = subscriptions.Latest(days,processType);
+                        var snapshot = new OverviewSnapshot(days, version, DateTimeOffset.UtcNow, data,processType);
                         subscriptions.Store(snapshot);
-                        var clients = hub.Clients.Group(OverviewSubscriptions.Group(days));
+                        var clients = hub.Clients.Group(OverviewSubscriptions.Group(days,processType));
                         if (previous?.Version != version)
                             await clients.SendAsync("OverviewSnapshot", snapshot, timeout.Token);
                         else
-                            await clients.SendAsync("OverviewChecked", new { days, version, snapshot.GeneratedAt }, timeout.Token);
+                            await clients.SendAsync("OverviewChecked", new { days, processType, version, snapshot.GeneratedAt }, timeout.Token);
                     }
                     catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
                     catch (Exception exception)
                     {
                         // Clients detect missing checks and use their bounded HTTP fallback.
-                        logger.LogWarning(exception, "Overview broadcast failed for {Days} days", days);
+                        logger.LogWarning(exception, "Overview broadcast failed for {ProcessType}, {Days} days",processType, days);
                     }
-                }
+                });
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }

@@ -2,7 +2,7 @@ import { effectiveMachineStatus } from '../utils/machineStatus.js'
 import { toUiStatus } from '../api/rotorApi.js'
 import './WorkOrderGroups.css'
 
-export function WorkOrderGroups({ workOrder, machineStates, statusNow, openMachine }) {
+export function WorkOrderGroups({ workOrder, machineStates, statusNow, openMachine,processType }) {
   const groups = Array.isArray(workOrder?.groups) ? workOrder.groups.filter(Boolean) : []
   return <div className="wo-production-groups">
     {!workOrder?.historyReady && <p className="wo-group-note" role="status">Preparing historical group totals… Quantities may be incomplete.</p>}
@@ -18,7 +18,7 @@ export function WorkOrderGroups({ workOrder, machineStates, statusNow, openMachi
       </div>
       <div className="wo-group-machines">{machines.map(machine => {
         const state = machineStates[machine.machineId]
-        const status = state ? toUiStatus(effectiveMachineStatus(state.status, state.lastHeartbeatAt, statusNow)) : null
+        const status = state ? processType&&state.processType&&state.processType!==processType ? 'Moved' : toUiStatus(effectiveMachineStatus(state.status, state.lastHeartbeatAt, statusNow)) : null
         return <button type="button" key={machine.machineId} onClick={() => openMachine(machine.machineId)}>
           <span><b>{machine.machineName || machine.machineId}</b><small>{machine.machineId}{status ? ` · ${status}` : ''}</small></span>
           <span className="wo-group-quantity"><b>{Number(machine.passQty).toLocaleString()}</b><small>Local PASS · pcs</small></span>

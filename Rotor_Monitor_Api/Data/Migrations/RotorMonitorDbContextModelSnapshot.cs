@@ -123,6 +123,9 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<DateTimeOffset?>("LastMaintenanceAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("LastProcessHeartbeatAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTimeOffset>("LastSeenAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -146,6 +149,9 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     b.Property<long>("MaintenanceCount")
                         .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset?>("ProcessChangedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("ProcessType")
                         .IsRequired()
@@ -207,6 +213,10 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<string>("PreviousWorkOrder")
                         .HasColumnType("text");
 
+                    b.Property<string>("ProcessType")
+                        .IsRequired()
+                        .HasColumnType("text");
+
                     b.Property<Guid?>("SourceResultEventId")
                         .HasColumnType("uuid");
 
@@ -221,6 +231,91 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.HasIndex("MachineId", "OccurredAt", "Id");
 
                     b.ToTable("machine_activity_events", (string)null);
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.MachineProcessChange", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTimeOffset>("ChangedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("MachineId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("PreviousProcessType")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("ProcessType")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MachineId", "ChangedAt");
+
+                    b.ToTable("machine_process_changes", (string)null);
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.MachineProcessState", b =>
+                {
+                    b.Property<string>("MachineId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ProcessType")
+                        .HasColumnType("text");
+
+                    b.Property<long>("AlarmCount")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("CalibrationRequestCount")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("CurrentOperatorId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("CurrentWorkOrder")
+                        .HasColumnType("text");
+
+                    b.Property<string>("GroupName")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("LastAlarmAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("LastCalibrationRequestedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("LastMaintenanceAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("LastProductionSentAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("LastResultAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LineName")
+                        .HasColumnType("text");
+
+                    b.Property<long>("MaintenanceCount")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ProgramVersion")
+                        .HasColumnType("text");
+
+                    b.Property<string>("StationName")
+                        .HasColumnType("text");
+
+                    b.HasKey("MachineId", "ProcessType");
+
+                    b.ToTable("machine_process_states", (string)null);
                 });
 
             modelBuilder.Entity("RotorMonitor.Api.Domain.MachineProductionRun", b =>
@@ -249,6 +344,10 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     b.Property<int>("PassAttempts")
                         .HasColumnType("integer");
+
+                    b.Property<string>("ProcessType")
+                        .IsRequired()
+                        .HasColumnType("text");
 
                     b.Property<DateTimeOffset>("StartedAt")
                         .HasColumnType("timestamp with time zone");
@@ -367,6 +466,10 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     b.Property<DateTimeOffset>("OccurredAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ProcessType")
+                        .IsRequired()
+                        .HasColumnType("text");
 
                     b.Property<DateTimeOffset>("ReceivedAt")
                         .HasColumnType("timestamp with time zone");
@@ -581,6 +684,9 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .IsRequired()
                         .HasMaxLength(40)
                         .HasColumnType("character varying(40)");
+
+                    b.Property<string>("ProcessType")
+                        .HasColumnType("text");
 
                     b.Property<Guid?>("CorrectionEventId")
                         .HasColumnType("uuid");

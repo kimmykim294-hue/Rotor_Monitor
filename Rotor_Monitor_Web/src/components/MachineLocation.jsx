@@ -3,7 +3,7 @@ import { rotorApi } from '../api/rotorApi.js'
 import { useApiResource } from '../hooks/useApiResource.js'
 
 export default function MachineLocation({ machineId, location, onSaved }) {
-  const permissions = useApiResource(() => rotorApi.me(), [])
+  const permissions = useApiResource(options => rotorApi.me(options), [])
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const [saving, setSaving] = useState(false)

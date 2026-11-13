@@ -18,13 +18,18 @@ public static class WorkOrderEndpoints
     public static RouteGroupBuilder MapWorkOrderEndpoints(this RouteGroupBuilder group)
     {
         group.MapGet("/work-orders/retention", async (RotorMonitorDbContext db, TimeProvider clock,
-            string? status, string? search, int? page, CancellationToken cancellationToken) =>
+            string? status, string? search, int? page, string? processType, CancellationToken cancellationToken) =>
         {
             var selected = (status ?? "ALL").ToUpperInvariant();
             var currentPage = page ?? 1;
             if (currentPage < 1 || selected is not ("ALL" or "ACTIVE" or "WAITING" or "ARCHIVED"))
                 return Results.BadRequest(new { error = "Invalid status or page." });
             var query = db.WorkOrderProcessSummaries.AsNoTracking();
+            if(processType is not null) {
+                if(!ProductionProcesses.All.Contains(processType))return Results.BadRequest(new{error="Unsupported process."});
+                query=query.Where(x=>x.ProcessType==processType);
+            }
+            await using var snapshot=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,cancellationToken);
             if (!string.IsNullOrWhiteSpace(search))
                 query = query.Where(x => x.WorkOrder.Contains(search.Trim()));
             var active = await query.CountAsync(x => x.Status == "ACTIVE", cancellationToken);

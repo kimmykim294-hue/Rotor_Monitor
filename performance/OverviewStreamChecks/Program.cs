@@ -17,6 +17,11 @@ Check(registry.ActivePeriods().Order().SequenceEqual([1, 7, 30]), "period switch
 Parallel.For(0, 100, i => registry.Remove($"client-{i}"));
 Check(registry.ActivePeriods().Length == 0, "no computation periods remain after disconnect/unsubscribe");
 Check(registry.Remove("missing") is null, "disconnect cleanup is idempotent");
+registry.Add("balance",1,"ACTIVE_BALANCE");registry.Add("insert",1,"AUTO_INSERT_MAGNET_RUBBER");
+Check(registry.ActiveScopes().Length==2,"Balance and Insert have independent active overview scopes");
+Check(OverviewSubscriptions.Group(1,"ACTIVE_BALANCE")!=OverviewSubscriptions.Group(1,"AUTO_INSERT_MAGNET_RUBBER"),"process broadcasts use separate SignalR groups");
+registry.Store(new OverviewSnapshot(1,"insert",DateTimeOffset.UtcNow,new{value=20},"AUTO_INSERT_MAGNET_RUBBER"));
+Check(registry.Latest(1,"ACTIVE_BALANCE")==null&&registry.Latest(1,"AUTO_INSERT_MAGNET_RUBBER")?.Version=="insert","Insert snapshot never bootstraps Balance");
 var snapshot = new OverviewSnapshot(1, "v1", DateTimeOffset.UtcNow, new { value = 10 });
 registry.Store(snapshot);
 Check(ReferenceEquals(snapshot, registry.Latest(1)), "all subscribers reuse the same snapshot");

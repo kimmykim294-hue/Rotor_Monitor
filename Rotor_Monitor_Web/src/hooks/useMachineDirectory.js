@@ -1,34 +1,19 @@
-/* eslint-disable react-hooks/exhaustive-deps */
+/* eslint-disable react-hooks/exhaustive-deps, react-hooks/set-state-in-effect */
 import { useEffect, useState } from 'react'
+import { startDurationRefresh } from '../utils/durationRefresh.js'
 
-// One request at a time; refresh 30s after completion, only while visible.
+// Shared visible-only polling lifecycle, bounded request time and cancellation.
 export function useMachineDirectory(loader, dependencies) {
-  const [state, setState] = useState({ data: null, error: '', loading: true })
-  const key = JSON.stringify(dependencies)
-  useEffect(() => {
-    let disposed = false
-    let inFlight = false
-    let timer
-    const controller = new AbortController()
-    setState({ data: null, error: '', loading: true })
-    const load = async () => {
-      if (disposed || inFlight || document.visibilityState !== 'visible') return
-      clearTimeout(timer)
-      inFlight = true
-      try {
-        const data = await loader({ signal: controller.signal })
-        if (!disposed) setState({ data, error: '', loading: false })
-      } catch (error) {
-        if (!disposed && error.name !== 'AbortError') setState(previous => ({ ...previous, error: error.message, loading: false }))
-      } finally {
-        inFlight = false
-        if (!disposed) timer = setTimeout(load, 30000)
-      }
-    }
-    const visible = () => { if (document.visibilityState === 'visible') load() }
-    load()
-    document.addEventListener('visibilitychange', visible)
-    return () => { disposed = true; controller.abort(); clearTimeout(timer); document.removeEventListener('visibilitychange', visible) }
-  }, [key])
-  return state
+ const key=JSON.stringify(dependencies)
+ const [state,setState]=useState({key,data:null,error:'',loading:true})
+ useEffect(()=>{
+  setState({key,data:null,error:'',loading:true})
+  return startDurationRefresh({
+   document,timers:window,
+   load:signal=>loader({signal}),
+   onData:data=>setState({key,data,error:'',loading:false}),
+   onError:error=>setState(previous=>({key,data:previous.key===key?previous.data:null,error,loading:false}))
+  })
+ },[key])
+ return state.key===key?state:{data:null,error:'',loading:true}
 }

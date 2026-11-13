@@ -27,8 +27,10 @@ public sealed class ProductionIssueService(RotorMonitorDbContext db)
 
     public async Task RecordIssueAsync(ProductionResultEvent result, string category, CancellationToken cancellationToken)
     {
-        var activeKey = $"{result.MachineId}|{result.WorkOrder}|{category}";
-        var issue = await db.ProductionIssues.SingleOrDefaultAsync(x => x.ActiveKey == activeKey, cancellationToken);
+        var activeKey = $"{result.MachineId}|{result.ProcessType}|{result.WorkOrder}|{category}";
+        var issue = await db.ProductionIssues.SingleOrDefaultAsync(x => x.ActiveKey != null &&
+            x.MachineId==result.MachineId && x.WorkOrder==result.WorkOrder && x.Category==category &&
+            (x.ProcessType==result.ProcessType || x.ProcessType==null), cancellationToken);
         var isNew = issue is null;
         var reopens = issue?.Status switch
         {
@@ -41,6 +43,7 @@ public sealed class ProductionIssueService(RotorMonitorDbContext db)
             issue = new ProductionIssue
             {
                 MachineId = result.MachineId,
+                ProcessType = result.ProcessType,
                 WorkOrder = result.WorkOrder,
                 Category = category,
                 ActiveKey = activeKey,
@@ -62,6 +65,8 @@ public sealed class ProductionIssueService(RotorMonitorDbContext db)
         }
 
         // Acknowledging a prior occurrence does not acknowledge a new rejection.
+        issue.ProcessType = result.ProcessType;
+        issue.ActiveKey = activeKey;
         if (reopens)
             issue.Status = "OPEN";
         issue.LastSeenAt = result.ReceivedAt;
@@ -91,6 +96,7 @@ public sealed class ProductionIssueService(RotorMonitorDbContext db)
     public async Task ConsiderCorrectionAsync(ProductionResultEvent result, CancellationToken cancellationToken)
     {
         var candidates = await db.ProductionIssues.Where(x => x.MachineId == result.MachineId &&
+            x.ProcessType==result.ProcessType &&
             x.WorkOrder != result.WorkOrder && x.ActiveKey != null &&
             x.LastSerialNumber == result.SerialNumber && x.LastResultAt < result.ResultAt)
             .ToListAsync(cancellationToken);

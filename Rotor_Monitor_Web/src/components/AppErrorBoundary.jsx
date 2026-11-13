@@ -16,7 +16,7 @@ export class AppErrorBoundary extends Component {
     return <main className="app-fatal-error" role="alert">
       <section>
         <h1>Unable to display this page</h1>
-        <p>The page received data it could not display. Reload after the frontend and API have both been restarted.</p>
+        <p>An unexpected error prevented this page from displaying. Reload to try again.</p>
         <details><summary>Technical details</summary><pre>{String(this.state.error?.message || this.state.error)}</pre></details>
         <button type="button" onClick={() => window.location.reload()}>Reload page</button>
       </section>

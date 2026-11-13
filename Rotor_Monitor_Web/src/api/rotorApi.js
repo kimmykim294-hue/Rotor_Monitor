@@ -4,9 +4,10 @@ const configuredBase = import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, '')
 export const apiBaseUrl = configuredBase || `${window.location.protocol}//${window.location.hostname}:5098`
 
 async function request(path, options) {
+  const requestToken=auth.token()
   const response = await fetch(`${apiBaseUrl}${path}`, {
     ...options,
-    headers: { Accept: 'application/json', ...(auth.token() ? { Authorization: `Bearer ${auth.token()}` } : {}), ...options?.headers },
+    headers: { Accept: 'application/json', ...(requestToken ? { Authorization: `Bearer ${requestToken}` } : {}), ...options?.headers },
     credentials: 'include',
   })
   if (response.status === 404) return null
@@ -15,7 +16,7 @@ async function request(path, options) {
     const error = new Error(problem?.error || problem?.title || `API request failed (${response.status})`)
     error.status = response.status
     const mesOnlyRequest = path.startsWith('/mes-session') || path.includes('/mes-archive/')
-    if (response.status === 401 && path !== '/auth/login' && !mesOnlyRequest) auth.clear()
+    if (response.status === 401 && path !== '/auth/login' && !mesOnlyRequest && requestToken && auth.token()===requestToken) auth.clear()
     throw error
   }
   if (response.status === 204) return null
@@ -32,19 +33,20 @@ function queryString(values) {
 }
 
 export const rotorApi = {
+  machineDurations: (filters, options) => request(`/dashboard/machine-durations${queryString(filters)}`, options),
   login: (username, password) => request('/auth/login', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }),
   }),
   logout: () => request('/mes-session', { method: 'DELETE' }),
-  me: () => request('/auth/me'),
+  me: (options) => request('/auth/me', options),
   mesSession: () => request('/mes-session'),
   updateMachineLocation: (machineId, location) => request(`/machines/${encodeURIComponent(machineId)}/location`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ location }),
   }),
-  profilePhoto: () => request('/auth/profile-photo'),
+  profilePhoto: (options) => request('/auth/profile-photo',options),
   overview: (days = 1, processType = 'ACTIVE_BALANCE', options) => request(`/dashboard/overview${queryString({ days, processType })}`, options),
-  productionIssues: (includeResolved = false, page = 1) => request(`/production-issues${queryString({ includeResolved, page })}`),
-  issueActions: (id) => request(`/production-issues/${id}/actions`),
+  productionIssues: (includeResolved = false, page = 1, options, processType) => request(`/production-issues${queryString({ includeResolved, page, processType })}`, options),
+  issueActions: (id, options) => request(`/production-issues/${id}/actions`, options),
   acknowledgeIssue: (id, lastSeenAt) => request(`/production-issues/${id}/acknowledge`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lastSeenAt }),
   }),
@@ -52,29 +54,31 @@ export const rotorApi = {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ correctedWorkOrder, note }),
   }),
   machines: (filters, options) => request(`/dashboard/machines${queryString(filters)}`, options),
-  workOrderRetention: (filters) => request(`/work-orders/retention${queryString(filters)}`),
-  statusStatistics: (machineId, status, days, options) => request(`/machines/${encodeURIComponent(machineId)}/status-statistics${queryString({ status, days })}`, options),
+  workOrderRetention: (filters, options) => request(`/work-orders/retention${queryString(filters)}`, options),
+  statusStatistics: (machineId, status, days, options, processType) => request(`/machines/${encodeURIComponent(machineId)}/status-statistics${queryString({ status, days, processType })}`, options),
+  machineProcessHistory: (machineId, page, options) => request(`/machines/${encodeURIComponent(machineId)}/process-history${queryString({ page })}`, options),
   calibrationStatistics: (machineId, days, options) => request(`/machines/${encodeURIComponent(machineId)}/calibration-statistics${queryString({ days })}`, options),
   dashboardWorkOrders: (filters, options) => request(`/dashboard/work-orders${queryString(filters)}`, options),
   productionOutput: (filters) => request(`/dashboard/production-output${queryString(filters)}`),
   machine: (machineId, filters) => request(`/machines/${encodeURIComponent(machineId)}/summary${queryString(filters)}`),
-  machineDashboard: (machineId, filters) => request(`/machines/${encodeURIComponent(machineId)}/dashboard${queryString(filters)}`),
-  machineParameterTrend: (machineId, filters) => request(`/machines/${encodeURIComponent(machineId)}/parameter-trend${queryString(filters)}`),
-  machineResults: (machineId, filters) => request(`/machines/${encodeURIComponent(machineId)}/results${queryString(filters)}`),
+  machineDashboard: (machineId, filters, options) => request(`/machines/${encodeURIComponent(machineId)}/dashboard${queryString(filters)}`, options),
+  machineParameterTrend: (machineId, filters, options) => request(`/machines/${encodeURIComponent(machineId)}/parameter-trend${queryString(filters)}`, options),
+  machineResults: (machineId, filters, options) => request(`/machines/${encodeURIComponent(machineId)}/results${queryString(filters)}`, options),
   machineProductionHistory: (machineId, filters) => request(`/machines/${encodeURIComponent(machineId)}/production-history${queryString(filters)}`),
-  machineActivityTimeline: (machineId, filters) => request(`/machines/${encodeURIComponent(machineId)}/activity-timeline${queryString(filters)}`),
-  workOrder: (workOrder, processType) => request(`/work-orders/${encodeURIComponent(workOrder)}/summary${queryString({ processType })}`),
+  machineActivityTimeline: (machineId, filters, options) => request(`/machines/${encodeURIComponent(machineId)}/activity-timeline${queryString(filters)}`, options),
+  workOrder: (workOrder, processType, options) => request(`/work-orders/${encodeURIComponent(workOrder)}/summary${queryString({ processType })}`, options),
   completeWorkOrderProcess: (workOrder, processType, operationCode, expectedUpdatedAt, note) => request(`/work-orders/${encodeURIComponent(workOrder)}/complete-process`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ processType, operationCode, expectedUpdatedAt, note }),
   }),
-  workOrderResults: (workOrder, filters) => request(`/work-orders/${encodeURIComponent(workOrder)}/results${queryString(filters)}`),
-  mesArchiveScope: (workOrder) => request(`/work-orders/${encodeURIComponent(workOrder)}/mes-archive/scope`),
-  mesArchiveSearch: (workOrder, body) => request(`/work-orders/${encodeURIComponent(workOrder)}/mes-archive/search`, {
+  workOrderResults: (workOrder, filters, options) => request(`/work-orders/${encodeURIComponent(workOrder)}/results${queryString(filters)}`, options),
+  mesArchiveScope: (workOrder, options) => request(`/work-orders/${encodeURIComponent(workOrder)}/mes-archive/scope`,options),
+  mesArchiveSearch: (workOrder, body, options) => request(`/work-orders/${encodeURIComponent(workOrder)}/mes-archive/search`, {
+    ...options,
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   }),
-  results: (filters) => request(`/production-results${queryString(filters)}`),
-  result: (eventId) => request(`/production-results/${encodeURIComponent(eventId)}`),
+  results: (filters, options) => request(`/production-results${queryString(filters)}`, options),
+  result: (eventId, options) => request(`/production-results/${encodeURIComponent(eventId)}`, options),
 }
 
 export function toUiStatus(status) {
@@ -92,6 +96,7 @@ export function toUiStatus(status) {
     CALCULATE: 'CALCULATE',
     CALCULAT: 'CALCULATE',
     ALARM: 'Alarm',
+    MOVED: 'Moved',
   }
   return statuses[normalized] || 'Idle'
 }

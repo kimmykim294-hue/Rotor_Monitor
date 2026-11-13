@@ -12,7 +12,7 @@ function TracePage({system,revision,onOpenRecord}){
  const [cursors,setCursors]=useState([null])
  const isLive=true
  const processType=system.processType
- const resource=useApiResource(()=>rotorApi.results({page:1,cursor:cursors[page-1],includeTotal:false,pageSize:50,serialNumber,result,shift,processType}),[processType,page,cursors[page-1],serialNumber,result,shift,revision])
+ const resource=useApiResource(options=>rotorApi.results({page:1,cursor:cursors[page-1],includeTotal:false,pageSize:50,serialNumber,result,shift,processType},options),[processType,page,cursors[page-1],serialNumber,result,shift],revision)
  const rows=(resource.data?.items||[]).map(toLogRow)
  const reset=()=>{setPage(1);setCursors([null])}
  const search=event=>{event.preventDefault();reset();setSerialNumber(query.trim())}

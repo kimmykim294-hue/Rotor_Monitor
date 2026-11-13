@@ -48,7 +48,6 @@ public static class ProductionResultEndpoints
     private static async Task<IResult> AcceptBatchAsync([FromBody] BatchProductionResultRequest request,
         IServiceScopeFactory scopeFactory,
         Microsoft.Extensions.Options.IOptions<RotorMonitor.Api.Options.PerformanceOptions> options,
-        TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
         if (request.Items is null || request.Items.Count is < 1 or > 500)
@@ -62,21 +61,17 @@ public static class ProductionResultEndpoints
             return Results.BadRequest(new { error = invalid.error, itemIndex = invalid.index });
 
         var responses = new ProductionResultAcceptedResponse[request.Items.Count];
-        var batchReceivedAt = timeProvider.GetUtcNow();
-        await Parallel.ForEachAsync(Enumerable.Range(0, request.Items.Count),
-            new ParallelOptions
-            {
-                MaxDegreeOfParallelism = options.Value.BatchParallelism,
-                CancellationToken = cancellationToken
-            }, async (index, token) =>
+        // Parallelize independent machines only. A machine's queued results must
+        // commit in input order; timestamp precision is not an ordering primitive.
+        await MachineBatchScheduler.RunAsync(request.Items,
+            item => MachineRegistrationService.NormalizeMacAddress(item.Machine.MacAddress)
+                ?? throw new ArgumentException("machine.macAddress must be valid."),
+            options.Value.BatchParallelism, async (index, token) =>
             {
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var service = scope.ServiceProvider.GetRequiredService<ProductionResultService>();
-                // Preserve the order supplied by the machine even though batch items
-                // are processed concurrently. One tick is below displayed precision.
-                responses[index] = await service.AcceptAsync(
-                    request.Items[index], batchReceivedAt.AddTicks(index), token);
-            });
+                responses[index] = await service.AcceptAsync(request.Items[index], token);
+            }, cancellationToken);
         return Results.Accepted(value: new { count = responses.Length, items = responses });
     }
 

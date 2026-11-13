@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using RotorMonitor.Api.Contracts;
 using RotorMonitor.Api.Services;
 using RotorMonitor.Api.Extensions;
@@ -11,14 +12,27 @@ public static class MachineEndpoints
 
     public static RouteGroupBuilder MapMachineEndpoints(this RouteGroupBuilder group)
     {
-        group.MapGet("/machines/{machineId}/status-statistics", async (string machineId, string status, int? days,
+        group.MapGet("/machines/{machineId}/process-history", async (string machineId, int? page,
+            RotorMonitor.Api.Data.RotorMonitorDbContext db, CancellationToken cancellationToken) =>
+        {
+            var currentPage = page ?? 1;
+            if (currentPage < 1) return Results.BadRequest(new { error = "page must be positive." });
+            var query = db.MachineProcessChanges.AsNoTracking().Where(x => x.MachineId == machineId);
+            var total = await query.CountAsync(cancellationToken);
+            var items = await query.OrderByDescending(x => x.ChangedAt).ThenByDescending(x => x.Id)
+                .Skip((currentPage - 1) * 20).Take(20).ToListAsync(cancellationToken);
+            return Results.Ok(new { total, page = currentPage, totalPages = (int)Math.Ceiling(total / 20d), items });
+        }).WithTags("Machines");
+        group.MapGet("/machines/{machineId}/status-statistics", async (string machineId, string status, int? days, string? processType,
             RotorMonitor.Api.Data.RotorMonitorDbContext db, TimeProvider clock, CancellationToken cancellationToken) =>
         {
             var range = days ?? 1;
             if (range is not (1 or 7 or 30)) return Results.BadRequest(new { error = "days must be 1, 7, or 30." });
             if (!RotorMonitor.Api.Domain.MachineStatus.TryNormalize(status, out var normalized) || !StatusStatistics.IsTracked(normalized))
                 return Results.BadRequest(new { error = "status must be CALCULATE, ALARM, or MAINTENANCE." });
-            var data = await StatusStatistics.ReadAsync(db, clock, machineId, normalized, range, cancellationToken);
+            if (processType is not null && !RotorMonitor.Api.Domain.ProductionProcesses.All.Contains(RotorMonitor.Api.Domain.ProductionProcesses.Normalize(processType)))
+                return Results.BadRequest(new { error = "Unsupported processType." });
+            var data = await StatusStatistics.ReadAsync(db, clock, machineId, normalized, range, cancellationToken, processType);
             return data is null ? Results.NotFound() : Results.Ok(data);
         }).WithTags("Machines").WithSummary("Get status episode counts by Bangkok hour or day");
         group.MapGet("/machines/{machineId}/calibration-statistics", async (string machineId, int? days,

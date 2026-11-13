@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using RotorMonitor.Api.Data;
@@ -11,7 +10,6 @@ public sealed class WorkOrderAutoProvisionService(
     ExternalWorkOrderClient externalClient,
     TimeProvider timeProvider)
 {
-    private static readonly ConcurrentDictionary<string, SemaphoreSlim> ProvisionLocks = new();
 
     public async Task EnsureExistsAsync(string workOrderNumber, CancellationToken cancellationToken)
     {
@@ -19,7 +17,7 @@ public sealed class WorkOrderAutoProvisionService(
             x => x.WorkOrderNumber == workOrderNumber, cancellationToken))
             return;
 
-        var provisionLock = ProvisionLocks.GetOrAdd(workOrderNumber, _ => new SemaphoreSlim(1, 1));
+        var provisionLock = BoundedKeyedLock.For($"provision:{workOrderNumber}");
         await provisionLock.WaitAsync(cancellationToken);
         try
         {
@@ -57,8 +55,6 @@ public sealed class WorkOrderAutoProvisionService(
         finally
         {
             provisionLock.Release();
-            ProvisionLocks.TryRemove(
-                new KeyValuePair<string, SemaphoreSlim>(workOrderNumber, provisionLock));
         }
     }
 }

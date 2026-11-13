@@ -18,6 +18,7 @@ import MachineResultHistory from './pages/MachineResultHistory.jsx'
 import Machines from './pages/Machines.jsx'
 import { navigate, parseRoute, useRoute } from './useRoute.js'
 import { effectiveMachineStatus } from './utils/machineStatus.js'
+import { latestMachineState } from './utils/latestMachineState.js'
 import { auth, photoUrl } from './auth.js'
 import LoginPage from './pages/LoginPage.jsx'
 import ProductionIssues from './pages/ProductionIssues.jsx'
@@ -27,6 +28,8 @@ export default function App() {
   const [checking, setChecking] = useState(() => !!auth.token())
   const [fetchedPhoto, setFetchedPhoto] = useState('')
   const [profile, setProfile] = useState(null)
+  const [authError,setAuthError]=useState('')
+  const [authRetry,setAuthRetry]=useState(0)
   useEffect(() => {
     const changed = () => { const next = auth.session(); setSession(next); setChecking(!!next?.token); setFetchedPhoto(''); setProfile(null) }
     window.addEventListener('rotor:auth-changed', changed)
@@ -35,18 +38,23 @@ export default function App() {
   useEffect(() => {
     if (!session?.token) return undefined
     let active = true
-    rotorApi.me().then(profile => {
+    const controller=new AbortController()
+    const timeout=window.setTimeout(()=>controller.abort(),15000)
+    rotorApi.me({signal:controller.signal}).then(profile => {
       if (!profile) throw new Error('Authentication endpoint unavailable')
-      if (active) { setProfile(profile); setChecking(false) }
-    }).catch(() => {
-      if (active) { auth.clear(); setChecking(false) }
-    })
-    if (!session.thumbnailPhoto) rotorApi.profilePhoto().then(result => {
+      if (active) { setProfile(profile); setChecking(false);setAuthError('') }
+    }).catch(error => {
+      if(active) {
+        if(error.status===401||error.status===403){auth.clear();setChecking(false)}
+        else setAuthError('Unable to verify the session. Check the connection and retry.')
+      }
+    }).finally(()=>window.clearTimeout(timeout))
+    if (!session.thumbnailPhoto) rotorApi.profilePhoto({signal:controller.signal}).then(result => {
       if (active) setFetchedPhoto(result?.thumbnailPhoto || '')
     }).catch(() => {})
-    return () => { active = false }
-  }, [session?.token, session?.thumbnailPhoto])
-  if (checking) return <div className="rotor-login-checking"><span className="rotor-login-mark" aria-hidden="true"><i/></span><p>Checking session…</p></div>
+    return () => { active = false;window.clearTimeout(timeout);controller.abort() }
+  }, [session?.token, session?.thumbnailPhoto,authRetry])
+  if (checking) return <div className="rotor-login-checking"><span className="rotor-login-mark" aria-hidden="true"><i/></span><p>{authError||'Checking session…'}</p>{authError&&<button onClick={()=>{setAuthError('');setAuthRetry(value=>value+1)}}>Retry</button>}</div>
   return session?.token ? <DashboardApp username={session.username} photo={photoUrl(session.thumbnailPhoto || fetchedPhoto)} canCloseWorkOrderProcess={profile?.canCloseWorkOrderProcess === true} onLogout={() => rotorApi.logout().finally(() => auth.clear())}/> : <LoginPage/>
 }
 
@@ -61,7 +69,6 @@ function DashboardApp({ username, photo, canCloseWorkOrderProcess, onLogout }) {
 
   const systemKey = route?.systemKey ?? 'balance'
   const system = systems[systemKey]
-  const isBalance = systemKey === 'balance'
   const [overviewDays, setOverviewDays] = useState(1)
   const [statusNow, setStatusNow] = useState(() => Date.now())
   useEffect(() => {
@@ -69,23 +76,22 @@ function DashboardApp({ username, photo, canCloseWorkOrderProcess, onLogout }) {
     const timer = window.setInterval(updateClock, 10000)
     document.addEventListener('visibilitychange', updateClock)
     return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', updateClock) }
-  }, [isBalance])
+  }, [systemKey])
   const { revision, transport, machineRevisions, workOrderRevisions, machineStates, connected } =
-    useDashboardRealtime(true)
+    useDashboardRealtime(true,route?.page==='query-wo'?null:system.processType)
   useAlarmSound(machineStates, system.processType, route?.page === 'machines')
-  const dashboard = useOverviewStream(isBalance ? transport : null, isBalance ? connected : false,
+  const dashboard = useOverviewStream(transport, connected,
     route?.page === 'overview', overviewDays, system.processType)
 
   const liveMachineSource = dashboard.data?.machines || []
   const machines = liveMachineSource.map(item => {
         const machine = toMachineCard(item)
-        const liveState = machineStates[machine.id]
-        const status = liveState
+        const liveState = latestMachineState(item, machineStates[machine.id])
+        const status = liveState?.processType&&liveState.processType!==system.processType?'Moved':liveState
           ? effectiveMachineStatus(liveState.status, liveState.lastHeartbeatAt, statusNow)
           : effectiveMachineStatus(machine.rawStatus, item.lastHeartbeatAt, statusNow)
         return { ...machine, status, rawStatus: status, statusMessage: ['Alarm', 'Maintenance', 'CALCULATE'].includes(status) ? (liveState ? liveState.message : machine.statusMessage) : null }
       })
-  const machineExists = route?.page !== 'overview' || dashboard.loading || machines.some(item => item.id === route?.id)
   const openMachine = id => navigate(`/${systemKey}/machine/${encodeURIComponent(id)}`)
   const openRecord = eventId => navigate(`/${systemKey}/record/${encodeURIComponent(eventId)}`)
   const back = () => {
@@ -95,7 +101,7 @@ function DashboardApp({ username, photo, canCloseWorkOrderProcess, onLogout }) {
   }
 
   let content
-  if (!route || (route.page === 'machine' && !machineExists)) {
+  if (!route) {
     content = <section className="panel api-state"><h1>Page not found</h1><p>The requested page or machine does not exist.</p><button onClick={() => navigate(`/${systemKey}/overview`)}>Go to overview</button></section>
   } else if (route.page === 'record') {
     content = <BalanceRecordDetail key={path} eventId={route.id} system={system} goBack={back}/>
@@ -107,20 +113,20 @@ function DashboardApp({ username, photo, canCloseWorkOrderProcess, onLogout }) {
     content = <MachineResultHistory key={path} machineId={route.id} system={system} systemKey={systemKey} goBack={back} revision={machineRevisions[route.id] || 0}/>
   } else if (route.page === 'overview') {
     content = <Overview key={path} days={overviewDays} onDaysChange={setOverviewDays} system={system} systemKey={systemKey} machines={machines} overview={dashboard.data} live={dashboard.live} outputSeries={dashboard.data?.productionOutput||[]} recentResults={dashboard.data?.recentActivity} loading={dashboard.loading} error={dashboard.error} openMachine={openMachine} openRecord={openRecord}/>
-  } else if (route.page === 'issues' && isBalance) {
-    content = <ProductionIssues revision={revision}/>
+  } else if (route.page === 'issues') {
+    content = <ProductionIssues key={systemKey} systemKey={systemKey} processType={system.processType} revision={revision}/>
   } else if (route.page === 'machines') {
     content = <Machines key={path} system={system} systemKey={systemKey} machineStates={machineStates} statusNow={statusNow} openMachine={openMachine}/>
   } else if (route.page === 'query-wo') {
     content = <QueryWorkOrder key={path} systemKey={systemKey} system={system} revisions={workOrderRevisions} canCloseWorkOrderProcess={canCloseWorkOrderProcess}/>
-  } else if (route.page === 'retention' && isBalance) {
-    content = <WorkOrderRetentionPage system={system}/>
+  } else if (route.page === 'retention') {
+    content = <WorkOrderRetentionPage system={system} systemKey={systemKey}/>
   } else {
     content = <TracePage key={path} system={system} systemKey={systemKey} revision={revision} onOpenRecord={openRecord}/>
   }
 
   return <div className="shell" style={{ '--accent': system.accent }}>
-    <Sidebar systemKey={systemKey} machineCount={machines.length} changeSystem={key => navigate(`/${key}/overview`)} page={route?.page === 'retention' ? 'query-wo' : route?.page} setPage={page => navigate(`/${systemKey}/${page}`)} username={username} photo={photo} onLogout={onLogout}/>
-    <main><Topbar system={system} connected={isBalance ? (route?.page === 'overview' ? dashboard.live : connected) : null} username={username} photo={photo}/><div className="workspace">{content}</div></main>
+    <Sidebar systemKey={systemKey} machineCount={dashboard.data?.machineStatus?.total} changeSystem={key => navigate(`/${key}/overview`)} page={route?.page === 'retention' ? 'query-wo' : route?.page} setPage={page => navigate(`/${systemKey}/${page}`)} username={username} photo={photo} onLogout={onLogout}/>
+    <main><Topbar system={system} connected={route?.page === 'overview' ? dashboard.live : connected} username={username} photo={photo}/><div className="workspace">{content}</div></main>
   </div>
 }

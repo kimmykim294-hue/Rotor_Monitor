@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { rotorApi } from '../api/rotorApi.js'
 
 // Snapshot pushes are authoritative. HTTP is only a bounded, single-flight fallback.
-export function useOverviewStream(transport, connected, enabled, days, processType) {
+export function useOverviewStream(transport, connected, enabled, days, processType = 'ACTIVE_BALANCE') {
   const [resource, setResource] = useState({ data: null, days: null, processType: null, error: '', live: false })
+  const requestSchedule = useRef({ key: null, next: 0 })
   useEffect(() => {
     if (!enabled) return undefined
     let disposed = false
@@ -17,17 +18,22 @@ export function useOverviewStream(transport, connected, enabled, days, processTy
     // Render an HTTP snapshot immediately; SignalR remains authoritative for updates.
     // The API caches this response, so opening the page does not wait 8-10 seconds for
     // the first broadcast round and does not recompute per connected browser.
-    let nextFallback = Date.now()
+    const requestKey = `${processType}:${days}`
+    if (requestSchedule.current.key !== requestKey)
+      requestSchedule.current = { key: requestKey, next: 0 }
+    // Connection changes restart this effect, but must preserve the HTTP cooldown.
+    // If cleanup cancelled an initial request, allow a bounded recovery after 8s.
+    let nextFallback = Math.min(requestSchedule.current.next, Date.now() + 8000)
     const active = () => !disposed && visible
     const subscribe = async () => {
       if (!active() || !connected || subscribing) return
       subscribing = true
-      try { await transport.invoke('SubscribeOverview', days) }
+      try { await transport.invoke('SubscribeOverview', days, processType) }
       catch { nextFallback = Math.min(nextFallback, Date.now() + 1000) }
       finally { subscribing = false }
     }
     const snapshot = message => {
-      if (!active() || message.days !== days || !message.data) return
+      if (!active() || message.days !== days || message.processType !== processType || !message.data) return
       const timestamp = Date.parse(message.generatedAt)
       if (!Number.isFinite(timestamp) || timestamp < generatedAt) return
       generatedAt = timestamp
@@ -39,7 +45,7 @@ export function useOverviewStream(transport, connected, enabled, days, processTy
       setResource({ data: message.data, days, processType, error: '', live: true })
     }
     const checked = message => {
-      if (!active() || message.days !== days) return
+      if (!active() || message.days !== days || message.processType !== processType) return
       if (message.version !== version) { subscribe(); return }
       lastCheck = Date.now()
       setResource(current => current.live ? current : { ...current, live: true, error: '' })
@@ -50,6 +56,7 @@ export function useOverviewStream(transport, connected, enabled, days, processTy
       if (!active() || controller || Date.now() < nextFallback) return
       if (connected && lastCheck && Date.now() - lastCheck < 20000) return
       nextFallback = Date.now() + 30000 + Math.random() * 10000
+      requestSchedule.current.next = nextFallback
       const requestGeneration = generation
       const requestController = new AbortController()
       controller = requestController

@@ -23,6 +23,46 @@ await using var transaction = await connection.BeginTransactionAsync(
 await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction))
     await readOnly.ExecuteNonQueryAsync();
 
+if (args.Contains("--output-ranking-only"))
+{
+    var dbOptions = new DbContextOptionsBuilder<RotorMonitorDbContext>().UseNpgsql(connection).Options;
+    await using var db = new RotorMonitorDbContext(dbOptions);
+    await db.Database.UseTransactionAsync(transaction);
+    using var cache = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+    var clock = new RankingClock(DateTimeOffset.UtcNow);
+    var dashboard = new DashboardQueryService(db, cache, clock, Options.Create(new TimeOptions()));
+    foreach (var process in new[] { "ACTIVE_BALANCE", "AUTO_INSERT_MAGNET_RUBBER" })
+    foreach (var days in new[] { 1, 7, 30 })
+    {
+        var to = clock.GetUtcNow();
+        var from = new DateTimeOffset(to.ToOffset(TimeSpan.FromHours(7)).Date, TimeSpan.FromHours(7)).ToUniversalTime().AddDays(1 - days);
+        var response = JsonSerializer.SerializeToElement(await dashboard.GetOverviewAsync(default, days, process), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        await using var command = new NpgsqlCommand("""
+            SELECT machine, sum(output)::bigint AS output FROM (
+              SELECT "MachineId" AS machine, "Output" AS output FROM production_hourly_summaries
+              WHERE "ProcessType" = @process AND "BucketStart" >= @from AND "BucketStart" <= @to
+              UNION ALL
+              SELECT "MachineId", "Output" FROM production_daily_summaries
+              WHERE "ProcessType" = @process AND "ProductionDate" >= (@from AT TIME ZONE 'Asia/Bangkok')::date
+                AND "ProductionDate" <= (@to AT TIME ZONE 'Asia/Bangkok')::date
+            ) all_output GROUP BY machine HAVING sum(output) > 0
+            ORDER BY output DESC, machine LIMIT 5
+            """, connection, transaction);
+        command.Parameters.AddWithValue("process", process);
+        command.Parameters.AddWithValue("from", from);
+        command.Parameters.AddWithValue("to", to);
+        var expected = new List<(string, long)>();
+        await using (var reader = await command.ExecuteReaderAsync())
+            while (await reader.ReadAsync()) expected.Add((reader.GetString(0), reader.GetInt64(1)));
+        var actual = response.GetProperty("topOutputMachines").EnumerateArray()
+            .Select(x => (x.GetProperty("machineId").GetString()!, x.GetProperty("output").GetInt64())).ToList();
+        if (!expected.SequenceEqual(actual)) throw new Exception($"Ranking mismatch: {process}/{days}");
+        Console.WriteLine($"PASS: {process}, {days} days: API top five matches independent SQL ({actual.Count} machines)");
+    }
+    await transaction.RollbackAsync();
+    return 0;
+}
+
 var checks = new (string Name, string Sql)[]
 {
     ("single-scan machine status buckets vs legacy definitions", """
@@ -258,4 +298,9 @@ static async Task RunIsolatedHourlyScenariosAsync(NpgsqlConnection connection)
     Console.WriteLine($"isolated retest and backdated-hour scenario: {(passed ? "PASS" : "FAIL")}");
     await transaction.RollbackAsync();
     if (!passed) throw new InvalidOperationException("Hourly summary scenario failed.");
+}
+
+sealed class RankingClock(DateTimeOffset now) : TimeProvider
+{
+    public override DateTimeOffset GetUtcNow() => now;
 }

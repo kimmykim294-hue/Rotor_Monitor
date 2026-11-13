@@ -16,7 +16,8 @@ using RotorMonitor.Api.Services;
 // Each run creates a new DB in a separately started localhost test cluster.
 var database = "rotor_checks_" + Guid.NewGuid().ToString("N");
 var connection = new NpgsqlConnectionStringBuilder {
-    Host = "127.0.0.1", Port = 55439, Username = "rotor_test", Database = database
+    Host = "127.0.0.1", Port = int.TryParse(Environment.GetEnvironmentVariable("ROTOR_TEST_PORT"), out var testPort) ? testPort : 55439,
+    Username = "rotor_test", Database = database
 };
 var faults = new Faults();
 var services = new ServiceCollection();

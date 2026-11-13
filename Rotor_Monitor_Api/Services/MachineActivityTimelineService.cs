@@ -16,14 +16,15 @@ public sealed class MachineActivityTimelineService(
         string? operatorId,
         DateTimeOffset occurredAt,
         DateTimeOffset serverReceivedAt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string processType = ProductionProcesses.ActiveBalance)
     {
         machineId = machineId.Trim();
         workOrder = workOrder.Trim();
         operatorId = Clean(operatorId);
 
-        var state = await db.MachineStates.SingleOrDefaultAsync(
-            x => x.MachineId == machineId, cancellationToken);
+        var state = await db.MachineProcessStates.SingleOrDefaultAsync(
+            x => x.MachineId == machineId && x.ProcessType == processType, cancellationToken);
         if (state?.LastProductionSentAt is { } latestSentAt && serverReceivedAt <= latestSentAt)
             return;
         var previousWorkOrder = Clean(state?.CurrentWorkOrder);
@@ -53,6 +54,7 @@ public sealed class MachineActivityTimelineService(
             db.MachineActivityEvents.Add(new MachineActivityEvent
             {
                 MachineId = machineId,
+                ProcessType = processType,
                 EventType = eventType,
                 OccurredAt = occurredAt,
                 WorkOrder = workOrder,
@@ -81,6 +83,8 @@ public sealed class MachineActivityTimelineService(
         machineId = machineId.Trim();
         var query = db.MachineActivityEvents.AsNoTracking()
             .Where(x => x.MachineId == machineId);
+        if (parameters.ProcessType is not null)
+            query = query.Where(x => x.ProcessType == ProductionProcesses.Normalize(parameters.ProcessType));
 
         var total = await query.CountAsync(cancellationToken);
         var rows = await query.OrderByDescending(x => x.OccurredAt)

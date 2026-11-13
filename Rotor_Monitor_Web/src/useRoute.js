@@ -10,18 +10,20 @@ function subscribe(listener) {
   }
 }
 export function navigate(path, { replace = false } = {}) {
-  if (path === window.location.pathname) return
+  if (path === window.location.pathname + window.location.search) return
   window.history[replace ? 'replaceState' : 'pushState'](
-    { rotorFrom: window.location.pathname }, '', path,
+    { rotorFrom: window.location.pathname + window.location.search }, '', path,
   )
   window.dispatchEvent(new Event(changed))
   window.scrollTo(0, 0)
 }
 export function useRoute() {
-  return useSyncExternalStore(subscribe, () => window.location.pathname)
+  return useSyncExternalStore(subscribe, () => window.location.pathname + window.location.search)
 }
 export function parseRoute(path) {
-  if (/^\/balance\/retention\/?$/.test(path)) return { systemKey: 'balance', page: 'retention', id: null }
+  path=path.split('?')[0]
+  const retention=/^\/(balance|magnet)\/retention\/?$/.exec(path)
+  if(retention)return {systemKey:retention[1],page:'retention',id:null}
   const pageMatch = /^\/(balance|magnet)\/(overview|machines|query-wo|trace|issues)\/?$/.exec(path)
   const machineMatch = /^\/(balance|magnet)\/machine\/([^/]+)\/?$/.exec(path)
   const machineHistoryMatch = /^\/(balance|magnet)\/machine\/([^/]+)\/production-history\/?$/.exec(path)

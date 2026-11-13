@@ -9,6 +9,26 @@ import MachineLocation from '../components/MachineLocation.jsx'
 import StatusStatistics from '../components/StatusStatistics.jsx'
 import { effectiveMachineStatus, summarizeAlarmReason } from '../utils/machineStatus.js'
 import { utcPeriod } from '../utils/productionPeriod.js'
+import { systems } from '../data/dashboardData.js'
+
+function ProcessHistory({ machineId }) {
+  const [page, setPage] = useState(1)
+  return <ProcessHistoryPage key={`${machineId}:${page}`} machineId={machineId} page={page} setPage={setPage}/>
+}
+
+function ProcessHistoryPage({ machineId, page, setPage }) {
+  const resource = useApiResource(options => rotorApi.machineProcessHistory(machineId, page, options), [machineId, page])
+  const label = type => type === 'ACTIVE_BALANCE' ? 'Balance' : 'Insert'
+  const total = resource.data?.total ?? 0
+  const totalPages = Math.max(1, resource.data?.totalPages ?? 1)
+  const items = resource.data?.items ?? []
+  return <section className="panel process-history-panel" aria-busy={resource.loading}><header className="process-history-heading"><div className="process-history-title"><span className="process-history-icon"><Icon name="clock" size={18}/></span><div><h3>Process changes <span className="process-history-count">{total.toLocaleString()}</span></h3><p>Assignment history of this computer</p></div></div><span>20 per page</span></header>
+    {resource.error && <p role="alert">{resource.error}</p>}
+    {resource.loading ? <p role="status">Loading...</p> : !resource.error && <div className="process-history-list">{items.map(item => <div className="process-history-row" key={item.id}><span className={`process-history-marker ${item.processType === 'ACTIVE_BALANCE' ? 'is-balance' : 'is-insert'}`}><i/></span><div className="process-history-transition"><span className={`process-history-type ${item.previousProcessType === 'ACTIVE_BALANCE' ? 'is-balance' : 'is-insert'}`}>{label(item.previousProcessType)}</span><span className="process-history-arrow" aria-label="changed to">→</span><span className={`process-history-type ${item.processType === 'ACTIVE_BALANCE' ? 'is-balance' : 'is-insert'}`}>{label(item.processType)}</span></div><time dateTime={item.changedAt}>{formatDateTime(item.changedAt)}</time></div>)}
+      {!items.length && <div className="process-history-empty"><span><Icon name="clock" size={22}/></span><div><strong>No process changes yet</strong><p>Changes between Balance and Insert will appear here.</p></div></div>}</div>}
+    <nav className="process-history-pagination" aria-label="Process changes pagination"><span aria-live="polite">{resource.loading ? 'Loading page…' : resource.error ? `Page ${page}` : `Showing ${items.length ? (page - 1) * 20 + 1 : 0}–${items.length ? (page - 1) * 20 + items.length : 0} of ${total.toLocaleString()}`}</span><div><button type="button" disabled={page <= 1 || resource.loading} onClick={() => setPage(value => value - 1)}>Previous</button><span>Page <strong>{page}</strong> of <strong>{totalPages}</strong></span><button type="button" disabled={page >= totalPages || resource.loading || !!resource.error} onClick={() => setPage(value => value + 1)}>Next</button></div></nav>
+  </section>
+}
 
 const measurementOptions = [
   ['P1_mass', 'P1 Mass'], ['P1_Phase', 'P1 Phase'], ['P2_mass', 'P2 Mass'], ['P2_Phase', 'P2 Phase'],
@@ -17,20 +37,21 @@ const measurementOptions = [
   ['RPM_Max', 'RPM Maximum'], ['RPM_Min', 'RPM Minimum'],
 ]
 
-function MachineDetail({ machineId, system, systemKey, goBack, revision, liveState, statusNow }) {
-  const [days, setDays] = useState(1)
+function MachineDetailContent({ machineId, system, systemKey, goBack, revision, liveState: eventState, statusNow, days, setDays, selectProcess }) {
+  const [showProcessHistory, setShowProcessHistory] = useState(false)
   const [chartMode, setChartMode] = useState('result')
   const [parameter, setParameter] = useState('RPM_Ref')
   const isBalance = systemKey === 'balance'
-  const period = utcPeriod(days)
-  const dashboard = useApiResource(() => rotorApi.machineDashboard(machineId, period), [machineId, revision, days])
-  const results = useApiResource(() => rotorApi.machineResults(machineId, { page: 1, includeTotal: false, pageSize: 5, ...period }), [machineId, revision, days])
-  const parameterTrend = useApiResource(() => isBalance && chartMode === 'parameter' ? rotorApi.machineParameterTrend(machineId, { ...period, parameter, bucket: days === 1 ? 'hour' : 'day' }) : Promise.resolve(null), [isBalance, machineId, revision, days, chartMode, parameter])
+  const period = { ...utcPeriod(days), processType: system.processType, summary:true }
+  const dashboard = useApiResource(options => rotorApi.machineDashboard(machineId, period, options), [machineId, days, system.processType], revision)
+  const results = useApiResource(options => rotorApi.machineResults(machineId, { page: 1, includeTotal: false, pageSize: 5, ...period }, options), [machineId, days, system.processType], revision)
+  const parameterTrend = useApiResource(options => isBalance && chartMode === 'parameter' ? rotorApi.machineParameterTrend(machineId, { ...period, parameter, bucket: days === 1 ? 'hour' : 'day' }, options) : Promise.resolve(null), [isBalance, machineId, days, chartMode, parameter], revision)
 
   if (dashboard.loading && !dashboard.data) return <><PageTitle system={system} title={machineId} sub="Loading machine dashboard" back={goBack} showActions={false}/><div className="api-loading">Loading machine data...</div></>
   if (!dashboard.data) return <><PageTitle system={system} title={machineId} sub="Machine dashboard" back={goBack} showActions={false}/><div className="wo-empty"><h2>Machine data unavailable</h2><p>{dashboard.error || 'Machine not found'}</p></div></>
 
   const live = dashboard.data?.summary
+  const liveState = eventState && Date.parse(eventState.lastHeartbeatAt) >= Date.parse(live.machine.lastHeartbeatAt || 0) ? eventState : null
   const machine = { id: live.machine.machineId, name: live.machine.machineName, status: liveState
       ? effectiveMachineStatus(liveState.status, liveState.lastHeartbeatAt, statusNow)
       : effectiveMachineStatus(live.machine.status, live.machine.lastHeartbeatAt, statusNow), speed: Math.round(live.production.averageRpm || 0), output: live.production.output, model: live.workOrder?.model || '—' }
@@ -43,6 +64,10 @@ function MachineDetail({ machineId, system, systemKey, goBack, revision, liveSta
   const workOrder = live.workOrder
   const rows = (results.data?.items || []).map(toLogRow)
   const periodLabel = days === 1 ? 'Today' : `Last ${days} days`
+  const currentProcess = liveState?.processType || live.machine.currentProcessType
+  const currentIsBalance = currentProcess === 'ACTIVE_BALANCE'
+  const currentLabel = currentProcess ? (currentIsBalance ? 'Balance' : 'Insert') : 'Unknown'
+  const viewingCurrent = currentProcess === system.processType
 
   return <>
     {dashboard.error && dashboard.data && <div className="api-inline-error" role="status">Unable to update production data. Showing the last loaded values. {dashboard.error}</div>}
@@ -50,6 +75,12 @@ function MachineDetail({ machineId, system, systemKey, goBack, revision, liveSta
     <PageTitle system={system} title={machine.name} sub={`${machine.id} · Machine operation dashboard`} back={goBack} showActions={!isBalance}/>
     <MachineLocation key={machineId} machineId={machineId} location={live.machine.location} onSaved={location => dashboard.updateData(current => ({ ...current, summary: { ...current.summary, machine: { ...current.summary.machine, location } } }))}/>
     </div>
+    <section className="mc-process-toolbar" aria-label="Machine process selection">
+      <div className="mc-assignment"><span className={`mc-assignment-badge ${currentIsBalance ? 'is-balance' : 'is-insert'}`}><i/>Current process: {currentLabel}</span>{machine.status === 'Offline' && <small>Last known</small>}</div>
+      <div className="mc-view-controls"><span className="mc-view-label">View data</span><div className="mc-process-switch" role="group" aria-label="Machine process">{[['balance', 'Balance'], ['magnet', 'Insert']].map(([key, label]) => <button type="button" key={key} className={key === 'balance' ? 'is-balance' : 'is-insert'} aria-pressed={systemKey === key} onClick={() => selectProcess(key)}>{label}</button>)}</div>{!viewingCurrent && <span className="mc-history-hint">Historical view</span>}</div>
+      <button type="button" className="mc-history-button" aria-expanded={showProcessHistory} aria-controls="machine-process-history" onClick={() => setShowProcessHistory(!showProcessHistory)}><Icon name="clock" size={14}/>Process history<Icon name="chev" size={12}/></button>
+    </section>
+    {showProcessHistory && <div id="machine-process-history" className="machine-process-history"><ProcessHistory machineId={machineId}/></div>}
     <section className="overview-period machine-period"><div><strong>Production period</strong><p>{period.from.slice(0, 10)} — {period.to.slice(0, 10)} · Machine status is live</p></div><div role="group" aria-label="Machine production period">{[[1, 'Today'], [7, 'Last 7 days'], [30, 'Last 30 days']].map(([value, label]) => <button key={value} aria-pressed={days === value} onClick={() => setDays(value)}>{label}</button>)}</div></section>
     <section className="machine-hero"><div className="machine-identity"><div className="big-machine"><div className="disc"/><i/></div><div><span className={'badge ' + machine.status.toLowerCase()}><i/>{machine.status}</span><h2>{machine.name}</h2><p>M/C ID: <strong>{machine.id}</strong></p></div></div><div className="current-job"><small>GROUP / STATION / LINE</small><strong>{live.machine.groupName || '—'}</strong><span>{live.machine.stationName || '—'} · {live.machine.lineName || '—'}</span></div><div className="hero-metric"><small>PROGRAM VERSION</small><strong>{live.machine.programVersion || '—'}</strong><span>Machine program</span></div><div className="hero-metric"><small>OUTPUT PERIOD</small><strong>{Number(production.output || 0).toLocaleString()} <em>pcs</em></strong><span>{periodLabel} · Target {workOrder?.targetQty?.toLocaleString() || '—'} pcs</span></div></section>
     {hasStatusMessage && <div className={`machine-alarm-reason ${machine.status === 'Maintenance' ? 'maintenance-reason' : machine.status === 'CALCULATE' ? 'calculate-reason' : ''}`} role="status"><strong>{machine.status} reason</strong><span>{statusSummary || 'No reason provided'}{statusReason && statusSummary !== statusReason && <details><summary>Technical details</summary><pre>{statusReason}</pre></details>}</span></div>}
@@ -59,7 +90,7 @@ function MachineDetail({ machineId, system, systemKey, goBack, revision, liveSta
         <div className="machine-chart-controls"><div><button aria-pressed={chartMode==='result'} onClick={()=>setChartMode('result')}>Result</button>{isBalance&&<button aria-pressed={chartMode==='parameter'} onClick={()=>setChartMode('parameter')}>Parameter</button>}{isBalance && [['calculate', 'CALCULATE'], ['alarm', 'Alarm'], ['maintenance', 'Maintenance']].map(([mode, label]) => <button key={mode} aria-pressed={chartMode === mode} onClick={() => setChartMode(mode)}>{label}</button>)}</div>{isBalance&&chartMode==='parameter'&&<select value={parameter} onChange={event=>setParameter(event.target.value)}>{measurementOptions.map(([value,label])=><option value={value} key={value}>{label}</option>)}</select>}</div>
         {isBalance && ['calculate', 'alarm', 'maintenance'].includes(chartMode) ? <StatusStatistics key={chartMode} machineId={machineId} status={chartMode.toUpperCase()}/> : chartMode==='result'?<ProductionChart data={dashboard.data?.productionOutput?.items || []} bucket={days === 1 ? 'hour' : 'day'}/>:<ParameterTrendChart data={parameterTrend.data} label={measurementOptions.find(([value])=>value===parameter)?.[1]||parameter} bucket={days===1?'hour':'day'} loading={parameterTrend.loading} error={parameterTrend.error}/>}</div>
       <article className="panel job-panel">
-        <SectionHead title="Current Production" sub="Active job information"/>
+        <SectionHead title={live.machine.hasCurrentProduction && (liveState?.processType || live.machine.currentProcessType) === system.processType ? 'Current Production' : 'Latest Production'} sub={`${isBalance ? 'Balance' : 'Insert'} job information`}/>
         <dl>
           <div><dt>Work Order</dt><dd>{live?.machine?.currentWorkOrder || '—'}</dd></div>
           <div><dt>Model</dt><dd>{workOrder?.model || machine.model}</dd></div>
@@ -80,4 +111,9 @@ function MachineDetail({ machineId, system, systemKey, goBack, revision, liveSta
   </>
 }
 
-export default MachineDetail
+export default function MachineDetail(props) {
+  const [selectedProcess, selectProcess] = useState(props.systemKey)
+  const [days, setDays] = useState(1)
+  // Remount the process view so a late response cannot display the other process's data.
+  return <MachineDetailContent {...props} key={`${props.machineId}:${selectedProcess}`} systemKey={selectedProcess} system={systems[selectedProcess]} days={days} setDays={setDays} selectProcess={selectProcess}/>
+}

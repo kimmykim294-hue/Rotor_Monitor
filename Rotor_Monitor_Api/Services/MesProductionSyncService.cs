@@ -83,11 +83,7 @@ public sealed class MesProductionSyncService(
             else group.MesSyncError = "MES has no unambiguous quantity for this WO and group.";
         }
         // Existing detail/overview consumers retain their latest-group snapshot contract.
-        var latestGroups = await db.ProductionResultEvents.AsNoTracking()
-            .Where(x => workOrders.Contains(x.WorkOrder) && x.Disposition == "PRODUCTION" && x.GroupName != null)
-            .GroupBy(x => new { x.WorkOrder, x.ProcessType, x.OperationCode })
-            .Select(g => g.OrderByDescending(x => x.ResultAt).ThenByDescending(x => x.Id)
-                .Select(x => new { x.WorkOrder, x.ProcessType, x.OperationCode, x.GroupName }).First()).ToListAsync(token);
+        var latestGroups = await ReadLatestGroupsAsync(db,workOrders,token);
         var summaries = await db.WorkOrderProcessSummaries.Where(x => workOrders.Contains(x.WorkOrder)).ToListAsync(token);
         foreach (var summary in summaries)
         {
@@ -103,6 +99,18 @@ public sealed class MesProductionSyncService(
         logger.LogInformation("MES group sync attempted {Count} work orders; status={Status}.", workOrders.Length, failure ?? "response processed");
         return failure is null ? workOrders.Length : 0;
     }
+
+    public sealed record LatestGroup(string WorkOrder,string ProcessType,string OperationCode,string GroupName);
+    public static Task<List<LatestGroup>> ReadLatestGroupsAsync(RotorMonitorDbContext db,string[] workOrders,CancellationToken token)=>
+        db.Database.SqlQuery<LatestGroup>($"""
+            SELECT p."WorkOrder",p."ProcessType",p."OperationCode",e."GroupName"
+            FROM work_order_process_summaries p CROSS JOIN LATERAL (
+                SELECT r."GroupName" FROM production_result_events r
+                WHERE r."WorkOrder"=p."WorkOrder" AND r."ProcessType"=p."ProcessType" AND r."OperationCode"=p."OperationCode"
+                    AND r."Disposition"='PRODUCTION' AND r."GroupName" IS NOT NULL
+                ORDER BY r."ResultAt" DESC,r."Id" DESC LIMIT 1
+            ) e WHERE p."WorkOrder"=ANY({workOrders})
+            """).ToListAsync(token);
 
     internal static Dictionary<string, int> Parse(JsonElement root)
     {

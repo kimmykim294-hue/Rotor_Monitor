@@ -17,7 +17,20 @@ public static class DashboardEndpoints
             .WithTags("Dashboard").WithSummary("Get active work orders grouped with their machines");
         group.MapGet("/dashboard/production-output", GetProductionOutputAsync).RequireRateLimiting("dashboard")
             .WithTags("Dashboard").WithSummary("Get production output chart grouped by hour or day");
+        group.MapGet("/dashboard/machine-durations", GetMachineDurationsAsync).RequireRateLimiting("dashboard").WithTags("Dashboard");
         return group;
+    }
+
+    private static async Task<IResult> GetMachineDurationsAsync(
+        [FromQuery] int days, [FromQuery] int page, [FromQuery] string view,
+        [FromQuery] string processType, RotorMonitor.Api.Data.RotorMonitorDbContext db,
+        TimeProvider clock, Microsoft.Extensions.Caching.Memory.IMemoryCache cache, CancellationToken ct)
+    {
+        if (days is not (1 or 7 or 30) || page < 1 || page > 100000 ||
+            view is not ("attention" or "availability" or "latest" or "name") ||
+            !RotorMonitor.Api.Domain.ProductionProcesses.All.Contains(processType))
+            return Results.BadRequest(new { error = "Invalid duration filters." });
+        return Results.Ok(await MachineStatusDurations.CachedPageAsync(db, cache, processType, days, page, view, clock, ct));
     }
 
     private static async Task<IResult> GetOverviewAsync(
@@ -25,12 +38,14 @@ public static class DashboardEndpoints
         [FromQuery] string? processType,
         OverviewSubscriptions subscriptions,
         DashboardQueryService service,
-        CancellationToken cancellationToken) =>
-        days is not null and not (1 or 7 or 30)
-            ? Results.BadRequest(new { error = "days must be 1, 7, or 30." })
-            : Results.Ok(processType is null
-                ? subscriptions.Latest(days ?? 1)?.Data ?? await service.GetOverviewAsync(cancellationToken, days ?? 1)
-                : await service.GetOverviewAsync(cancellationToken, days ?? 1, processType));
+        CancellationToken cancellationToken)
+    {
+        var process=RotorMonitor.Api.Domain.ProductionProcesses.Normalize(processType);
+        if(days is not null and not (1 or 7 or 30) || !RotorMonitor.Api.Domain.ProductionProcesses.All.Contains(process))
+            return Results.BadRequest(new{error="Unsupported overview process or period."});
+        return Results.Ok(subscriptions.Latest(days??1,process)?.Data ??
+            await service.GetOverviewAsync(cancellationToken,days??1,process));
+    }
 
     private static async Task<IResult> GetMachinesAsync(
         [AsParameters] MachineDashboardQueryParameters parameters,

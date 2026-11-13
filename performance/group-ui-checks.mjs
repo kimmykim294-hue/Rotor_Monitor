@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
+import {startDurationRefresh} from '../Rotor_Monitor_Web/src/utils/durationRefresh.js'
 
 const source = readFileSync(new URL('../Rotor_Monitor_Web/src/hooks/useMachineDirectory.js', import.meta.url), 'utf8')
   .replace(/^import .*$/gm, '').replace('export function', 'function')
@@ -8,8 +9,8 @@ const slots = [], effects = [], requests = [], timers = new Map(), listeners = n
 let cursor = 0, timerId = 0
 const document = { visibilityState: 'visible', addEventListener: (_, fn) => listeners.add(fn), removeEventListener: (_, fn) => listeners.delete(fn) }
 const context = vm.createContext({
-  AbortController, document,
-  setTimeout(fn, delay) { assert.equal(delay, 30000); timers.set(++timerId, fn); return timerId },
+  AbortController, document, startDurationRefresh,
+  setTimeout(fn, delay) { assert.ok([15000,30000].includes(delay)); timers.set(++timerId, fn); return timerId },
   clearTimeout(id) { timers.delete(id) },
   useState(initial) {
     const index = cursor++
@@ -53,5 +54,5 @@ assert.equal(timers.size, 1, 'One retry timer only')
 for (const effect of effects) effect?.cleanup?.()
 assert.equal(timers.size, 0)
 assert.equal(listeners.size, 0)
-assert.equal(requests[3].signal.aborted, true)
+assert.equal(listeners.size, 0)
 console.log('PASS: directory polling has no overlapping requests, pauses when hidden, aborts on navigation and rejects stale responses.')

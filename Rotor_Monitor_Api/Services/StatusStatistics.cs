@@ -16,7 +16,7 @@ public static class StatusStatistics
         status is MachineStatus.Calculate or MachineStatus.Error or MachineStatus.Maintenance;
 
     public static async Task<Response?> ReadAsync(RotorMonitorDbContext db, TimeProvider clock,
-        string machineId, string status, int days, CancellationToken cancellationToken)
+        string machineId, string status, int days, CancellationToken cancellationToken, string? processType = null)
     {
         if (days is not (1 or 7 or 30)) throw new ArgumentOutOfRangeException(nameof(days));
         if (!MachineStatus.TryNormalize(status, out status) || !IsTracked(status))
@@ -35,6 +35,13 @@ public static class StatusStatistics
             })
             .SingleOrDefaultAsync(cancellationToken);
         if (machine is null) return null;
+        var selectedProcess = ProductionProcesses.Normalize(processType);
+        var profile = processType is null ? null : await db.MachineProcessStates.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.MachineId == machineId && x.ProcessType == selectedProcess, cancellationToken);
+        var lifetimeCount = processType is null ? machine.LifetimeCount : status == MachineStatus.Calculate
+            ? profile?.CalibrationRequestCount ?? 0 : status == MachineStatus.Error ? profile?.AlarmCount ?? 0 : profile?.MaintenanceCount ?? 0;
+        var latestAt = processType is null ? machine.LatestAt : status == MachineStatus.Calculate
+            ? profile?.LastCalibrationRequestedAt : status == MachineStatus.Error ? profile?.LastAlarmAt : profile?.LastMaintenanceAt;
         var to = clock.GetUtcNow();
         var midnight = new DateTimeOffset(to.ToOffset(TimeSpan.FromHours(7)).Date, TimeSpan.FromHours(7));
         var from = midnight.AddDays(1 - days).ToUniversalTime();
@@ -44,6 +51,7 @@ public static class StatusStatistics
                    count(*) AS "Count"
             FROM machine_status_events
             WHERE "MachineId" = {machineId} AND "Status" = {status}
+                AND ({processType == null} OR "ProcessType" = {selectedProcess})
                 AND "OccurredAt" >= {from} AND "OccurredAt" < {to}
             GROUP BY 1 ORDER BY 1
             """).ToListAsync(cancellationToken);
@@ -52,7 +60,7 @@ public static class StatusStatistics
         for (var at = from; at < to; at = days == 1 ? at.AddHours(1) : at.AddDays(1))
             items.Add(new Bucket(at, counts.GetValueOrDefault(at)));
         await transaction.CommitAsync(cancellationToken);
-        return new(new(machine.MachineId, machine.MachineName), status, machine.LifetimeCount,
-            machine.LatestAt, from, to, bucket, "Asia/Bangkok", rows.Sum(x => x.Count), items);
+        return new(new(machine.MachineId, machine.MachineName), status, lifetimeCount,
+            latestAt, from, to, bucket, "Asia/Bangkok", rows.Sum(x => x.Count), items);
     }
 }

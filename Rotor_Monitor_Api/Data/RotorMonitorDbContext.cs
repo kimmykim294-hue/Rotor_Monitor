@@ -13,6 +13,8 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
     public DbSet<WorkOrder> WorkOrders => Set<WorkOrder>();
     public DbSet<Machine> Machines => Set<Machine>();
     public DbSet<MachineState> MachineStates => Set<MachineState>();
+    public DbSet<MachineProcessState> MachineProcessStates => Set<MachineProcessState>();
+    public DbSet<MachineProcessChange> MachineProcessChanges => Set<MachineProcessChange>();
     public DbSet<MachineStatusEvent> MachineStatusEvents => Set<MachineStatusEvent>();
     public DbSet<ProductionDailySummary> ProductionDailySummaries => Set<ProductionDailySummary>();
     public DbSet<ProductionHourlySummary> ProductionHourlySummaries => Set<ProductionHourlySummary>();
@@ -28,6 +30,16 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<MachineProcessState>(entity =>
+        {
+            entity.ToTable("machine_process_states");
+            entity.HasKey(x => new { x.MachineId, x.ProcessType });
+        });
+        modelBuilder.Entity<MachineProcessChange>(entity =>
+        {
+            entity.ToTable("machine_process_changes");
+            entity.HasIndex(x => new { x.MachineId, x.ChangedAt });
+        });
         modelBuilder.Entity<WorkOrderGroup>(entity =>
         {
             entity.ToTable("work_order_groups");

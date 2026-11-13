@@ -76,6 +76,8 @@ public sealed class ProductionResultService(
         DateTimeOffset serverReceivedAt,
         CancellationToken cancellationToken)
     {
+        // Compare and persist the same precision used by PostgreSQL timestamps.
+        serverReceivedAt = new DateTimeOffset(serverReceivedAt.UtcTicks / 10 * 10, TimeSpan.Zero);
         var processType = ProductionProcesses.Normalize(request.ProcessType);
         var operationCode = string.IsNullOrWhiteSpace(request.OperationCode)
             ? processType
@@ -94,8 +96,8 @@ public sealed class ProductionResultService(
             .FirstOrDefaultAsync(x => x.EventId == request.EventId, cancellationToken);
         if (duplicate is not null)
             return new(request.EventId, true, true, duplicate.AttemptNo, duplicate.ReceivedAt);
-        var machineId = await machineRegistrationService.RegisterFromResultAsync(
-            request.Machine, processType, serverReceivedAt, cancellationToken);
+        var machineId = MachineRegistrationService.NormalizeMacAddress(request.Machine.MacAddress)
+            ?? throw new ArgumentException("machine.macAddress must be a valid 12-digit MAC address.");
 
         await workOrderAutoProvisionService.EnsureExistsAsync(
             request.Production.WorkOrder.Trim(), cancellationToken);
@@ -125,6 +127,8 @@ public sealed class ProductionResultService(
             if (duplicate is not null)
                 return new(request.EventId, true, true, duplicate.AttemptNo, duplicate.ReceivedAt);
             await RejectConflictingSourceAsync(request, machineId, cancellationToken);
+            await machineRegistrationService.RegisterFromResultAsync(
+                request.Machine, processType, serverReceivedAt, cancellationToken, request.ResultAt);
 
             var workOrder = await db.WorkOrders.SingleAsync(
                 x => x.WorkOrderNumber == workOrderNo, cancellationToken);
@@ -232,6 +236,7 @@ public sealed class ProductionResultService(
                     await dashboardHub.Clients.Group(DashboardHub.ProductionEventsGroup).SendAsync("ProductionResultReceived", new
                     {
                         request.EventId,
+                        processType,
                         machineId,
                         workOrder = workOrderNo,
                         serialNumber,
@@ -395,7 +400,7 @@ public sealed class ProductionResultService(
                 request.Machine.OperatorId,
                 request.ResultAt,
                 receivedAt,
-                cancellationToken);
+                cancellationToken, processType);
             await machineRegistrationService.TrackResultStateAsync(
                 machineId,
                 workOrderNo,
@@ -403,14 +408,14 @@ public sealed class ProductionResultService(
                 request.Machine.OperatorId,
                 request.ResultAt,
                 receivedAt,
-                cancellationToken);
+                cancellationToken, processType);
             await machineProductionHistoryService.TrackAsync(
                 machineId,
                 workOrderNo,
                 request.Machine.OperatorId,
                 result,
                 request.ResultAt,
-                cancellationToken);
+                cancellationToken, processType);
 
             await productionIssueService.ConsiderCorrectionAsync(entity, cancellationToken);
 

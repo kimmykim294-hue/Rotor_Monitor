@@ -4,6 +4,7 @@ public sealed class MachineProductionRun
 {
     public long Id { get; set; }
     public string MachineId { get; set; } = "";
+    public string ProcessType { get; set; } = ProductionProcesses.ActiveBalance;
     public string WorkOrder { get; set; } = "";
     public DateTimeOffset StartedAt { get; set; }
     public DateTimeOffset? EndedAt { get; set; }

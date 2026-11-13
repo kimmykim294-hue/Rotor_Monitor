@@ -18,7 +18,9 @@ function isTokenExpired() {
   }
 }
 
-export function useDashboardRealtime(enabled = true) {
+export function useDashboardRealtime(enabled = true, processType = null) {
+  const processRef=useRef(processType)
+  useEffect(()=>{processRef.current=processType},[processType])
   const [revision, setRevision] = useState(0)
   const [transport, setTransport] = useState(null)
   const [machineRevisions, setMachineRevisions] = useState({})
@@ -48,7 +50,8 @@ export function useDashboardRealtime(enabled = true) {
       })
       .configureLogging(signalR.LogLevel.Warning)
       .build()
-    const resultChanged = payload => {
+    const resultChanged = (payload, force = false) => {
+      if(!force && processRef.current && payload?.processType && payload.processType!==processRef.current)return
       if (payload?.machineId) pendingMachines.current.add(payload.machineId)
       if (payload?.workOrder) pendingWorkOrders.current.add(payload.workOrder)
       if (refreshTimer.current !== null) return
@@ -65,13 +68,14 @@ export function useDashboardRealtime(enabled = true) {
     }
     const stateChanged = payload => {
       if (!payload?.machineId) return
-      const signature = `${payload.status || ''}\u0000${payload.message || ''}`
+      const signature = `${payload.processType || ''}\u0000${payload.status || ''}\u0000${payload.message || ''}`
       const heartbeatTime = Date.parse(payload.lastHeartbeatAt || '')
       const previousTime = knownHeartbeats.current[payload.machineId] || 0
       if (Number.isFinite(heartbeatTime) && heartbeatTime <= previousTime) return
       const changed = knownStatuses.current[payload.machineId] !== signature
       if (!changed && Number.isFinite(heartbeatTime) && heartbeatTime - previousTime < 30000) return
       knownStatuses.current[payload.machineId] = signature
+      if (changed) resultChanged({ machineId: payload.machineId },true)
       if (Number.isFinite(heartbeatTime)) knownHeartbeats.current[payload.machineId] = heartbeatTime
       pendingStates.current[payload.machineId] = payload
       if (stateTimer.current !== null) return
@@ -83,6 +87,7 @@ export function useDashboardRealtime(enabled = true) {
       }, 300)
     }
     connection.on('ProductionResultReceived', resultChanged)
+    connection.on('WorkOrderCompleted', resultChanged)
     connection.on('MachineStateChanged', stateChanged)
     connection.onreconnecting(() => setConnected(false))
     connection.onreconnected(() => {

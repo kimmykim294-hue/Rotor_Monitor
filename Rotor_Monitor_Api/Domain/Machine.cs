@@ -7,6 +7,8 @@ public sealed class Machine
     public string MachineName { get; set; } = "";
     public string? DeviceName { get; set; }
     public string ProcessType { get; set; } = ProductionProcesses.ActiveBalance;
+    public DateTimeOffset? ProcessChangedAt { get; set; }
+    public DateTimeOffset? LastProcessHeartbeatAt { get; set; }
     public string? Location { get; set; }
     public long CalibrationRequestCount { get; set; }
     public DateTimeOffset? LastCalibrationRequestedAt { get; set; }

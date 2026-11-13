@@ -19,10 +19,14 @@ public static class ProductionIssueEndpoints
     }
 
     private static async Task<IResult> ListAsync([FromQuery] bool includeResolved,
-        [FromQuery] int page, RotorMonitorDbContext db, CancellationToken cancellationToken)
+        [FromQuery] int page, [FromQuery] string? processType, RotorMonitorDbContext db, CancellationToken cancellationToken)
     {
         if (page < 1) page = 1;
         var query = db.ProductionIssues.AsNoTracking();
+        if(processType is not null) {
+            if(!ProductionProcesses.All.Contains(processType))return Results.BadRequest(new{error="Unsupported process."});
+            query=query.Where(x=>x.ProcessType==processType || (x.ProcessType==null && db.Machines.Any(m=>m.MachineId==x.MachineId&&m.ProcessType==processType)));
+        }
         if (!includeResolved) query = query.Where(x => x.ActiveKey != null);
         var items = await query.OrderByDescending(x => x.LastSeenAt)
             .Skip((page - 1) * 50).Take(50).ToListAsync(cancellationToken);
@@ -54,6 +58,7 @@ public static class ProductionIssueEndpoints
         if (string.IsNullOrWhiteSpace(actor)) return Results.Forbid();
         var now = clock.GetUtcNow();
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        if(!await LockIssueAsync(db,id,cancellationToken))return Results.NotFound();
         var changed = await db.ProductionIssues
             .Where(x => x.Id == id && x.Status == "OPEN" && x.ActiveKey != null &&
                 x.LastSeenAt == request.LastSeenAt)
@@ -85,6 +90,8 @@ public static class ProductionIssueEndpoints
         if (string.IsNullOrWhiteSpace(workOrder) || string.IsNullOrWhiteSpace(note) || note.Length < 8 ||
             workOrder.Length > 100 || note.Length > 1000)
             return Results.BadRequest(new { error = "Corrected work order and a note of 8–1000 characters are required." });
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        if(!await LockIssueAsync(db,id,cancellationToken))return Results.NotFound();
         var issue = await db.ProductionIssues.AsNoTracking()
             .SingleOrDefaultAsync(x => x.Id == id && x.ActiveKey != null, cancellationToken);
         if (issue is null) return Results.Conflict(new { error = "Issue is already resolved or does not exist." });
@@ -92,12 +99,12 @@ public static class ProductionIssueEndpoints
             return Results.BadRequest(new { error = "Corrected WO must differ from the rejected WO." });
         var confirmed = await db.ProductionResultEvents.AsNoTracking().AnyAsync(x =>
             x.MachineId == issue.MachineId && x.WorkOrder == workOrder &&
+            (issue.ProcessType==null || x.ProcessType==issue.ProcessType) &&
             x.Disposition == "PRODUCTION" && x.ResultAt > issue.LastResultAt,
             cancellationToken);
         if (!confirmed)
             return Results.Conflict(new { error = "No accepted result from this machine under the corrected WO was found after the rejection." });
         var now = clock.GetUtcNow();
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var changed = await db.ProductionIssues
             .Where(x => x.Id == id && x.ActiveKey != null && x.LastSeenAt == issue.LastSeenAt)
             .ExecuteUpdateAsync(setters => setters
@@ -124,5 +131,11 @@ public static class ProductionIssueEndpoints
     }
 
     public sealed record ManualResolutionRequest(string? CorrectedWorkOrder, string? Note);
+    private static async Task<bool> LockIssueAsync(RotorMonitorDbContext db,long id,CancellationToken ct) {
+        var machineId=await db.ProductionIssues.AsNoTracking().Where(x=>x.Id==id).Select(x=>x.MachineId).SingleOrDefaultAsync(ct);
+        if(machineId==null)return false;
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(741902, hashtext({machineId}))",ct);
+        return true;
+    }
     public sealed record AcknowledgeRequest(DateTimeOffset LastSeenAt);
 }

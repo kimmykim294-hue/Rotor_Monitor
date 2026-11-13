@@ -10,4 +10,5 @@
     <Compile Include="../../Rotor_Monitor_Api/Realtime/OverviewSubscriptions.cs" Link="OverviewSubscriptions.cs" />
     <Compile Include="../../Rotor_Monitor_Api/Realtime/DashboardHub.cs" Link="DashboardHub.cs" />
   </ItemGroup>
+  <ItemGroup><Compile Include="../../Rotor_Monitor_Api/Domain/ProductionProcesses.cs" Link="ProductionProcesses.cs" /></ItemGroup>
 </Project>

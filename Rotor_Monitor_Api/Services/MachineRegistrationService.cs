@@ -1,6 +1,4 @@
-using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
-using Npgsql;
 using RotorMonitor.Api.Contracts;
 using RotorMonitor.Api.Data;
 using RotorMonitor.Api.Domain;
@@ -11,13 +9,13 @@ public sealed class MachineRegistrationService(
     RotorMonitorDbContext db,
     TimeProvider timeProvider)
 {
-    private static readonly ConcurrentDictionary<string, SemaphoreSlim> RegistrationLocks = new();
 
     public Task<string> RegisterFromResultAsync(
         MachinePayload payload,
         string processType,
         DateTimeOffset seenAt,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken,
+        DateTimeOffset? resultAt = null) =>
         RegisterAsync(
             payload.MachineId.Trim(),
             payload.MachineName.Trim(),
@@ -29,7 +27,7 @@ public sealed class MachineRegistrationService(
             "PRODUCTION_RESULT",
             processType,
             seenAt,
-            cancellationToken);
+            cancellationToken, resultAt);
 
     public Task<string> RegisterFromHeartbeatAsync(
         string machineId,
@@ -59,9 +57,23 @@ public sealed class MachineRegistrationService(
         string? operatorId,
         DateTimeOffset resultAt,
         DateTimeOffset serverReceivedAt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string processType = ProductionProcesses.ActiveBalance)
     {
         machineId = machineId.Trim();
+        var profile = await db.MachineProcessStates.SingleAsync(
+            x => x.MachineId == machineId && x.ProcessType == processType, cancellationToken);
+        if (profile.LastProductionSentAt is null || serverReceivedAt > profile.LastProductionSentAt)
+        {
+            profile.CurrentWorkOrder = workOrder.Trim();
+            profile.ProgramVersion = Clean(programVersion) ?? profile.ProgramVersion;
+            profile.CurrentOperatorId = Clean(operatorId) ?? profile.CurrentOperatorId;
+            profile.LastProductionSentAt = serverReceivedAt;
+            profile.LastResultAt = resultAt;
+        }
+        var machine = await db.Machines.SingleAsync(x => x.MachineId == machineId, cancellationToken);
+        // Buffered data still belongs to its process, but cannot restore an old live job.
+        if (machine.ProcessType != processType || resultAt < machine.ProcessChangedAt) return;
         var state = await db.MachineStates.SingleOrDefaultAsync(
             x => x.MachineId == machineId, cancellationToken);
         if (state is null)
@@ -96,7 +108,8 @@ public sealed class MachineRegistrationService(
         string source,
         string processType,
         DateTimeOffset seenAt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        DateTimeOffset? resultAt = null)
     {
         processType = ProductionProcesses.Normalize(processType);
         if (!ProductionProcesses.All.Contains(processType))
@@ -108,80 +121,98 @@ public sealed class MachineRegistrationService(
         // Every persisted relationship uses the normalized MAC as its stable key.
         // The machine-provided id/name remains display metadata only.
         machineId = normalizedMacAddress;
-        var identityKey = normalizedMacAddress;
-        var registrationLock = RegistrationLocks.GetOrAdd(identityKey, _ => new SemaphoreSlim(1, 1));
-        await registrationLock.WaitAsync(cancellationToken);
-        try
+        // The caller's transaction may already hold this lock (heartbeat).
+        // PostgreSQL locks cover every API instance and are released only at commit/rollback.
+        await using var transaction = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(741902, hashtext({machineId}))", cancellationToken);
+        // MAC address is the stable machine identity. MachineId/MachineName are
+        // supplied by the machine application and may be renamed at any time.
+        var machine = await db.Machines.SingleOrDefaultAsync(
+            x => x.MachineId == normalizedMacAddress, cancellationToken);
+        var now = timeProvider.GetUtcNow();
+        if (machine is null)
         {
-            // MAC address is the stable machine identity. MachineId/MachineName are
-            // supplied by the machine application and may be renamed at any time.
-            var machine = await db.Machines.SingleOrDefaultAsync(
-                x => x.MachineId == normalizedMacAddress, cancellationToken);
-            var now = timeProvider.GetUtcNow();
-            if (machine is null)
+            machine = new Machine
             {
-                machine = new Machine
-                {
-                    MachineId = machineId,
-                    MachineName = machineName,
-                    DeviceName = Clean(deviceName),
-                    ProcessType = processType,
-                    GroupName = Clean(groupName),
-                    LineName = Clean(lineName),
-                    StationName = Clean(stationName),
-                    MacAddress = normalizedMacAddress,
-                    RegistrationSource = source,
-                    FirstSeenAt = seenAt,
-                    LastSeenAt = seenAt,
-                    CreatedAt = now,
-                    UpdatedAt = now
-                };
-                db.Machines.Add(machine);
-            }
-            else
+                MachineId = machineId,
+                MachineName = MachineDisplayName.Resolve(null, machineName, machineId),
+                DeviceName = Clean(deviceName),
+                ProcessType = processType,
+                GroupName = Clean(groupName),
+                LineName = Clean(lineName),
+                StationName = Clean(stationName),
+                MacAddress = normalizedMacAddress,
+                RegistrationSource = source,
+                FirstSeenAt = seenAt,
+                LastSeenAt = seenAt,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            db.Machines.Add(machine);
+        }
+        else
+        {
+            if (source == "HEARTBEAT" && (machine.LastProcessHeartbeatAt is null || seenAt > machine.LastProcessHeartbeatAt))
             {
-                machine.MachineName = machineName;
-                if (source == "HEARTBEAT")
-                    machine.DeviceName = Clean(deviceName) ?? machine.DeviceName;
-                if (!string.Equals(machine.ProcessType, processType, StringComparison.Ordinal))
-                    throw new ArgumentException($"Machine is registered as {machine.ProcessType}, not {processType}.");
-                if (source == "PRODUCTION_RESULT")
+                machine.MachineName = MachineDisplayName.Resolve(machine.MachineName, machineName, machineId);
+                machine.DeviceName = Clean(deviceName) ?? machine.DeviceName;
+                if (machine.ProcessType != processType)
                 {
-                    machine.GroupName = Clean(groupName) ?? machine.GroupName;
-                    machine.LineName = Clean(lineName) ?? machine.LineName;
-                    machine.StationName = Clean(stationName) ?? machine.StationName;
-                    machine.MacAddress = normalizedMacAddress ?? machine.MacAddress;
-                    if (machine.RegistrationSource == "HEARTBEAT")
-                        machine.RegistrationSource = source;
+                    db.MachineProcessChanges.Add(new MachineProcessChange
+                    {
+                        MachineId = machineId,
+                        PreviousProcessType = machine.ProcessType,
+                        ProcessType = processType,
+                        ChangedAt = seenAt
+                    });
+                    machine.ProcessType = processType;
+                    machine.ProcessChangedAt = seenAt;
+                    machine.GroupName = machine.LineName = machine.StationName = null;
+                    await db.MachineStates.Where(x => x.MachineId == machineId)
+                        .ExecuteUpdateAsync(s => s.SetProperty(x => x.CurrentWorkOrder, (string?)null)
+                            .SetProperty(x => x.CurrentOperatorId, (string?)null)
+                            .SetProperty(x => x.ProgramVersion, (string?)null)
+                            .SetProperty(x => x.Status, MachineStatus.Standby)
+                            .SetProperty(x => x.StatusMessage, (string?)null), cancellationToken);
                 }
-
-                if (seenAt > machine.LastSeenAt)
-                    machine.LastSeenAt = seenAt;
-                machine.UpdatedAt = now;
             }
-
-            try
+            if (source == "PRODUCTION_RESULT" && machine.ProcessType == processType &&
+                (machine.ProcessChangedAt is null || resultAt >= machine.ProcessChangedAt) && seenAt >= machine.LastSeenAt)
             {
-                await db.SaveChangesAsync(cancellationToken);
-            }
-            catch (DbUpdateException exception)
-                when (exception.InnerException is PostgresException
-                { SqlState: PostgresErrorCodes.UniqueViolation })
-            {
-                db.ChangeTracker.Clear();
-                if (!await db.Machines.AsNoTracking().AnyAsync(
-                    x => x.MachineId == machineId, cancellationToken))
-                    throw;
+                machine.MachineName = MachineDisplayName.Resolve(machine.MachineName, machineName, machineId);
+                machine.GroupName = Clean(groupName) ?? machine.GroupName;
+                machine.LineName = Clean(lineName) ?? machine.LineName;
+                machine.StationName = Clean(stationName) ?? machine.StationName;
+                machine.MacAddress = normalizedMacAddress ?? machine.MacAddress;
+                if (machine.RegistrationSource == "HEARTBEAT")
+                    machine.RegistrationSource = source;
             }
 
-            return machine.MachineId;
+            if (seenAt > machine.LastSeenAt)
+                machine.LastSeenAt = seenAt;
+            machine.UpdatedAt = now;
         }
-        finally
+
+        if (source == "HEARTBEAT" && (machine.LastProcessHeartbeatAt is null || seenAt > machine.LastProcessHeartbeatAt))
+            machine.LastProcessHeartbeatAt = seenAt;
+        var profile = await db.MachineProcessStates.SingleOrDefaultAsync(
+            x => x.MachineId == machineId && x.ProcessType == processType, cancellationToken);
+        if (profile is null)
         {
-            registrationLock.Release();
-            RegistrationLocks.TryRemove(
-                new KeyValuePair<string, SemaphoreSlim>(identityKey, registrationLock));
+            profile = new MachineProcessState { MachineId = machineId, ProcessType = processType };
+            db.MachineProcessStates.Add(profile);
         }
+        if (source == "PRODUCTION_RESULT" && (profile.LastProductionSentAt is null || seenAt > profile.LastProductionSentAt))
+        {
+            profile.GroupName = Clean(groupName) ?? profile.GroupName;
+            profile.LineName = Clean(lineName) ?? profile.LineName;
+            profile.StationName = Clean(stationName) ?? profile.StationName;
+        }
+        await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        return machine.MachineId;
     }
 
     private static string? Clean(string? value) =>

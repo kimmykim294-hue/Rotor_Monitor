@@ -37,15 +37,15 @@ function formatTimelineTime(value) {
 export default function MachineProductionHistory({ machineId, system, goBack }) {
   const [page, setPage] = useState(1)
   const timeline = useApiResource(
-    () => rotorApi.machineActivityTimeline(machineId, { page, pageSize: 15 }),
-    [machineId, page],
+    options => rotorApi.machineActivityTimeline(machineId, { page, pageSize: 15, processType: system.processType }, options),
+    [machineId, page, system.processType],
   )
   const items = timeline.data?.items || []
 
   return <>
     <PageTitle system={system} title="Work Order & Operator History" sub={`${machineId} · Activity derived automatically from production results`} back={goBack}/>
     <section className="panel machine-timeline-panel">
-      <div className="timeline-page-head"><div><h2>Activity Timeline</h2><p>Work order and operator changes from balance results</p></div><span className="timeline-count">{Number(timeline.data?.total || 0).toLocaleString()} events</span></div>
+      <div className="timeline-page-head"><div><h2>Activity Timeline</h2><p>Work order and operator changes from production results</p></div><span className="timeline-count">{Number(timeline.data?.total || 0).toLocaleString()} events</span></div>
       {timeline.error && <div className="api-inline-error">{timeline.error}</div>}
       {!items.length && timeline.loading && <div className="api-loading">Loading machine activity...</div>}
       {!items.length && !timeline.loading && !timeline.error && <div className="api-loading">No work order or operator changes found</div>}

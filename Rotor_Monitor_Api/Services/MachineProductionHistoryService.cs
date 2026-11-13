@@ -15,10 +15,22 @@ public sealed class MachineProductionHistoryService(
         string? operatorId,
         string result,
         DateTimeOffset resultAt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string processType = ProductionProcesses.ActiveBalance)
     {
         var run = await db.MachineProductionRuns.SingleOrDefaultAsync(
-            x => x.MachineId == machineId && x.EndedAt == null, cancellationToken);
+            x => x.MachineId == machineId && x.ProcessType == processType && x.EndedAt == null, cancellationToken);
+        var historical = run is not null && (resultAt < run.StartedAt ||
+            (run.WorkOrder != workOrder && resultAt <= run.LastResultAt));
+        if (historical)
+        {
+            // Buffered events belong to their historical run, never close the live run.
+            run = await db.MachineProductionRuns.Where(x => x.MachineId == machineId &&
+                    x.ProcessType == processType && x.WorkOrder == workOrder && x.EndedAt != null &&
+                    x.StartedAt <= resultAt && x.EndedAt >= resultAt)
+                .OrderByDescending(x => x.StartedAt).ThenByDescending(x => x.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
         if (run is not null && run.WorkOrder != workOrder)
         {
             run.EndedAt = resultAt;
@@ -31,8 +43,10 @@ public sealed class MachineProductionHistoryService(
             run = new MachineProductionRun
             {
                 MachineId = machineId,
+                ProcessType = processType,
                 WorkOrder = workOrder,
                 StartedAt = resultAt,
+                EndedAt = historical ? resultAt : null,
                 LastResultAt = resultAt,
                 UpdatedAt = timeProvider.GetUtcNow()
             };
@@ -41,7 +55,8 @@ public sealed class MachineProductionHistoryService(
         }
 
         run.LastResultAt = resultAt > run.LastResultAt ? resultAt : run.LastResultAt;
-        run.CurrentOperatorId = Clean(operatorId) ?? run.CurrentOperatorId;
+        if (resultAt >= run.LastResultAt)
+            run.CurrentOperatorId = Clean(operatorId) ?? run.CurrentOperatorId;
         run.PassAttempts += result == "PASS" ? 1 : 0;
         run.FailAttempts += result == "FAIL" ? 1 : 0;
         run.UpdatedAt = timeProvider.GetUtcNow();
@@ -62,7 +77,8 @@ public sealed class MachineProductionHistoryService(
                 };
                 db.MachineProductionRunOperators.Add(worker);
             }
-            worker.LastSeenAt = resultAt;
+            if (resultAt < worker.FirstSeenAt) worker.FirstSeenAt = resultAt;
+            if (resultAt > worker.LastSeenAt) worker.LastSeenAt = resultAt;
             worker.ResultCount++;
         }
     }
@@ -78,6 +94,8 @@ public sealed class MachineProductionHistoryService(
         CancellationToken cancellationToken)
     {
         var query = db.MachineProductionRuns.AsNoTracking().Where(x => x.MachineId == machineId);
+        if (parameters.ProcessType is not null)
+            query = query.Where(x => x.ProcessType == ProductionProcesses.Normalize(parameters.ProcessType));
         var total = await query.CountAsync(cancellationToken);
         var runs = await query.OrderByDescending(x => x.StartedAt)
             .Skip((parameters.Page - 1) * parameters.PageSize).Take(parameters.PageSize)

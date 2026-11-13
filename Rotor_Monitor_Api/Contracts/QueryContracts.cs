@@ -21,6 +21,7 @@ public sealed class ResultQueryParameters
 
 public class DashboardRangeParameters
 {
+    public bool Summary { get; init; }
     public DateTimeOffset? From { get; init; }
     public DateTimeOffset? To { get; init; }
     public string? ProcessType { get; init; }
@@ -56,12 +57,14 @@ public sealed class ParameterTrendParameters : DashboardRangeParameters
 
 public sealed class ProductionRunQueryParameters
 {
+    public string? ProcessType { get; init; }
     public int Page { get; init; } = 1;
     public int PageSize { get; init; } = 20;
 }
 
 public sealed class MachineActivityQueryParameters
 {
+    public string? ProcessType { get; init; }
     public int Page { get; init; } = 1;
     public int PageSize { get; init; } = 15;
 }

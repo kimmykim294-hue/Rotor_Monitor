@@ -4,6 +4,7 @@ public sealed class ProductionIssue
 {
     public long Id { get; set; }
     public string MachineId { get; set; } = "";
+    public string? ProcessType { get; set; }
     public string WorkOrder { get; set; } = "";
     public string Category { get; set; } = "";
     public string Status { get; set; } = "OPEN";

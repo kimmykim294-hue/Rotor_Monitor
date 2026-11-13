@@ -12,12 +12,12 @@ function retentionState(item, now) {
   return { kind: 'waiting', label: 'Scheduled', note: 'Waiting for retention' }
 }
 
-export default function WorkOrderRetention({ onSelect }) {
+export default function WorkOrderRetention({ onSelect,processType }) {
   const [status, setStatus] = useState('ALL')
   const [page, setPage] = useState(1)
   const [input, setInput] = useState('')
   const [search, setSearch] = useState('')
-  const resource = useApiResource(() => rotorApi.workOrderRetention({ status, page, search }), [status, page, search])
+  const resource = useApiResource(options => rotorApi.workOrderRetention({ status, page, search,processType }, options), [status, page, search,processType])
   const { data, loading, error } = resource
   const current = data?.page || 1
   const pages = data?.totalPages || 1

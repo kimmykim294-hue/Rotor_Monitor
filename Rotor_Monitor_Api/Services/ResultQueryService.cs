@@ -13,6 +13,7 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
     public static string? Validate(ResultQueryParameters parameters)
     {
         if (parameters.Page < 1) return "page must be greater than zero.";
+        if(parameters.ProcessType is not null && !ProductionProcesses.All.Contains(ProductionProcesses.Normalize(parameters.ProcessType)))return "Unsupported processType.";
         if (parameters.PageSize is < 1 or > 100) return "pageSize must be between 1 and 100.";
         if (!string.IsNullOrWhiteSpace(parameters.Cursor) && !TryDecodeCursor(parameters.Cursor, out _, out _))
             return "cursor is invalid.";

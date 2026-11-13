@@ -18,11 +18,6 @@ public sealed class MachineService(
     IOptions<RetentionOptions> retentionOptions,
     ILogger<MachineService> logger)
 {
-    // Heartbeats accepted by older API versions could leave a client-supplied future
-    // timestamp in machine_states. Treat values beyond the former 60-second allowance
-    // as legacy clock data so the first server-timestamped heartbeat can repair them.
-    private const int LegacyFutureHeartbeatSeconds = 60;
-
     private static bool KeepsStatusMessage(string status) =>
         status is MachineStatus.Error or MachineStatus.Maintenance or MachineStatus.Calculate;
 
@@ -49,25 +44,30 @@ public sealed class MachineService(
         // Capture one server-ingress timestamp for the whole heartbeat operation. Machine clocks
         // are intentionally not trusted, so status ordering, statistics and alarms use this value.
         var now = timeProvider.GetUtcNow();
-        var legacyFutureCutoff = now.AddSeconds(LegacyFutureHeartbeatSeconds);
+        now = new DateTimeOffset(now.Ticks / 10 * 10, TimeSpan.Zero); // PostgreSQL timestamp precision.
         var machineId = MachineRegistrationService.NormalizeMacAddress(request.MacAddress)!;
         var processType = ProductionProcesses.Normalize(request.ProcessType);
         MachineStatus.TryNormalize(request.Status, out var status);
+        await using var heartbeatTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(741902, hashtext({machineId}))", cancellationToken);
+        var lastProcessHeartbeat = await db.Machines.AsNoTracking().Where(x => x.MachineId == machineId)
+            .Select(x => x.LastProcessHeartbeatAt).SingleOrDefaultAsync(cancellationToken);
+        if (lastProcessHeartbeat >= now)
+            return new { accepted = true, ignoredAsStale = true, machineId };
         await machineRegistrationService.RegisterFromHeartbeatAsync(
             request.MachineId, request.MacAddress, request.DeviceName, processType,
             now, cancellationToken);
 
         // Serialize heartbeat transitions with production ingestion. Persist the count and
         // heartbeat atomically, so retries/concurrent heartbeats cannot double count.
-        await using var heartbeatTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        await db.Database.ExecuteSqlInterpolatedAsync(
-            $"SELECT pg_advisory_xact_lock(741902, hashtext({machineId}))", cancellationToken);
         var previousStatus = await db.MachineStates.AsNoTracking()
             .Where(x => x.MachineId == machineId).Select(x => x.Status)
             .SingleOrDefaultAsync(cancellationToken);
         var updated = await db.MachineStates
-            .Where(x => x.MachineId == machineId &&
-                (x.LastHeartbeatAt < now || x.LastHeartbeatAt > legacyFutureCutoff))
+            // Ordering was checked against LastProcessHeartbeatAt under the machine lock.
+            // Legacy/result timestamps must not block the new assignment's live status.
+            .Where(x => x.MachineId == machineId)
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(x => x.Status, status)
                 .SetProperty(x => x.StatusMessage, KeepsStatusMessage(status)
@@ -101,8 +101,7 @@ public sealed class MachineService(
             {
                 db.Entry(state).State = EntityState.Detached;
                 updated = await db.MachineStates
-                    .Where(x => x.MachineId == machineId &&
-                        (x.LastHeartbeatAt < now || x.LastHeartbeatAt > legacyFutureCutoff))
+                    .Where(x => x.MachineId == machineId)
                     .ExecuteUpdateAsync(setters => setters
                         .SetProperty(x => x.Status, status)
                         .SetProperty(x => x.StatusMessage, KeepsStatusMessage(status)
@@ -131,13 +130,20 @@ public sealed class MachineService(
             db.MachineStatusEvents.Add(new MachineStatusEvent
             {
                 MachineId = machineId,
+                ProcessType = processType,
                 Status = status,
                 OccurredAt = now,
                 ReceivedAt = now,
                 Message = string.IsNullOrWhiteSpace(request.Message) ? null : request.Message.Trim()
             });
+            var profile = await db.MachineProcessStates.SingleAsync(
+                x => x.MachineId == machineId && x.ProcessType == processType, cancellationToken);
+            if (status == MachineStatus.Calculate) { profile.CalibrationRequestCount++; profile.LastCalibrationRequestedAt = now; }
+            else if (status == MachineStatus.Error) { profile.AlarmCount++; profile.LastAlarmAt = now; }
+            else { profile.MaintenanceCount++; profile.LastMaintenanceAt = now; }
             await db.SaveChangesAsync(cancellationToken);
         }
+        await MachineStatusDurations.TrackAsync(db, machineId, processType, status, now, cancellationToken);
         await heartbeatTransaction.CommitAsync(cancellationToken);
         await heartbeatTransaction.DisposeAsync();
 
@@ -209,7 +215,8 @@ public sealed class MachineService(
             x.MachineId == machineId && x.Disposition == "PRODUCTION" && x.ResultAt > occurredAt, cancellationToken);
         if (hasNewerResult) return;
         var latestResult = await db.ProductionResultEvents.AsNoTracking()
-            .Where(x => x.MachineId == machineId && x.WorkOrder == candidate && x.Disposition == "PRODUCTION")
+            .Where(x => x.MachineId == machineId && x.WorkOrder == candidate && x.Disposition == "PRODUCTION" &&
+                db.Machines.Any(m => m.MachineId == machineId && m.ProcessType == x.ProcessType))
             .OrderByDescending(x => x.SentAt).ThenByDescending(x => x.ResultAt)
             .Select(x => new { x.ProcessType, x.OperationCode })
             .FirstOrDefaultAsync(cancellationToken);

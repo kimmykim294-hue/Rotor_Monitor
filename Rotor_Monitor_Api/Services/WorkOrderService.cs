@@ -20,6 +20,8 @@ public sealed class WorkOrderService(RotorMonitorDbContext db, TimeProvider time
     {
         var number = request.WorkOrder.Trim();
         var now = timeProvider.GetUtcNow();
+        await using var transaction=await db.Database.BeginTransactionAsync(cancellationToken);
+        await ProductionConcurrency.LockWorkOrderAsync(db,number,cancellationToken);
         var workOrder = await db.WorkOrders.SingleOrDefaultAsync(
             x => x.WorkOrderNumber == number, cancellationToken);
         if (workOrder is null)
@@ -37,6 +39,7 @@ public sealed class WorkOrderService(RotorMonitorDbContext db, TimeProvider time
         workOrder.TargetQty = request.TargetQty;
         workOrder.UpdatedAt = now;
         await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return ToResponse(workOrder);
     }
 

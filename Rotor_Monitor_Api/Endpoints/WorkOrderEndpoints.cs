@@ -52,7 +52,8 @@ public static class WorkOrderEndpoints
                     workOrder = x.WorkOrder,
                     model = db.WorkOrders.Where(w => w.WorkOrderNumber == x.WorkOrder)
                         .Select(w => w.Model).FirstOrDefault(),
-                    actualQty = x.CurrentPassQty,
+                    actualQty = x.MesPassQty,
+                    quantitySource = x.MesPassQty != null ? "MES" : "PENDING",
                     targetQty = db.WorkOrders.Where(w => w.WorkOrderNumber == x.WorkOrder)
                         .Select(w => w.TargetQty).FirstOrDefault(),
                     x.ProcessType,
@@ -95,7 +96,7 @@ public static class WorkOrderEndpoints
         var note = request.Note?.Trim();
         if (string.IsNullOrWhiteSpace(note) || note.Length is < 8 or > 1000)
             return Results.BadRequest(new { error = "A reason of 8–1000 characters is required." });
-        var actor = user.Identity?.Name ?? user.FindFirst("sub")?.Value;
+        var actor = UserIdentity.Actor(user);
         if (string.IsNullOrWhiteSpace(actor)) return Results.Forbid();
 
         var processType = ProductionProcesses.Normalize(request.ProcessType);
@@ -157,7 +158,9 @@ public static class WorkOrderEndpoints
         CancellationToken cancellationToken)
     {
         var result = await service.GetWorkOrderSummaryAsync(workOrder, processType, cancellationToken);
-        return result is null ? Results.NotFound() : Results.Ok(result);
+        return result is null
+            ? Results.Ok(new { found = false, workOrder, processType = ProductionProcesses.Normalize(processType), reason = "NO_PRODUCTION_DATA" })
+            : Results.Ok(result);
     }
 
     private static async Task<IResult> UpsertAsync([FromBody] UpsertWorkOrderRequest request,

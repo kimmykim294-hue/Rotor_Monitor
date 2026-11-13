@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../Rotor_Monitor_Api/Extensions/UserIdentity.cs" Link="UserIdentity.cs" />
     <Compile Include="../../Rotor_Monitor_Api/Extensions/AdminAccess.cs" Link="AdminAccess.cs" />
     <Compile Include="../../Rotor_Monitor_Api/Extensions/PermissionCatalog.cs" Link="PermissionCatalog.cs" />
     <Compile Include="../../Rotor_Monitor_Api/Extensions/ClaimValueParser.cs" Link="ClaimValueParser.cs" />

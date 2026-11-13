@@ -14,9 +14,14 @@ public static class WorkOrderGroupQuery
         var machines = await (from summary in db.WorkOrderGroupMachines.AsNoTracking()
             join machine in db.Machines.AsNoTracking() on summary.MachineId equals machine.MachineId into names
             from machine in names.DefaultIfEmpty()
+            join state in db.MachineStates.AsNoTracking() on summary.MachineId equals state.MachineId into states
+            from state in states.DefaultIfEmpty()
             where workOrders.Contains(summary.WorkOrder) && summary.ProcessType == processType
             select new { summary.WorkOrder, summary.GroupName, summary.MachineId,
-                MachineName = machine == null ? summary.MachineName : machine.MachineName, summary.PassQty })
+                MachineName = machine == null ? summary.MachineName : machine.MachineName, summary.PassQty,
+                Status = state == null ? null : state.Status,
+                LastHeartbeatAt = state == null ? (DateTimeOffset?)null : state.LastHeartbeatAt,
+                ProcessType = machine == null ? null : machine.ProcessType })
             .ToListAsync(token);
         var machineLookup = machines.ToLookup(x => (x.WorkOrder, x.GroupName));
         var ready = await db.Database.SqlQueryRaw<bool>(
@@ -27,7 +32,7 @@ public static class WorkOrderGroupQuery
             var items = groups.Where(x => x.WorkOrder == wo).Select(x => new GroupItem(x.GroupName,
                 x.MesPassQty, x.MesSyncedAt, x.MesSyncError,
                 machineLookup[(wo, x.GroupName)].OrderBy(m => m.MachineName)
-                    .Select(m => new GroupMachine(m.MachineId, m.MachineName, m.PassQty)).ToArray())).ToArray();
+                    .Select(m => new GroupMachine(m.MachineId, m.MachineName, m.PassQty, m.Status, m.LastHeartbeatAt, m.ProcessType)).ToArray())).ToArray();
             var complete = ready && items.Length > 0 && items.All(x => x.GroupName.Length > 0 && x.MesPassQty != null);
             return new GroupTotal(complete ? items.Sum(x => (long)x.MesPassQty!.Value) : null,
                 items.Sum(x => (long)(x.MesPassQty ?? 0)), items.Sum(x => x.Machines.Sum(m => (long)m.PassQty)),
@@ -35,7 +40,8 @@ public static class WorkOrderGroupQuery
         });
     }
 
-    public sealed record GroupMachine(string MachineId, string MachineName, int PassQty);
+    public sealed record GroupMachine(string MachineId, string MachineName, int PassQty,
+        string? Status = null, DateTimeOffset? LastHeartbeatAt = null, string? ProcessType = null);
     public sealed record GroupItem(string GroupName, int? MesPassQty, DateTimeOffset? MesSyncedAt,
         string? MesSyncError, GroupMachine[] Machines);
     public sealed record GroupTotal(long? ActualQty, long KnownMesQty, long LocalActualQty, bool HistoryReady, GroupItem[] Groups);

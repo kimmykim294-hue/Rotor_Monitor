@@ -13,6 +13,12 @@ public static class DashboardEndpoints
             .WithTags("Dashboard").WithSummary("Get the complete Active Balance overview page model");
         group.MapGet("/dashboard/machines", GetMachinesAsync).RequireRateLimiting("dashboard")
             .WithTags("Dashboard").WithSummary("Get machine dashboard cards and production metrics");
+        group.MapPost("/dashboard/work-orders/{workOrder}/sync-mes", async (string workOrder, MesProductionSyncService service, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(workOrder) || workOrder.Length > 100) return Results.BadRequest(new { error = "Invalid work order." });
+            var synced = await service.SyncWorkOrderAsync(workOrder.Trim(), ct);
+            return Results.Ok(new { attempted = synced > 0 });
+        }).RequireRateLimiting("dashboard").WithTags("Dashboard");
         group.MapGet("/dashboard/work-orders", GetWorkOrdersAsync).RequireRateLimiting("dashboard")
             .WithTags("Dashboard").WithSummary("Get active work orders grouped with their machines");
         group.MapGet("/dashboard/production-output", GetProductionOutputAsync).RequireRateLimiting("dashboard")

@@ -1,3 +1,4 @@
+import MesSyncStatus from '../components/MesSyncStatus.jsx'
 import { useState } from 'react'
 import { PageTitle, Icon, Stat, SectionHead, LogTable } from '../components/Dashboard.jsx'
 import ProductionChart from '../components/ProductionResultsChart.jsx'
@@ -39,6 +40,8 @@ const measurementOptions = [
 
 function MachineDetailContent({ machineId, system, systemKey, goBack, revision, liveState: eventState, statusNow, days, setDays, selectProcess }) {
   const [showProcessHistory, setShowProcessHistory] = useState(false)
+  const [mesBusy, setMesBusy] = useState(false)
+  const [mesMessage, setMesMessage] = useState('')
   const [chartMode, setChartMode] = useState('result')
   const [parameter, setParameter] = useState('RPM_Ref')
   const isBalance = systemKey === 'balance'
@@ -62,6 +65,20 @@ function MachineDetailContent({ machineId, system, systemKey, goBack, revision, 
   const statusSummary = summarizeAlarmReason(statusReason)
   const production = live.production
   const workOrder = live.workOrder
+  const syncMes = async () => {
+    if (mesBusy || !workOrder) return
+    setMesBusy(true)
+    setMesMessage('')
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), 45000)
+    try {
+      const result = await rotorApi.syncMachineWorkOrder(workOrder.workOrder, { signal: controller.signal })
+      setMesMessage(result?.attempted ? 'Sync finished · check the latest MES status below.' : 'Sync unavailable or recently requested · retry shortly.')
+      await dashboard.reload()
+    } catch (error) {
+      setMesMessage(error.name === 'AbortError' ? 'Request timed out · retry shortly.' : error.message)
+    } finally { window.clearTimeout(timeout); setMesBusy(false) }
+  }
   const rows = (results.data?.items || []).map(toLogRow)
   const periodLabel = days === 1 ? 'Today' : `Last ${days} days`
   const currentProcess = liveState?.processType || live.machine.currentProcessType
@@ -104,6 +121,7 @@ function MachineDetailContent({ machineId, system, systemKey, goBack, revision, 
           <div><dt>Latest Result</dt><dd>{formatDateTime(workOrder?.latestResultAt)}</dd></div>
         </dl>
         {workOrder && <div className="job-progress"><span>Work order progress <b>{workOrder.actualQty.toLocaleString()} / {workOrder.targetQty.toLocaleString()} pcs</b></span><i><b style={{ width: `${Math.min(100, workOrder.progressPercent)}%` }}/></i><small>{Number(workOrder.progressPercent).toFixed(1)}% completed</small></div>}
+        {workOrder && <MesSyncStatus source={Number.isFinite(workOrder.mesPassQty) ? 'MES' : 'Local PASS'} syncedAt={workOrder.mesSyncedAt} group={workOrder.mesGroupName} failed={!!workOrder.mesSyncError} busy={mesBusy} message={mesMessage} onSync={syncMes}/>}
         <button className="production-history-link" onClick={() => navigate(`/${systemKey}/machine/${encodeURIComponent(machineId)}/production-history`)}>Work Order &amp; Operator History <Icon name="chev" size={16}/></button>
       </article>
     </div>

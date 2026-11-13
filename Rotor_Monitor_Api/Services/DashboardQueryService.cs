@@ -444,6 +444,7 @@ public sealed class DashboardQueryService(
             query = query.Where(machine =>
                 EF.Functions.ILike(machine.MachineId, pattern) ||
                 EF.Functions.ILike(machine.MachineName, pattern) ||
+                (machine.Location != null && EF.Functions.ILike(machine.Location, pattern)) ||
                 (machine.DeviceName != null && EF.Functions.ILike(machine.DeviceName, pattern)) ||
                 (machine.GroupName != null && EF.Functions.ILike(machine.GroupName, pattern)) ||
                 (machine.StationName != null && EF.Functions.ILike(machine.StationName, pattern)) ||
@@ -769,6 +770,8 @@ public sealed class DashboardQueryService(
             localActualQty,
             mesGroupName = processSummary?.MesGroupName,
             mesSyncedAt = processSummary?.MesSyncedAt,
+            mesPassQty = processSummary?.MesPassQty,
+            mesSyncError = processSummary?.MesSyncError,
             remainingQty = Math.Max(workOrderEntity.TargetQty - actualQty, 0),
             progressPercent = workOrderEntity.TargetQty == 0 ? 0 : actualQty * 100m / workOrderEntity.TargetQty,
             status = processSummary?.Status ?? workOrderEntity.Status
@@ -794,8 +797,6 @@ public sealed class DashboardQueryService(
                 stationName = hasCurrentProduction ? machine.StationName : profile?.StationName,
                 machine.MacAddress,
                 machine.Location,
-                calibrationRequestCount = profile?.CalibrationRequestCount ?? 0,
-                lastCalibrationRequestedAt = profile?.LastCalibrationRequestedAt,
                 status = EffectiveStatus(state?.Status, state?.LastHeartbeatAt, offlineBefore),
                 statusMessage = state?.StatusMessage,
                 currentWorkOrder,
@@ -985,17 +986,31 @@ public sealed class DashboardQueryService(
         string processType,bool summary)
     {
         var machines = await db.Machines.AsNoTracking().Where(x => machineIds.Contains(x.MachineId)).OrderBy(x => x.MachineId)
+            .Select(x => new { x.MachineId, x.MachineName, x.DeviceName, x.Location, x.ProcessType })
             .ToListAsync(cancellationToken);
         var states = await db.MachineStates.AsNoTracking()
             .Where(x => machineIds.Contains(x.MachineId))
+            .Select(x => new { x.MachineId, x.Status, x.StatusMessage, x.LastHeartbeatAt })
             .ToDictionaryAsync(x => x.MachineId, cancellationToken);
         var profiles = await db.MachineProcessStates.AsNoTracking()
             .Where(x => machineIds.Contains(x.MachineId) && x.ProcessType == processType)
+            .Select(x => new { x.MachineId, x.CurrentWorkOrder })
             .ToDictionaryAsync(x => x.MachineId, cancellationToken);
+        var currentOrders = profiles.Values.Select(x => x.CurrentWorkOrder).Where(x => x != null).Distinct().ToArray();
+        var orderSummaries = await db.WorkOrderProcessSummaries.AsNoTracking()
+            .Where(x => currentOrders.Contains(x.WorkOrder) && x.ProcessType == processType)
+            .OrderByDescending(x => x.LastResultAt)
+            .Select(x => new WorkOrderProcessSummary { WorkOrder=x.WorkOrder,
+                CurrentPassQty=x.CurrentPassQty, MesPassQty=x.MesPassQty,
+                MesSyncedAt=x.MesSyncedAt, MesSyncError=x.MesSyncError == null ? null : "failed" })
+            .ToListAsync(cancellationToken);
+        var orderTargets = await db.WorkOrders.AsNoTracking()
+            .Where(x => currentOrders.Contains(x.WorkOrderNumber))
+            .ToDictionaryAsync(x => x.WorkOrderNumber, x => x.TargetQty, cancellationToken);
         Dictionary<string,MachinePeriodMetric> metrics;
         Dictionary<string,int> outputs;
         if(summary && MachinePeriodMetrics.CanUse(from,to,timeProvider.GetUtcNow(),_plantOffset)) {
-            metrics=await MachinePeriodMetrics.ReadAsync(db,machineIds.ToArray(),processType,from,to,_plantOffset,cancellationToken);
+            metrics=await MachinePeriodMetrics.ReadCardsAsync(db,machineIds.ToArray(),processType,from,to,_plantOffset,cancellationToken);
             outputs=metrics.ToDictionary(item=>item.Key,item=>item.Value.Output);
         } else {
         metrics = await db.ProductionResultEvents.AsNoTracking()
@@ -1004,12 +1019,8 @@ public sealed class DashboardQueryService(
             .Select(g => new MachinePeriodMetric
             {
                 MachineId = g.Key,
-                Total = g.Count(),
-                Pass = g.Count(x => x.Result == "PASS"),
-                Fail = g.Count(x => x.Result == "FAIL"),
                 AverageCycleTimeSeconds = g.Average(x => x.CycleTimeSeconds),
-                AverageRpm = g.Average(x => x.BalanceDetails!.RpmRef),
-                LastResultAt = g.Max(x => x.ResultAt)
+                AverageRpm = processType == ProductionProcesses.ActiveBalance ? null : g.Average(x => x.BalanceDetails!.RpmRef)
             }).ToDictionaryAsync(x => x.MachineId, cancellationToken);
         outputs = await db.SerialLatestResults.AsNoTracking()
             .Where(x => x.ProcessType == processType && machineIds.Contains(x.MachineId) && x.Result == "PASS" && x.ResultAt >= from && x.ResultAt <= to)
@@ -1024,34 +1035,30 @@ public sealed class DashboardQueryService(
             profiles.TryGetValue(machine.MachineId, out var profile);
             metrics.TryGetValue(machine.MachineId, out var metric);
             outputs.TryGetValue(machine.MachineId, out var output);
-            var pass = metric?.Pass ?? 0;
-            var fail = metric?.Fail ?? 0;
             return new MachineDashboardRow(
                 machine.MachineId,
                 machine.MachineName,
                 machine.DeviceName,
-                profile?.GroupName,
-                profile?.LineName,
-                profile?.StationName,
                 machine.ProcessType == processType ? MachineStatus.NormalizeOrStandby(state?.Status) : "MOVED",
                 state?.StatusMessage,
                 profile?.CurrentWorkOrder,
-                profile?.ProgramVersion,
                 state?.LastHeartbeatAt,
-                metric?.LastResultAt,
                 output,
-                metric?.Total ?? 0,
-                pass,
-                fail,
-                pass + fail == 0 ? 0 : pass * 100m / (pass + fail),
                 metric?.AverageCycleTimeSeconds,
                 metric?.AverageRpm,
                 machine.Location,
-                profile?.CalibrationRequestCount ?? 0,
-                profile?.LastCalibrationRequestedAt,
-                machine.ProcessType);
+                machine.ProcessType,
+                profile?.CurrentWorkOrder is string wo && machine.ProcessType == processType
+                    ? CreateMachineWorkOrder(wo, orderSummaries.FirstOrDefault(x => x.WorkOrder == wo), orderTargets.GetValueOrDefault(wo)) : null);
         }).ToList();
     }
+
+    private static MachineWorkOrder CreateMachineWorkOrder(string wo, WorkOrderProcessSummary? summary, int target) =>
+        new(wo, summary?.MesPassQty ?? summary?.CurrentPassQty ?? 0, target,
+            summary?.MesPassQty != null ? "MES" : "Local PASS", summary?.MesSyncedAt, summary?.MesSyncError != null);
+
+    private sealed record MachineWorkOrder(string WorkOrder, int ActualQty, int TargetQty,
+        string Source, DateTimeOffset? MesSyncedAt, bool MesSyncFailed);
 
     private (DateTimeOffset From, DateTimeOffset To) ResolveRange(DashboardRangeParameters parameters)
     {
@@ -1069,26 +1076,17 @@ public sealed class DashboardQueryService(
         string MachineId,
         string MachineName,
         string? DeviceName,
-        string? GroupName,
-        string? LineName,
-        string? StationName,
         string Status,
         string? StatusMessage,
         string? CurrentWorkOrder,
-        string? ProgramVersion,
         DateTimeOffset? LastHeartbeatAt,
-        DateTimeOffset? LastResultAt,
         int Output,
-        int TotalAttempts,
-        int PassAttempts,
-        int FailAttempts,
-        decimal YieldPercent,
         decimal? AverageCycleTimeSeconds,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         decimal? AverageRpm,
         string? Location,
-        long CalibrationRequestCount,
-        DateTimeOffset? LastCalibrationRequestedAt,
-        string CurrentProcessType);
+        string CurrentProcessType,
+        MachineWorkOrder? CurrentJob = null);
 
     private sealed record OverviewMachineRow(
         string MachineId,

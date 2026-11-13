@@ -9,9 +9,11 @@ namespace RotorMonitor.Api.Services;
 public sealed class MesProductionSyncService(
     RotorMonitorDbContext db, MesSessionStore sessions, IHttpClientFactory clients,
     TimeProvider timeProvider, ILogger<MesProductionSyncService> logger,
-    IOptions<MesArchiveOptions> options)
+    IOptions<MesArchiveOptions> options, IOptions<RetentionOptions>? retentionOptions = null)
 {
-    public async Task<int> SyncActiveAsync(int batchSize, CancellationToken cancellationToken)
+    public Task<int> SyncWorkOrderAsync(string workOrder, CancellationToken token) => SyncActiveAsync(1, token, workOrder);
+
+    public async Task<int> SyncActiveAsync(int batchSize, CancellationToken cancellationToken, string? requestedWorkOrder = null)
     {
         // One sync per database; no transaction/row locks held during the HTTP request.
         await db.Database.OpenConnectionAsync(cancellationToken);
@@ -21,7 +23,7 @@ public sealed class MesProductionSyncService(
             locked = await db.Database.SqlQueryRaw<bool>("SELECT pg_try_advisory_lock(741904, 1) AS \"Value\"")
                 .SingleAsync(cancellationToken);
             if (!locked) return 0;
-            return await SyncBatchAsync(batchSize, cancellationToken);
+            return await SyncBatchAsync(batchSize, cancellationToken, requestedWorkOrder);
         }
         finally
         {
@@ -33,11 +35,12 @@ public sealed class MesProductionSyncService(
         }
     }
 
-    private async Task<int> SyncBatchAsync(int batchSize, CancellationToken token)
+    private async Task<int> SyncBatchAsync(int batchSize, CancellationToken token, string? requestedWorkOrder)
     {
         var now = timeProvider.GetUtcNow();
-        var due = now.AddMinutes(-Math.Max(1, options.Value.ProductionSyncMinutes));
+        var due = requestedWorkOrder == null ? now.AddMinutes(-Math.Max(1, options.Value.ProductionSyncMinutes)) : now.AddSeconds(-30);
         var workOrders = await db.WorkOrderGroups.Where(g => g.GroupName != "" &&
+                (requestedWorkOrder == null || g.WorkOrder == requestedWorkOrder) &&
                 (g.MesAttemptedAt == null || g.MesAttemptedAt <= due) &&
                 db.WorkOrderProcessSummaries.Any(p => p.WorkOrder == g.WorkOrder &&
                     p.ProcessType == g.ProcessType && p.Status != "ARCHIVED"))
@@ -96,6 +99,30 @@ public sealed class MesProductionSyncService(
             summary.MesSyncError = snapshot.MesSyncError;
         }
         await db.SaveChangesAsync(token);
+        foreach (var wo in workOrders.OrderBy(x => x, StringComparer.Ordinal))
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(token);
+            await ProductionConcurrency.LockWorkOrderAsync(db, wo, token);
+            var completedAt = timeProvider.GetUtcNow();
+            var purgeAfter = completedAt.AddDays(retentionOptions?.Value.CompletedWorkOrderDays ?? 7);
+            // Successful measurements from THIS sync only; stale/failed MES values
+            // cannot start retention. Conditional updates preserve existing deadlines.
+            var changed = await db.WorkOrderProcessSummaries.Where(p => p.WorkOrder == wo && p.Status == "ACTIVE" &&
+                    p.MesSyncError == null && p.MesSyncedAt >= now && p.MesPassQty != null &&
+                    db.WorkOrders.Any(w => w.WorkOrderNumber == p.WorkOrder && w.TargetQty > 0 && p.MesPassQty >= w.TargetQty))
+                .ExecuteUpdateAsync(s => s.SetProperty(p => p.Status, "COMPLETED")
+                    .SetProperty(p => p.CompletedAt, completedAt).SetProperty(p => p.PurgeAfter, purgeAfter)
+                    .SetProperty(p => p.CompletionSource, "MES_TARGET_QUANTITY")
+                    .SetProperty(p => p.UpdatedAt, completedAt), token);
+            if (changed > 0)
+                await db.WorkOrders.Where(w => w.WorkOrderNumber == wo && w.Status == "ACTIVE" &&
+                        db.WorkOrderProcessSummaries.Any(p => p.WorkOrder == wo && p.ProcessType == "ACTIVE_BALANCE" &&
+                            p.CompletionSource == "MES_TARGET_QUANTITY" && p.CompletedAt == completedAt))
+                    .ExecuteUpdateAsync(s => s.SetProperty(w => w.Status, "COMPLETED")
+                        .SetProperty(w => w.CompletedAt, completedAt).SetProperty(w => w.PurgeAfter, purgeAfter)
+                        .SetProperty(w => w.UpdatedAt, completedAt), token);
+            await transaction.CommitAsync(token);
+        }
         logger.LogInformation("MES group sync attempted {Count} work orders; status={Status}.", workOrders.Length, failure ?? "response processed");
         return failure is null ? workOrders.Length : 0;
     }

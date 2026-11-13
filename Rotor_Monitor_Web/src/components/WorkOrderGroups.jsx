@@ -17,10 +17,13 @@ export function WorkOrderGroups({ workOrder, machineStates, statusNow, openMachi
         {group.mesSyncError && <span role="status"> · {group.mesSyncError}</span>}
       </div>
       <div className="wo-group-machines">{machines.map(machine => {
-        const state = machineStates[machine.machineId]
-        const status = state ? processType&&state.processType&&state.processType!==processType ? 'Moved' : toUiStatus(effectiveMachineStatus(state.status, state.lastHeartbeatAt, statusNow)) : null
+        const event = machineStates?.[machine.machineId]
+        const state = event && Number.isFinite(Date.parse(event.lastHeartbeatAt)) &&
+          (!machine.lastHeartbeatAt || Date.parse(event.lastHeartbeatAt) >= Date.parse(machine.lastHeartbeatAt)) ? event : machine
+        const status = processType && state.processType && state.processType !== processType
+          ? 'Moved' : toUiStatus(effectiveMachineStatus(state.status, state.lastHeartbeatAt, statusNow))
         return <button type="button" key={machine.machineId} onClick={() => openMachine(machine.machineId)}>
-          <span><b>{machine.machineName || machine.machineId}</b><small>{machine.machineId}{status ? ` · ${status}` : ''}</small></span>
+          <span><b>{machine.machineName || machine.machineId}</b><small>{machine.machineId}</small><small className={`wo-machine-status status-${status.toLowerCase()}`}>{status}</small></span>
           <span className="wo-group-quantity"><b>{Number(machine.passQty).toLocaleString()}</b><small>Local PASS · pcs</small></span>
         </button>
       })}</div>

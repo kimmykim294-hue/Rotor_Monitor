@@ -3,6 +3,9 @@
 .workspace{padding:28px 32px;max-width:1800px}
 .sidebar{background:#182b27!important}
 header{background:#fff;border-color:#d4dfdb}
+.machine-sync-now{align-self:flex-end;border:1px solid #d7e5dd;border-radius:5px;padding:4px 8px;background:#f2f8f4;color:#28634b;font-family:inherit;font-size:11px;font-weight:500;cursor:pointer}.machine-sync-now:disabled{opacity:.5;cursor:wait}
+.machine-card-job{display:flex;flex-direction:column;gap:7px;border-top:1px solid #e2ebe6;margin-top:12px;padding-top:12px;color:#426456}.machine-card-job>span{font-size:12px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}.machine-card-job>strong{font-size:17px;color:#234b3c}.machine-card-job small{font-size:11px;font-weight:400;line-height:1.4}.machine-card-job .compact-load{margin:0}.machine-card-job .machine-job-warning{color:#a16b21}
+.machine-quantity-source{display:flex;flex-direction:column;gap:5px;margin-top:12px;font-size:12px;line-height:1.5;color:#60786b;overflow-wrap:anywhere}.machine-quantity-source small{font-size:11px}.machine-quantity-source .machine-sync-warning{color:#a16b21}
 .system-main strong{font-size:13px;white-space:normal;line-height:1.4}
 .system-main{height:auto;min-height:66px}
 .system-main small{font-size:12px}.system-submenu button{font-family:inherit;font-size:13px!important}
@@ -117,6 +120,14 @@ header{background:#fff;border-color:#d4dfdb}
 .directory-tabs button>span{display:flex;flex-direction:column;gap:2px;font-weight:700}.directory-tabs button small{font-size:12px;font-weight:400;color:#89978f}
 .directory-tabs button.selected{border-color:#195b47;background:#eaf4ef;color:#154d3c;box-shadow:inset 0 -2px #195b47}
 .compact-fleet .floor-section-heading{align-items:flex-start}
+.machines-directory .floor-section-heading{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px}
+.machines-directory .fleet-tools{min-width:0}
+.machines-directory .fleet-search{width:clamp(220px,24vw,340px);min-width:0}
+.machines-directory .directory-status-filters{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:6px;margin:0 0 16px}
+.machines-directory .directory-tabs button.selected{box-shadow:none}
+.machines-directory .directory-tabs button:focus:not(:focus-visible){outline:none}
+.machines-directory .directory-tabs button:focus-visible{outline:2px solid #287b60;outline-offset:2px}
+@media(max-width:1100px){.machines-directory .floor-section-heading{grid-template-columns:minmax(0,1fr)}.machines-directory .fleet-tools{align-items:stretch;width:100%}.machines-directory .fleet-search-form{width:100%}.machines-directory .fleet-search{width:auto;flex:1}}
 .fleet-tools{display:flex;flex-direction:column;align-items:flex-end;gap:9px}
 .fleet-search-form{display:flex;align-items:stretch;gap:7px}
 .fleet-search{width:290px;height:38px;display:flex;align-items:center;gap:8px;border:1px solid #cbd8d1;border-radius:6px;padding:0 10px;color:#75857d;background:#f9fbfa}
@@ -261,8 +272,6 @@ button:focus-visible{outline:3px solid #2d9374;outline-offset:3px}
 .floor-machine.calculate,.compact-machine.calculate{--state:#8b5cf6}
 .mini-gauge.calculate{background:conic-gradient(#8b5cf6 var(--load),#e4ebe7 0)}
 .machine-error-message.calculate-message,.machine-alarm-reason.calculate-reason{border-color:#d9c8fb;background:#f7f2ff;color:#6d28d9}
-.calibration-count{display:flex;justify-content:space-between;gap:12px;font-size:14px;color:#657b73;margin-top:12px}
-.calibration-count strong{color:#6d28d9}
 .calibration-stat{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;padding:18px 22px;margin-top:14px}
 .calibration-stat p,.calibration-stat>span{font-size:14px;color:#657b73;margin:5px 0 0}
 .calibration-stat>strong{color:#6d28d9;font-size:22px}
@@ -306,10 +315,10 @@ button:focus-visible{outline:3px solid #2d9374;outline-offset:3px}
 .floor-machine.maintenance,.compact-machine.maintenance{--state:#e79a34}
 .wo-machine-state.offline{background:#f0f2f5;color:#8995a5}
 .wo-machine-state.maintenance{background:#fff4e7;color:#e79a34}
-.compact-location{display:flex;align-items:center;gap:5px;margin-left:auto;max-width:45%;min-width:0;color:#596f63;font-size:14px;line-height:1.5}
-.compact-location svg{flex:0 0 16px;margin-top:2px}
+.compact-location{display:inline-flex;align-items:center;gap:5px;margin-left:auto;max-width:45%;min-width:0;padding:4px 9px;border:1px solid #d8e6de;border-radius:20px;background:#edf5f0;color:#38664f;font-size:12px;font-weight:500;line-height:1.4}
+.compact-location svg{flex:0 0 14px;width:14px;height:14px}
 .compact-location span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.compact-title-line{display:flex;align-items:baseline;gap:10px;min-width:0}
+.compact-title-line{display:flex;align-items:center;gap:10px;min-width:0}
 .compact-title-line>b{min-width:0;flex:1}
 .machine-title-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,360px);gap:24px;align-items:start;margin-bottom:24px}
 .machine-title-row>.page-title{margin-bottom:0;min-width:0}
@@ -355,7 +364,7 @@ button:focus-visible{outline:3px solid #2d9374;outline-offset:3px}
 /* Readable machine data without enlarging page headings or KPI numbers. */
 .compact-machine{padding:16px;display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start}
 @media(max-width:720px){.compact-machine-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,290px),1fr))}}
-.compact-head{grid-template-columns:31px minmax(0,1fr) 15px;row-gap:10px}
+.compact-head{grid-template-columns:31px minmax(0,1fr);row-gap:10px}
 .compact-name b{font-size:16px;white-space:normal;overflow-wrap:anywhere}
 .compact-name small{font-size:13px;white-space:normal;overflow-wrap:anywhere;color:#596f63}
 .compact-status{grid-column:2;grid-row:2;font-size:12px}

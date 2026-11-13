@@ -221,6 +221,8 @@ public sealed class MachineService(
             .Select(x => new { x.ProcessType, x.OperationCode })
             .FirstOrDefaultAsync(cancellationToken);
         if (latestResult is null) return;
+        var completionSource = WorkOrderCompletion.IsMoNotInlineOrClosed(current.StatusMessage)
+            ? "MO_NOT_INLINE_OR_CLOSED_ALARM" : "TARGET_REACHED_ALARM";
         var changed = await db.WorkOrderProcessSummaries.Where(x => x.WorkOrder == candidate &&
                 x.ProcessType == latestResult.ProcessType && x.OperationCode == latestResult.OperationCode &&
                 x.Status == "ACTIVE")
@@ -228,7 +230,7 @@ public sealed class MachineService(
                 .SetProperty(x => x.Status, "COMPLETED")
                 .SetProperty(x => x.CompletedAt, now)
                 .SetProperty(x => x.PurgeAfter, now.AddDays(retentionOptions.Value.CompletedWorkOrderDays))
-                .SetProperty(x => x.CompletionSource, "TARGET_REACHED_ALARM")
+                .SetProperty(x => x.CompletionSource, completionSource)
                 .SetProperty(x => x.UpdatedAt, now), cancellationToken);
         if (changed > 0 && latestResult.ProcessType == ProductionProcesses.ActiveBalance)
         {
@@ -242,7 +244,7 @@ public sealed class MachineService(
         }
         await transaction.CommitAsync(cancellationToken);
         if (changed == 0) return;
-        logger.LogInformation("Work order {WorkOrder} process {ProcessType}/{OperationCode} completed by Target Reached (Full) alarm from {MachineId} at {OccurredAt}",
+        logger.LogInformation("Work order {WorkOrder} process {ProcessType}/{OperationCode} completed by completion alarm from {MachineId} at {OccurredAt}",
             candidate, latestResult.ProcessType, latestResult.OperationCode, machineId, occurredAt);
         var order = await db.WorkOrders.AsNoTracking().SingleAsync(x => x.WorkOrderNumber == candidate, cancellationToken);
         var summary = await db.WorkOrderProcessSummaries.AsNoTracking().SingleAsync(x =>

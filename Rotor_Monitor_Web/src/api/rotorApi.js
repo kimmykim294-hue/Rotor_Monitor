@@ -34,6 +34,7 @@ function queryString(values) {
 
 export const rotorApi = {
   machineDurations: (filters, options) => request(`/dashboard/machine-durations${queryString(filters)}`, options),
+  syncMachineWorkOrder: (workOrder, options) => request(`/dashboard/work-orders/${encodeURIComponent(workOrder)}/sync-mes`, { ...options, method: 'POST' }),
   login: (username, password) => request('/auth/login', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }),
   }),
@@ -66,7 +67,8 @@ export const rotorApi = {
   machineResults: (machineId, filters, options) => request(`/machines/${encodeURIComponent(machineId)}/results${queryString(filters)}`, options),
   machineProductionHistory: (machineId, filters) => request(`/machines/${encodeURIComponent(machineId)}/production-history${queryString(filters)}`),
   machineActivityTimeline: (machineId, filters, options) => request(`/machines/${encodeURIComponent(machineId)}/activity-timeline${queryString(filters)}`, options),
-  workOrder: (workOrder, processType, options) => request(`/work-orders/${encodeURIComponent(workOrder)}/summary${queryString({ processType })}`, options),
+  workOrder: (workOrder, processType, options) => request(`/work-orders/${encodeURIComponent(workOrder)}/summary${queryString({ processType })}`, options)
+    .then(data => data?.found === false ? null : data),
   completeWorkOrderProcess: (workOrder, processType, operationCode, expectedUpdatedAt, note) => request(`/work-orders/${encodeURIComponent(workOrder)}/complete-process`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ processType, operationCode, expectedUpdatedAt, note }),

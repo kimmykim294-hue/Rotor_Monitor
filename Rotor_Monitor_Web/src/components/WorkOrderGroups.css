@@ -11,3 +11,6 @@
 .wo-group-machines { padding: 0 14px 8px 28px; }
 .wo-group-machines button { width: 100%; display: flex; align-items: center; gap: 12px; background: transparent; border: 0; border-top: 1px solid #e4ebe8; padding: 12px 0; text-align: left; color: #173e33; cursor: pointer; }
 .wo-group-machines button:hover { background: #f2f7f5; }
+.wo-group-machines .wo-machine-status{display:inline-block;font-size:12px;font-weight:600;color:#687789}
+.wo-machine-status::before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:6px}
+.wo-group-machines .status-online{color:#16865f}.wo-group-machines .status-idle{color:#397dd2}.wo-group-machines .status-alarm{color:#c74141}.wo-group-machines .status-maintenance{color:#ad741c}.wo-group-machines .status-calculate{color:#8656ca}

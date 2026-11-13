@@ -15,6 +15,35 @@ public sealed class MachinePeriodMetric {
 }
 
 public static class MachinePeriodMetrics {
+    // Card list needs neither attempt counts nor the correlated raw-history lookup.
+    public static async Task<Dictionary<string,MachinePeriodMetric>> ReadCardsAsync(RotorMonitorDbContext db,
+        string[] ids,string process,DateTimeOffset from,DateTimeOffset to,TimeSpan offset,CancellationToken ct) {
+        var first=DateOnly.FromDateTime(from.ToOffset(offset).Date);
+        var last=DateOnly.FromDateTime(to.ToOffset(offset).Date);
+        var rows=await db.Database.SqlQuery<MachineCardMetric>($"""
+            WITH source AS (
+                SELECT "MachineId","Output","CycleTimeTotalSeconds","CycleTimeSamples","RpmTotal","RpmSamples"
+                FROM production_hourly_summaries WHERE "MachineId"=ANY({ids}) AND "ProcessType"={process} AND "BucketStart">={from} AND "BucketStart"<={to}
+                UNION ALL
+                SELECT "MachineId","Output","CycleTimeTotalSeconds","CycleTimeSamples","RpmTotal","RpmSamples"
+                FROM production_daily_summaries WHERE "MachineId"=ANY({ids}) AND "ProcessType"={process} AND "ProductionDate">={first} AND "ProductionDate"<={last}
+            )
+            SELECT "MachineId",SUM("Output")::int AS "Output",
+                SUM("CycleTimeTotalSeconds")/NULLIF(SUM("CycleTimeSamples"),0) AS "AverageCycleTimeSeconds",
+                CASE WHEN {process} = 'ACTIVE_BALANCE' THEN NULL
+                  ELSE SUM("RpmTotal")/NULLIF(SUM("RpmSamples"),0) END AS "AverageRpm"
+            FROM source GROUP BY "MachineId"
+            """).ToListAsync(ct);
+        return rows.ToDictionary(x=>x.MachineId,x=>new MachinePeriodMetric { MachineId=x.MachineId,
+            Output=x.Output,AverageCycleTimeSeconds=x.AverageCycleTimeSeconds,AverageRpm=x.AverageRpm });
+    }
+
+    private sealed class MachineCardMetric {
+        public string MachineId {get;init;}="";
+        public int Output {get;init;}
+        public decimal? AverageCycleTimeSeconds {get;init;}
+        public decimal? AverageRpm {get;init;}
+    }
     // Whole plant-day windows ending now match the hourly/archive summaries.
     // Arbitrary historical sub-hour requests retain the exact raw-event path.
     public static bool CanUse(DateTimeOffset from,DateTimeOffset to,DateTimeOffset now,TimeSpan offset)=>

@@ -1,7 +1,7 @@
+import MesSyncStatus from '../components/MesSyncStatus.jsx'
 import { useState } from 'react'
 import { Icon, PageTitle } from '../components/Dashboard.jsx'
-import { systems } from '../data/dashboardData.js'
-import { rotorApi, toMachineCard, toUiStatus } from '../api/rotorApi.js'
+import { rotorApi, toMachineCard } from '../api/rotorApi.js'
 import { useMachineDirectory } from '../hooks/useMachineDirectory.js'
 import { WorkOrderGroups } from '../components/WorkOrderGroups.jsx'
 import { effectiveMachineStatus, summarizeAlarmReason } from '../utils/machineStatus.js'
@@ -12,6 +12,24 @@ const MACHINE_PAGE_SIZES = [9, 12, 24, 48, 100]
 const statuses = ['Online', 'Offline', 'Idle', 'Maintenance', 'CALCULATE', 'Alarm', 'Moved']
 
 export default function Machines({ system, systemKey, machineStates = {}, statusNow, openMachine }) {
+  const [syncing, setSyncing] = useState(null)
+  const [syncMessage, setSyncMessage] = useState({})
+  const [syncRevision, setSyncRevision] = useState(0)
+  const syncNow = async (event, wo) => {
+    event.stopPropagation()
+    if (syncing) return
+    setSyncing(wo)
+    setSyncMessage(current => ({ ...current, [wo]: '' }))
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), 45000)
+    try {
+      const result = await rotorApi.syncMachineWorkOrder(wo, { signal: controller.signal })
+      setSyncMessage(current => ({ ...current, [wo]: result?.attempted ? 'Updated · see latest sync status below' : 'Sync unavailable or recently requested · retry shortly' }))
+      setSyncRevision(value => value + 1)
+    } catch (error) {
+      setSyncMessage(current => ({ ...current, [wo]: error.name === 'AbortError' ? 'Request timed out · retry shortly' : error.message }))
+    } finally { window.clearTimeout(timeout); setSyncing(null) }
+  }
   const [filter, setFilter] = useState('All')
   const [view, setView] = useState('machines')
   const [query, setQuery] = useState('')
@@ -28,7 +46,7 @@ export default function Machines({ system, systemKey, machineStates = {}, status
     options => view === 'machines'
       ? rotorApi.machines({ page, pageSize: machinePageSize, search, status: filter === 'All' ? null : filter.toUpperCase(), processType: system.processType, summary:true, ...utcPeriod(1) }, options)
       : rotorApi.dashboardWorkOrders({ page, pageSize: PAGE_SIZE, search, processType: system.processType }, options),
-    [systemKey, view, page, machinePageSize, search, filter],
+    [systemKey, view, page, machinePageSize, search, filter, syncRevision],
   )
   const resource = view === 'machines' ? directory : { data: null }
   const workOrderResource = view === 'work-orders' ? directory : { data: null }
@@ -72,49 +90,41 @@ export default function Machines({ system, systemKey, machineStates = {}, status
         <div><h2>{view === 'machines' ? 'Machine Details' : 'Active Work Orders'}</h2><p>{view === 'machines' ? 'All registered machines with their latest state and production values.' : 'Machines currently assigned to each running work order.'}</p></div>
         <div className="fleet-tools">
           <form className="fleet-search-form" onSubmit={submitSearch}>
-            <label className="fleet-search"><Icon name="search" size={17}/><input value={query} onChange={event => setQuery(event.target.value)} placeholder={view === 'machines' ? 'Search M/C ID, name, model...' : 'Search WO, model, machine...'}/></label>
+            <label className="fleet-search"><Icon name="search" size={17}/><input aria-label={view === 'machines' ? 'Search machines by ID, name, model or location' : 'Search work orders'} value={query} onChange={event => setQuery(event.target.value)} placeholder={view === 'machines' ? 'Search name, ID, model, location...' : 'Search WO, model, machine...'}/></label>
             <button className="fleet-search-button" type="submit" disabled={activeResource.loading}>Search</button>
           </form>
-          {view === 'machines' && <div className="floor-filters" aria-label="Filter machine status">
-            {['All', ...statuses].map(status => <button key={status} aria-pressed={filter === status} className={filter === status ? 'selected' : ''} onClick={() => selectFilter(status)}>{status} <b>{countFor(status) || 0}</b></button>)}
-          </div>}
         </div>
       </div>
+      {view === 'machines' && <div className="floor-filters directory-status-filters" aria-label="Filter machine status">
+            {['All', ...statuses].map(status => <button key={status} aria-pressed={filter === status} className={filter === status ? 'selected' : ''} onClick={() => selectFilter(status)}>{status} <b>{countFor(status) || 0}</b></button>)}
+      </div>}
       <div className="fleet-result"><span>Showing <strong>{view === 'machines' ? machines.length : (activeResponse?.items?.length || 0)}</strong> of {activeResponse?.total || 0} {view === 'machines' ? 'machines' : 'work orders'}</span><span><i/> Live status updates</span></div>
       {activeResource.loading && !(activeResponse?.items?.length) && <div className="fleet-empty"><Icon name="clock"/><strong>Loading {view === 'machines' ? 'machines' : 'work orders'}...</strong></div>}
       {view === 'machines' && <div className="compact-machine-grid">
         {machines.map(machine => {
-          const target = system === systems.balance ? 5000 : 40
-          const load = Math.min(100, Math.round(machine.speed / target * 100))
-          return <button className={`compact-machine ${machine.status.toLowerCase()}`} key={machine.id} onClick={() => openMachine(machine.id)}>
+          const job = machine.status === 'Moved' ? null : machine.currentJob
+          const progress = job?.targetQty > 0 ? Math.min(100, job.actualQty / job.targetQty * 100) : 0
+          return <article role="button" tabIndex={0} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openMachine(machine.id) } }} className={`compact-machine ${machine.status.toLowerCase()}`} key={machine.id} onClick={() => openMachine(machine.id)}>
             {machine.status === 'Moved' && <small>Current process: {machine.currentProcessType === 'ACTIVE_BALANCE' ? 'Balance' : 'Insert'}</small>}
-            <div className="compact-head"><span className="machine-symbol"><i/></span><span className="compact-name"><span className="compact-title-line"><b>{machine.name}</b>{machine.location?.trim() && <span className="compact-location" title={machine.location}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg><span>{machine.location}</span></span>}</span><small>{machine.deviceName?.trim() || machine.id}</small></span><span className="compact-status"><i/>{machine.status}</span><Icon name="chev" size={15}/></div>
-            <div className="compact-values"><span><small>{systemKey === 'balance' ? 'Avg. cycle time' : 'Speed'}</small><strong>{systemKey === 'balance' ? (machine.averageCycleTimeSeconds == null ? '—' : Number(machine.averageCycleTimeSeconds).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })) : machine.speed.toLocaleString()} <em>{systemKey === 'balance' ? 'sec' : 'pcs/min'}</em></strong></span><span><small>Output</small><strong>{machine.output.toLocaleString()} <em>pcs</em></strong></span></div>
+            <div className="compact-head"><span className="machine-symbol"><i/></span><span className="compact-name"><span className="compact-title-line"><b>{machine.name}</b>{machine.location?.trim() && <span className="compact-location" title={machine.location}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg><span>{machine.location}</span></span>}</span><small>{machine.deviceName?.trim() || machine.id}</small></span><span className="compact-status"><i/>{machine.status}</span></div>
+            <div className="compact-values"><span><small>{systemKey === 'balance' ? 'Avg. cycle time' : 'Speed'}</small><strong>{systemKey === 'balance' ? (machine.averageCycleTimeSeconds == null ? '—' : Number(machine.averageCycleTimeSeconds).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })) : machine.speed.toLocaleString()} <em>{systemKey === 'balance' ? 'sec' : 'pcs/min'}</em></strong></span><span><small>Output today</small><strong>{machine.output.toLocaleString()} <em>pcs</em></strong></span></div>
             {['Alarm', 'Maintenance', 'CALCULATE'].includes(machine.status) && machine.statusMessage && <div className={`machine-error-message ${machine.status === 'Maintenance' ? 'maintenance-message' : machine.status === 'CALCULATE' ? 'calculate-message' : ''}`} title={machine.statusMessage}><Icon name="bell" size={13}/><span>{summarizeAlarmReason(machine.statusMessage)}</span></div>}
-            {systemKey === 'balance' && <div className="calibration-count" title="Total requests since tracking started; repeated heartbeats count once"><span>Calibration requests</span><strong>{Number(machine.calibrationRequestCount || 0).toLocaleString()}</strong></div>}
-            <div className="compact-load"><span><i style={{ width: `${load}%` }}/></span><small>{load}% load</small></div>
-            <div className="compact-foot"><span>{machine.model}</span><span>{systemKey === 'balance' ? 'Today' : 'Current period'}</span></div>
-          </button>
+            <div className="machine-card-job">
+              <span>Current WO <b>{job?.workOrder || 'No active WO'}</b></span>
+              {job && <><strong>{job.actualQty.toLocaleString()} / {job.targetQty.toLocaleString()} <small>pcs</small></strong>
+                <div className="compact-load"><span><i style={{ width: `${progress}%` }}/></span><small>{progress.toFixed(1)}%</small></div>
+                <MesSyncStatus source={job.source} syncedAt={job.mesSyncedAt} failed={job.mesSyncFailed} busy={syncing === job.workOrder} disabled={syncing !== null} message={syncMessage[job.workOrder]} onSync={event => syncNow(event, job.workOrder)}/>
+              </>}
+            </div>
+          </article>
         })}
       </div>}
       {view === 'work-orders' && <div className="work-order-groups">
         {(Array.isArray(activeResponse?.items) ? activeResponse.items : []).filter(Boolean).map(group => {
-          const liveMachines = (Array.isArray(group.machines) ? group.machines : []).filter(Boolean).map(machine => {
-            const state = machineStates[machine.machineId]
-            const status = state
-              ? effectiveMachineStatus(state.status, state.lastHeartbeatAt, statusNow)
-              : effectiveMachineStatus(machine.status, machine.lastHeartbeatAt, statusNow)
-            return { ...machine, status, message: ['Alarm', 'Maintenance', 'CALCULATE'].includes(status) ? (state ? state.message : machine.message) : null }
-          })
-          const onlineCount = liveMachines.filter(machine => toUiStatus(machine.status) === 'Online').length
-          const offlineCount = liveMachines.filter(machine => toUiStatus(machine.status) === 'Offline').length
-          const idleCount = liveMachines.filter(machine => toUiStatus(machine.status) === 'Idle').length
-          const maintenanceCount = liveMachines.filter(machine => toUiStatus(machine.status) === 'Maintenance').length
-          const calculateCount = liveMachines.filter(machine => toUiStatus(machine.status) === 'CALCULATE').length
-          const alarmCount = liveMachines.filter(machine => toUiStatus(machine.status) === 'Alarm').length
+          const historyMachineCount = new Set((group.groups || []).flatMap(item => (item.machines || []).map(machine => machine.machineId))).size
           return <article className="work-order-group" key={group.workOrder}>
-          <header><div><small>WORK ORDER</small><h3>{group.workOrder}</h3><p>{group.model || 'Model not available'}</p></div><div className="wo-machine-total"><strong>{Number(group.machineCount || liveMachines.length).toLocaleString()}</strong><span>machines</span></div></header>
-          <div className="wo-status-summary"><span className="online"><i/>{onlineCount} Online</span><span className="offline"><i/>{offlineCount} Offline</span><span className="idle"><i/>{idleCount} Idle</span><span className="maintenance"><i/>{maintenanceCount} Maintenance</span><span className="calculate"><i/>{calculateCount} CALCULATE</span><span className="alarm"><i/>{alarmCount} Alarm</span><em>{(group.actualQty == null ? '—' : Number(group.actualQty).toLocaleString())} / {Number(group.targetQty || 0).toLocaleString()} pcs</em></div>
+          <header><div><small>WORK ORDER</small><h3>{group.workOrder}</h3><p>{group.model || 'Model not available'}</p></div><div className="wo-machine-total"><strong>{historyMachineCount.toLocaleString()}</strong><span>machines with history</span></div></header>
+          <div className="wo-status-summary"><em>{(group.actualQty == null ? '—' : Number(group.actualQty).toLocaleString())} / {Number(group.targetQty || 0).toLocaleString()} pcs</em></div>
           <div className="wo-status-summary"><small>{group.actualQty != null
             ? 'MES · Sum of groups recorded in this system'
             : 'MES total pending · Known groups: ' + Number(group.knownMesQty || 0).toLocaleString() + ' pcs'}{group.mesSyncFailed ? ' · Some groups could not sync' : ''}</small></div>

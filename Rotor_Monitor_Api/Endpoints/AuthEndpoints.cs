@@ -47,7 +47,7 @@ public static class AuthEndpoints
 
         endpoints.MapGet("/auth/me", (ClaimsPrincipal user) => Results.Ok(new
         {
-            username = user.Identity?.Name ?? user.FindFirst("sub")?.Value,
+            username = RotorMonitor.Api.Extensions.UserIdentity.Actor(user),
             canEditMachineLocation = RotorMonitor.Api.Extensions.PermissionClaims.HasPermission(user,
                 RotorMonitor.Api.Extensions.PermissionCatalog.EditMachineLocation),
             canCloseWorkOrderProcess = RotorMonitor.Api.Extensions.PermissionClaims.HasPermission(user,

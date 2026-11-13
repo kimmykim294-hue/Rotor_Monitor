@@ -50,7 +50,7 @@ export default function WorkOrderRetention({ onSelect,processType }) {
       <div className="table-wrap retention-table-wrap"><table className="retention-table"><thead><tr><th>Work order / Model</th><th>Actual / Target</th><th>WO completed</th><th>Retention due</th><th>Status</th><th><span className="retention-sr-only">Open work order</span></th></tr></thead><tbody>
         {data?.items.map(item => { const state = retentionState(item, data.serverTime); const processLabel = item.processType === 'ACTIVE_BALANCE' ? 'Balance' : item.processType === 'AUTO_INSERT_MAGNET_RUBBER' ? 'Insert' : item.processType; return <tr key={`${item.workOrder}:${item.processType}:${item.operationCode}`}>
           <td><button className="retention-wo-link" onClick={() => onSelect(item.workOrder)}>{item.workOrder}</button><small>{item.model || 'No model supplied'} · {processLabel}</small></td>
-          <td><strong>{item.actualQty.toLocaleString()}</strong><span className="retention-muted"> / {item.targetQty.toLocaleString()}</span><small>pcs</small></td>
+          <td><strong>{item.actualQty == null ? '—' : item.actualQty.toLocaleString()}</strong><span className="retention-muted"> / {item.targetQty.toLocaleString()}</span><small>{item.actualQty == null ? 'MES pending' : 'MES · pcs'}</small></td>
           <td>{item.completedAt ? formatDateTime(item.completedAt) : '—'}</td><td>{item.purgeAfter ? formatDateTime(item.purgeAfter) : '—'}</td>
           <td><span className={`retention-badge ${state.kind}`}><i/>{state.label}</span><small>{state.note}</small></td>
           <td><button className="retention-open-row" onClick={() => onSelect(item.workOrder)} aria-label={`Open work order ${item.workOrder}`}><Icon name="chev" size={18}/></button></td>

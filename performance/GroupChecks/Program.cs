@@ -36,8 +36,12 @@ var clock = new TestClock();
 var now = clock.GetUtcNow();
 db.WorkOrders.Add(new WorkOrder { WorkOrderNumber = "WO1", Model = "TEST", TargetQty = 1800, CreatedAt = now, UpdatedAt = now });
 db.WorkOrderProcessSummaries.Add(new WorkOrderProcessSummary { WorkOrder = "WO1", Status = "ACTIVE", UpdatedAt = now });
-db.Machines.AddRange(new Machine { MachineId = "MC1", MachineName = "Machine One", CreatedAt = now, UpdatedAt = now, FirstSeenAt = now, LastSeenAt = now },
-    new Machine { MachineId = "MC2", MachineName = "Machine Two", CreatedAt = now, UpdatedAt = now, FirstSeenAt = now, LastSeenAt = now });
+// Seed only columns available at the deliberately old migration boundary.
+await db.Database.ExecuteSqlInterpolatedAsync($"""
+    INSERT INTO machines ("MachineId","MachineName","ProcessType","RegistrationSource","IsActive","FirstSeenAt","LastSeenAt","CreatedAt","UpdatedAt")
+    VALUES ('MC1','Machine One','ACTIVE_BALANCE','PRODUCTION_RESULT',true,{now},{now},{now},{now}),
+           ('MC2','Machine Two','ACTIVE_BALANCE','PRODUCTION_RESULT',true,{now},{now},{now},{now})
+    """, token);
 db.MachineStates.Add(new MachineState { MachineId = "MC1", CurrentWorkOrder = "WO1", LastHeartbeatAt = now });
 await db.SaveChangesAsync(token);
 int attempt = 0;
@@ -134,6 +138,26 @@ using (var ambiguous = JsonDocument.Parse("""{"success":true,"data":[{"mo_NUMBER
     var rows = (Dictionary<string, int>)typeof(MesProductionSyncService).GetMethod("Parse", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [ambiguous.RootElement])!;
     Check(rows.Count == 0, "Conflicting MES rows are not silently selected or added");
 }
+
+// MES completion must use fresh successful values, preserve deadlines and reject
+// failed syncs even when a previously successful MES quantity exceeds the target.
+await Event("RETENTION-SAMPLE", "BALANCING", "MC1");
+await db.WorkOrders.Where(x => x.WorkOrderNumber == "WO1").ExecuteUpdateAsync(s => s.SetProperty(x => x.TargetQty, 900), token);
+await db.WorkOrderProcessSummaries.Where(x => x.WorkOrder == "WO1").ExecuteUpdateAsync(s =>
+    s.SetProperty(x => x.Status, "ACTIVE").SetProperty(x => x.CurrentPassQty, 50000), token);
+clock.Advance(); http.Status = HttpStatusCode.ServiceUnavailable;
+await sync.SyncActiveAsync(100, token);
+Check(await db.WorkOrderProcessSummaries.AsNoTracking().Where(x => x.WorkOrder == "WO1").AllAsync(x => x.Status == "ACTIVE", token),
+    "Failed MES sync and local quantity above target cannot start retention");
+clock.Advance(); http.Status = HttpStatusCode.OK; http.MissingAssy = false;
+await sync.SyncActiveAsync(100, token);
+var completed = await db.WorkOrderProcessSummaries.AsNoTracking().SingleAsync(x => x.WorkOrder == "WO1", token);
+Check(completed.Status == "COMPLETED" && completed.CompletionSource == "MES_TARGET_QUANTITY" &&
+    completed.PurgeAfter == completed.CompletedAt!.Value.AddDays(7), "Fresh MES target completion starts seven-day retention");
+var originalDue = completed.PurgeAfter;
+clock.Advance(); await sync.SyncActiveAsync(100, token);
+Check(await db.WorkOrderProcessSummaries.AsNoTracking().Where(x => x.WorkOrder == "WO1").AllAsync(x => x.PurgeAfter == originalDue, token),
+    "Repeated MES sync cannot extend retention deadline");
 
 // Synthetic timing: 10k result inserts in one transaction, then repeated page-scoped summary queries.
 var watch = Stopwatch.StartNew();

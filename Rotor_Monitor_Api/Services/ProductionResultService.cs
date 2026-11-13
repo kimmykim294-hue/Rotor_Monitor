@@ -377,20 +377,6 @@ public sealed class ProductionResultService(
                 }
             }
 
-            if (processSummary.Status == "ACTIVE" && processSummary.CurrentPassQty >= workOrder.TargetQty)
-            {
-                processSummary.Status = "COMPLETED";
-                processSummary.CompletedAt = receivedAt;
-                processSummary.PurgeAfter = receivedAt.AddDays(_retentionDays);
-                processSummary.CompletionSource = "TARGET_QUANTITY";
-                if (processType == ProductionProcesses.ActiveBalance)
-                {
-                    workOrder.Status = "COMPLETED";
-                    workOrder.CompletedAt = receivedAt;
-                    workOrder.PurgeAfter = processSummary.PurgeAfter;
-                }
-                becameCompleted = true;
-            }
             workOrder.UpdatedAt = receivedAt;
 
             await machineActivityTimelineService.TrackFromResultAsync(

@@ -95,6 +95,30 @@ var concurrent = Request("DUPLICATES", "parallel-duplicate");
 var duplicates = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Send(concurrent)));
 Check(duplicates.Count(x => !x.Duplicate) == 1, "parallel duplicate requests count exactly once");
 
+await Seed("CYCLE-VALIDATION");
+await Send(Request("CYCLE-VALIDATION", "valid-cycle") with
+{
+    BalanceResult = new("PASS", 12.5m, null, null)
+});
+await Send(Request("CYCLE-VALIDATION", "negative-cycle") with
+{
+    BalanceResult = new("FAIL", -999m, null, null)
+});
+await Send(Request("CYCLE-VALIDATION", "missing-cycle") with
+{
+    BalanceResult = new("PASS", null, null, null)
+});
+await WithDb(async db =>
+{
+    var summary = await db.ProductionHourlySummaries.SingleAsync(x => x.WorkOrder == "CYCLE-VALIDATION", token);
+    Check(summary.PassAttempts == 2 && summary.FailAttempts == 1,
+        "valid, missing and negative cycle-time attempts still contribute to PASS/FAIL");
+    Check(summary.CycleTimeTotalSeconds == 12.5m && summary.CycleTimeSamples == 1,
+        "cycle-time aggregates exclude missing and negative samples");
+    Check(await db.ProductionResultEvents.AnyAsync(x => x.WorkOrder == "CYCLE-VALIDATION" && x.CycleTimeSeconds < 0, token),
+        "invalid source duration remains available as raw diagnostic evidence");
+});
+
 await Seed("ARCHIVE-FIRST");
 await Send(Request("ARCHIVE-FIRST", "archive-original"));
 await Expire("ARCHIVE-FIRST");

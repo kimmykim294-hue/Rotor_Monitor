@@ -11,6 +11,7 @@ import Overview from './pages/Overview.jsx'
 import TracePage from './pages/TracePage.jsx'
 import MachineDetail from './pages/MachineDetail.jsx'
 import QueryWorkOrder from './pages/QueryWorkOrder.jsx'
+import { installScrollRestoration } from './utils/scrollRestoration.js'
 import WorkOrderRetentionPage from './pages/WorkOrderRetentionPage.jsx'
 import BalanceRecordDetail from './pages/BalanceRecordDetail.jsx'
 import MachineProductionHistory from './pages/MachineProductionHistory.jsx'
@@ -22,6 +23,11 @@ import { latestMachineState } from './utils/latestMachineState.js'
 import { auth, photoUrl } from './auth.js'
 import LoginPage from './pages/LoginPage.jsx'
 import ProductionIssues from './pages/ProductionIssues.jsx'
+
+if (typeof document !== 'undefined' && typeof window.ResizeObserver === 'function' && !window.__rotorScrollInstalled) {
+  window.__rotorScrollInstalled = true
+  installScrollRestoration(window, document)
+}
 
 export default function App() {
   const [session, setSession] = useState(() => auth.session())
@@ -116,7 +122,7 @@ function DashboardApp({ username, photo, canCloseWorkOrderProcess, onLogout }) {
   } else if (route.page === 'issues') {
     content = <ProductionIssues key={systemKey} systemKey={systemKey} processType={system.processType} revision={revision}/>
   } else if (route.page === 'machines') {
-    content = <Machines key={path} system={system} systemKey={systemKey} machineStates={machineStates} statusNow={statusNow} openMachine={openMachine}/>
+    content = <Machines key={path} system={system} systemKey={systemKey} machineStates={machineStates} statusNow={statusNow} productionRevision={revision} openMachine={openMachine}/>
   } else if (route.page === 'query-wo') {
     content = <QueryWorkOrder key={path} systemKey={systemKey} system={system} revisions={workOrderRevisions} canCloseWorkOrderProcess={canCloseWorkOrderProcess}/>
   } else if (route.page === 'retention') {

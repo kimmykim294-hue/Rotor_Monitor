@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { usePageState } from '../hooks/usePageState.js'
 import { rotorApi, formatDateTime } from '../api/rotorApi.js'
 import { useApiResource } from '../hooks/useApiResource.js'
 import { Icon } from './Dashboard.jsx'
@@ -13,10 +13,10 @@ function retentionState(item, now) {
 }
 
 export default function WorkOrderRetention({ onSelect,processType }) {
-  const [status, setStatus] = useState('ALL')
-  const [page, setPage] = useState(1)
-  const [input, setInput] = useState('')
-  const [search, setSearch] = useState('')
+  const [status, setStatus] = usePageState('components/WorkOrderRetention.jsx:status', 'ALL')
+  const [page, setPage] = usePageState('components/WorkOrderRetention.jsx:page', 1)
+  const [input, setInput] = usePageState('components/WorkOrderRetention.jsx:input', '')
+  const [search, setSearch] = usePageState('components/WorkOrderRetention.jsx:search', '')
   const resource = useApiResource(options => rotorApi.workOrderRetention({ status, page, search,processType }, options), [status, page, search,processType])
   const { data, loading, error } = resource
   const current = data?.page || 1

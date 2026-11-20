@@ -160,6 +160,20 @@ Check(await db.WorkOrderProcessSummaries.AsNoTracking().Where(x => x.WorkOrder =
     "Repeated MES sync cannot extend retention deadline");
 
 // Synthetic timing: 10k result inserts in one transaction, then repeated page-scoped summary queries.
+await db.ProductionResultEvents.Where(x => x.WorkOrder == "WO1" && x.MachineId == "MC1")
+    .ExecuteUpdateAsync(s => s.SetProperty(x => x.CycleTimeSeconds, (decimal?)80), token);
+await db.ProductionResultEvents.Where(x => x.WorkOrder == "WO1" && x.MachineId == "MC2")
+    .ExecuteUpdateAsync(s => s.SetProperty(x => x.CycleTimeSeconds, (decimal?)900), token);
+var badCycleId = await db.ProductionResultEvents.Where(x => x.WorkOrder == "WO1" && x.MachineId == "MC1").MinAsync(x => x.Id, token);
+await db.ProductionResultEvents.Where(x => x.Id == badCycleId)
+    .ExecuteUpdateAsync(s => s.SetProperty(x => x.CycleTimeSeconds, (decimal?)-1000), token);
+var cycleTimes = await CurrentWorkOrderCycleTime.ReadAsync(db,
+    new Dictionary<string,string?> { ["MC1"]="WO1", ["MC2"]="MISSING-WO" }, ProductionProcesses.ActiveBalance, token);
+Check(cycleTimes["MC1"] == 80 && cycleTimes["MC2"] == null,
+    "WO cycle average isolates machine and current WO and excludes negative values");
+var otherProcessCycles = await CurrentWorkOrderCycleTime.ReadAsync(db,
+    new Dictionary<string,string?> { ["MC1"]="WO1" }, ProductionProcesses.AutoInsertMagnetRubber, token);
+Check(otherProcessCycles["MC1"] == null, "WO cycle averages cannot leak across processes");
 var watch = Stopwatch.StartNew();
 await using (var transaction = await db.Database.BeginTransactionAsync(token))
 {

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { usePageState } from '../hooks/usePageState.js'
 import { PageTitle } from '../components/Dashboard.jsx'
 import { rotorApi } from '../api/rotorApi.js'
 import { useApiResource } from '../hooks/useApiResource.js'
@@ -35,7 +35,7 @@ function formatTimelineTime(value) {
 }
 
 export default function MachineProductionHistory({ machineId, system, goBack }) {
-  const [page, setPage] = useState(1)
+  const [page, setPage] = usePageState('pages/MachineProductionHistory.jsx:page', 1)
   const timeline = useApiResource(
     options => rotorApi.machineActivityTimeline(machineId, { page, pageSize: 15, processType: system.processType }, options),
     [machineId, page, system.processType],

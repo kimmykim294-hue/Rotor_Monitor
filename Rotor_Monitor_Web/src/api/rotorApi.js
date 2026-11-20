@@ -132,6 +132,13 @@ export function formatTime(value) {
   }).format(new Date(value))
 }
 
+export function formatCycleTime(value) {
+  if (value == null || value === '') return '—'
+  const numeric = Number(value)
+  if (!Number.isFinite(numeric)) return '—'
+  return `${numeric.toLocaleString(undefined, { maximumFractionDigits: 3 })} sec`
+}
+
 export function toLogRow(item) {
   return {
     eventId: item.eventId,
@@ -144,7 +151,7 @@ export function toLogRow(item) {
     machineName: item.machineName || item.machineId || '—',
     shift: item.shift,
     output: item.result,
-    start: '—',
+    cycleTime: formatCycleTime(item.cycleTimeSeconds),
     end: formatTime(item.resultAt),
   }
 }

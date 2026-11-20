@@ -16,6 +16,8 @@ public static class ProductionResultEndpoints
             .RequireRateLimiting("ingestion")
             .WithTags("Production Results").WithSummary("Receive one production result from a machine");
         group.MapPost("/production-results/batch", AcceptBatchAsync)
+            .AllowAnonymous()
+            .AddEndpointFilter<OptionalBearerEndpointFilter>()
             .RequireRateLimiting("ingestion")
             .WithRequestTimeout("batch")
             .WithTags("Production Results").WithSummary("Receive up to 500 queued production results");
@@ -48,32 +50,90 @@ public static class ProductionResultEndpoints
     private static async Task<IResult> AcceptBatchAsync([FromBody] BatchProductionResultRequest request,
         IServiceScopeFactory scopeFactory,
         Microsoft.Extensions.Options.IOptions<RotorMonitor.Api.Options.PerformanceOptions> options,
+        ILoggerFactory loggerFactory,
         CancellationToken cancellationToken)
     {
         if (request.Items is null || request.Items.Count is < 1 or > 500)
             return Results.BadRequest(new { error = "Batch must contain between 1 and 500 items." });
-        var invalid = request.Items.Select((item, index) => new
+        var logger = loggerFactory.CreateLogger("ProductionResultBatch");
+        var responses = new BatchProductionResultItemResponse?[request.Items.Count];
+        var validIndices = new List<int>(request.Items.Count);
+        for (var index = 0; index < request.Items.Count; index++)
         {
-            index,
-            error = ProductionResultRequestValidator.Validate(item)
-        }).FirstOrDefault(x => x.error is not null);
-        if (invalid is not null)
-            return Results.BadRequest(new { error = invalid.error, itemIndex = invalid.index });
+            var item = request.Items[index];
+            var error = ProductionResultRequestValidator.Validate(item);
+            if (error is null)
+            {
+                validIndices.Add(index);
+                continue;
+            }
 
-        var responses = new ProductionResultAcceptedResponse[request.Items.Count];
+            responses[index] = Failed(index, item?.EventId ?? Guid.Empty,
+                StatusCodes.Status400BadRequest, false, error);
+        }
+
         // Parallelize independent machines only. A machine's queued results must
         // commit in input order; timestamp precision is not an ordering primitive.
-        await MachineBatchScheduler.RunAsync(request.Items,
-            item => MachineRegistrationService.NormalizeMacAddress(item.Machine.MacAddress)
+        await MachineBatchScheduler.RunAsync(validIndices,
+            index => MachineRegistrationService.NormalizeMacAddress(request.Items[index].Machine.MacAddress)
                 ?? throw new ArgumentException("machine.macAddress must be valid."),
-            options.Value.BatchParallelism, async (index, token) =>
+            options.Value.BatchParallelism, async (position, token) =>
             {
+                var index = validIndices[position];
+                var item = request.Items[index];
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var service = scope.ServiceProvider.GetRequiredService<ProductionResultService>();
-                responses[index] = await service.AcceptAsync(request.Items[index], token);
+                try
+                {
+                    var accepted = await service.AcceptAsync(item, token);
+                    responses[index] = new BatchProductionResultItemResponse(
+                        index, accepted.EventId, accepted.Accepted, accepted.Duplicate,
+                        accepted.AttemptNo, accepted.ReceivedAt, StatusCodes.Status202Accepted,
+                        false, null);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    responses[index] = FromException(index, item.EventId, exception);
+                    if (responses[index]!.Status >= 500)
+                        logger.LogWarning(exception,
+                            "Batch production item {ItemIndex}/{EventId} failed with status {Status}.",
+                            index, item.EventId, responses[index]!.Status);
+                }
             }, cancellationToken);
-        return Results.Accepted(value: new { count = responses.Length, items = responses });
+        var completed = responses.Select(x => x!).ToArray();
+        return Results.Accepted(value: new
+        {
+            count = completed.Length,
+            acceptedCount = completed.Count(x => x.Accepted),
+            failedCount = completed.Count(x => !x.Accepted),
+            items = completed
+        });
     }
+
+    private static BatchProductionResultItemResponse FromException(
+        int index, Guid eventId, Exception exception) => exception switch
+    {
+        SourceLogConflictException => Failed(index, eventId, StatusCodes.Status409Conflict,
+            false, exception.Message),
+        ProductionBusyException => Failed(index, eventId, StatusCodes.Status503ServiceUnavailable,
+            true, exception.Message),
+        ExternalWorkOrderException => Failed(index, eventId, StatusCodes.Status502BadGateway,
+            true, exception.Message),
+        ArgumentException => Failed(index, eventId, StatusCodes.Status400BadRequest,
+            false, exception.Message),
+        InvalidOperationException => Failed(index, eventId, StatusCodes.Status409Conflict,
+            false, exception.Message),
+        _ => Failed(index, eventId, StatusCodes.Status500InternalServerError,
+            true, "Unexpected server error")
+    };
+
+    private static BatchProductionResultItemResponse Failed(
+        int index, Guid eventId, int status, bool retryable, string error) =>
+        new(index, eventId, false, false, null, null, status, retryable, error);
 
     private static async Task<IResult> GetResultAsync(Guid eventId, ResultQueryService service,
         CancellationToken cancellationToken)

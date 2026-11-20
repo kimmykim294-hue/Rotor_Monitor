@@ -79,3 +79,14 @@ public sealed record ProductionResultAcceptedResponse(
 
 public sealed record BatchProductionResultRequest(
     [Required, MinLength(1), MaxLength(500)] IReadOnlyList<ProductionResultRequest> Items);
+
+public sealed record BatchProductionResultItemResponse(
+    int ItemIndex,
+    Guid EventId,
+    bool Accepted,
+    bool Duplicate,
+    int? AttemptNo,
+    DateTimeOffset? ReceivedAt,
+    int Status,
+    bool Retryable,
+    string? Error);

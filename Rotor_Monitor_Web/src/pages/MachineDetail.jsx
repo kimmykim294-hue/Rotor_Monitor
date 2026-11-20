@@ -1,3 +1,4 @@
+import { usePageState } from '../hooks/usePageState.js'
 import MesSyncStatus from '../components/MesSyncStatus.jsx'
 import { useState } from 'react'
 import { PageTitle, Icon, Stat, SectionHead, LogTable } from '../components/Dashboard.jsx'
@@ -39,11 +40,11 @@ const measurementOptions = [
 ]
 
 function MachineDetailContent({ machineId, system, systemKey, goBack, revision, liveState: eventState, statusNow, days, setDays, selectProcess }) {
-  const [showProcessHistory, setShowProcessHistory] = useState(false)
+  const [showProcessHistory, setShowProcessHistory] = usePageState('pages/MachineDetail.jsx:showProcessHistory', false)
   const [mesBusy, setMesBusy] = useState(false)
   const [mesMessage, setMesMessage] = useState('')
-  const [chartMode, setChartMode] = useState('result')
-  const [parameter, setParameter] = useState('RPM_Ref')
+  const [chartMode, setChartMode] = usePageState('pages/MachineDetail.jsx:chartMode', 'result')
+  const [parameter, setParameter] = usePageState('pages/MachineDetail.jsx:parameter', 'RPM_Ref')
   const isBalance = systemKey === 'balance'
   const period = { ...utcPeriod(days), processType: system.processType, summary:true }
   const dashboard = useApiResource(options => rotorApi.machineDashboard(machineId, period, options), [machineId, days, system.processType], revision)
@@ -119,6 +120,7 @@ function MachineDetailContent({ machineId, system, systemKey, goBack, revision, 
           <div><dt>Status</dt><dd>{workOrder?.status || machine.status}</dd></div>
           <div><dt>Latest Serial Number</dt><dd>{workOrder?.latestSerialNumber || '—'}</dd></div>
           <div><dt>Latest Result</dt><dd>{formatDateTime(workOrder?.latestResultAt)}</dd></div>
+          <div><dt>Avg. cycle time · This machine</dt><dd>{workOrder?.averageCycleTimeSeconds == null ? '—' : `${Number(workOrder.averageCycleTimeSeconds).toFixed(1)} sec`}</dd></div>
         </dl>
         {workOrder && <div className="job-progress"><span>Work order progress <b>{workOrder.actualQty.toLocaleString()} / {workOrder.targetQty.toLocaleString()} pcs</b></span><i><b style={{ width: `${Math.min(100, workOrder.progressPercent)}%` }}/></i><small>{Number(workOrder.progressPercent).toFixed(1)}% completed</small></div>}
         {workOrder && <MesSyncStatus source={Number.isFinite(workOrder.mesPassQty) ? 'MES' : 'Local PASS'} syncedAt={workOrder.mesSyncedAt} group={workOrder.mesGroupName} failed={!!workOrder.mesSyncError} busy={mesBusy} message={mesMessage} onSync={syncMes}/>}
@@ -130,8 +132,8 @@ function MachineDetailContent({ machineId, system, systemKey, goBack, revision, 
 }
 
 export default function MachineDetail(props) {
-  const [selectedProcess, selectProcess] = useState(props.systemKey)
-  const [days, setDays] = useState(1)
+  const [selectedProcess, selectProcess] = usePageState('pages/MachineDetail.jsx:selectedProcess', props.systemKey)
+  const [days, setDays] = usePageState('pages/MachineDetail.jsx:days', 1)
   // Remount the process view so a late response cannot display the other process's data.
   return <MachineDetailContent {...props} key={`${props.machineId}:${selectedProcess}`} systemKey={selectedProcess} system={systems[selectedProcess]} days={days} setDays={setDays} selectProcess={selectProcess}/>
 }

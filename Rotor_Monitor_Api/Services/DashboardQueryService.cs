@@ -715,6 +715,8 @@ public sealed class DashboardQueryService(
             x => x.MachineId == machineId && x.ProcessType == processType, cancellationToken);
         var hasCurrentProduction = processType == machine.ProcessType && state?.CurrentWorkOrder is not null;
         var currentWorkOrder = hasCurrentProduction ? state!.CurrentWorkOrder : profile?.CurrentWorkOrder;
+        var currentCycleTimes = await CurrentWorkOrderCycleTime.ReadAsync(db,
+            new Dictionary<string,string?> { [machineId] = currentWorkOrder }, processType, cancellationToken);
         var (from, to) = ResolveRange(parameters);
         MachinePeriodMetric? attempts;
         int output;
@@ -765,6 +767,7 @@ public sealed class DashboardQueryService(
             partName = latestResult?.PartName,
             latestSerialNumber = latestResult?.SerialNumber,
             latestResultAt = latestResult?.ResultAt,
+            averageCycleTimeSeconds = currentCycleTimes.GetValueOrDefault(machineId),
             workOrderEntity.TargetQty,
             actualQty,
             localActualQty,
@@ -997,6 +1000,9 @@ public sealed class DashboardQueryService(
             .Select(x => new { x.MachineId, x.CurrentWorkOrder })
             .ToDictionaryAsync(x => x.MachineId, cancellationToken);
         var currentOrders = profiles.Values.Select(x => x.CurrentWorkOrder).Where(x => x != null).Distinct().ToArray();
+        var currentCycleTimes = await CurrentWorkOrderCycleTime.ReadAsync(db,
+            machines.ToDictionary(x => x.MachineId, x => x.ProcessType == processType
+                ? profiles.GetValueOrDefault(x.MachineId)?.CurrentWorkOrder : null), processType, cancellationToken);
         var orderSummaries = await db.WorkOrderProcessSummaries.AsNoTracking()
             .Where(x => currentOrders.Contains(x.WorkOrder) && x.ProcessType == processType)
             .OrderByDescending(x => x.LastResultAt)
@@ -1044,7 +1050,7 @@ public sealed class DashboardQueryService(
                 profile?.CurrentWorkOrder,
                 state?.LastHeartbeatAt,
                 output,
-                metric?.AverageCycleTimeSeconds,
+                currentCycleTimes.GetValueOrDefault(machine.MachineId),
                 metric?.AverageRpm,
                 machine.Location,
                 machine.ProcessType,

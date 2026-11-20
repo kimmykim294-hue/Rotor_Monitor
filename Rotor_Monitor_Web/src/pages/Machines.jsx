@@ -1,3 +1,4 @@
+import { usePageState } from '../hooks/usePageState.js'
 import MesSyncStatus from '../components/MesSyncStatus.jsx'
 import { useState } from 'react'
 import { Icon, PageTitle } from '../components/Dashboard.jsx'
@@ -11,7 +12,7 @@ const PAGE_SIZE = 10
 const MACHINE_PAGE_SIZES = [9, 12, 24, 48, 100]
 const statuses = ['Online', 'Offline', 'Idle', 'Maintenance', 'CALCULATE', 'Alarm', 'Moved']
 
-export default function Machines({ system, systemKey, machineStates = {}, statusNow, openMachine }) {
+export default function Machines({ system, systemKey, machineStates = {}, statusNow, productionRevision = 0, openMachine }) {
   const [syncing, setSyncing] = useState(null)
   const [syncMessage, setSyncMessage] = useState({})
   const [syncRevision, setSyncRevision] = useState(0)
@@ -30,12 +31,12 @@ export default function Machines({ system, systemKey, machineStates = {}, status
       setSyncMessage(current => ({ ...current, [wo]: error.name === 'AbortError' ? 'Request timed out · retry shortly' : error.message }))
     } finally { window.clearTimeout(timeout); setSyncing(null) }
   }
-  const [filter, setFilter] = useState('All')
-  const [view, setView] = useState('machines')
-  const [query, setQuery] = useState('')
-  const [search, setSearch] = useState('')
-  const [page, setPage] = useState(1)
-  const [machinePageSize, setMachinePageSize] = useState(9)
+  const [filter, setFilter] = usePageState('filter', 'All', 'status', value => ['All', ...statuses].includes(value))
+  const [view, setView] = usePageState('view', 'machines', 'view', value => ['machines', 'work-orders'].includes(value))
+  const [query, setQuery] = usePageState('query', new URLSearchParams(window.location.search).get('search') || '')
+  const [search, setSearch] = usePageState('search', '', 'search')
+  const [page, setPage] = usePageState('page', 1, 'page', value => Number.isInteger(value) && value >= 1 && value <= 100000)
+  const [machinePageSize, setMachinePageSize] = usePageState('pageSize', 9, 'pageSize', value => MACHINE_PAGE_SIZES.includes(value))
   const submitSearch = event => {
     event.preventDefault()
     setSearch(query.trim())
@@ -47,6 +48,7 @@ export default function Machines({ system, systemKey, machineStates = {}, status
       ? rotorApi.machines({ page, pageSize: machinePageSize, search, status: filter === 'All' ? null : filter.toUpperCase(), processType: system.processType, summary:true, ...utcPeriod(1) }, options)
       : rotorApi.dashboardWorkOrders({ page, pageSize: PAGE_SIZE, search, processType: system.processType }, options),
     [systemKey, view, page, machinePageSize, search, filter, syncRevision],
+    productionRevision,
   )
   const resource = view === 'machines' ? directory : { data: null }
   const workOrderResource = view === 'work-orders' ? directory : { data: null }
@@ -107,7 +109,7 @@ export default function Machines({ system, systemKey, machineStates = {}, status
           return <article role="button" tabIndex={0} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openMachine(machine.id) } }} className={`compact-machine ${machine.status.toLowerCase()}`} key={machine.id} onClick={() => openMachine(machine.id)}>
             {machine.status === 'Moved' && <small>Current process: {machine.currentProcessType === 'ACTIVE_BALANCE' ? 'Balance' : 'Insert'}</small>}
             <div className="compact-head"><span className="machine-symbol"><i/></span><span className="compact-name"><span className="compact-title-line"><b>{machine.name}</b>{machine.location?.trim() && <span className="compact-location" title={machine.location}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg><span>{machine.location}</span></span>}</span><small>{machine.deviceName?.trim() || machine.id}</small></span><span className="compact-status"><i/>{machine.status}</span></div>
-            <div className="compact-values"><span><small>{systemKey === 'balance' ? 'Avg. cycle time' : 'Speed'}</small><strong>{systemKey === 'balance' ? (machine.averageCycleTimeSeconds == null ? '—' : Number(machine.averageCycleTimeSeconds).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })) : machine.speed.toLocaleString()} <em>{systemKey === 'balance' ? 'sec' : 'pcs/min'}</em></strong></span><span><small>Output today</small><strong>{machine.output.toLocaleString()} <em>pcs</em></strong></span></div>
+            <div className="compact-values"><span><small>{systemKey === 'balance' ? 'Avg. cycle time · Current WO' : 'Speed'}</small><strong>{systemKey === 'balance' ? (machine.averageCycleTimeSeconds == null ? '—' : Number(machine.averageCycleTimeSeconds).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })) : machine.speed.toLocaleString()} <em>{systemKey === 'balance' ? 'sec' : 'pcs/min'}</em></strong></span><span><small>Output today</small><strong>{machine.output.toLocaleString()} <em>pcs</em></strong></span></div>
             {['Alarm', 'Maintenance', 'CALCULATE'].includes(machine.status) && machine.statusMessage && <div className={`machine-error-message ${machine.status === 'Maintenance' ? 'maintenance-message' : machine.status === 'CALCULATE' ? 'calculate-message' : ''}`} title={machine.statusMessage}><Icon name="bell" size={13}/><span>{summarizeAlarmReason(machine.statusMessage)}</span></div>}
             <div className="machine-card-job">
               <span>Current WO <b>{job?.workOrder || 'No active WO'}</b></span>

@@ -11,8 +11,10 @@ function subscribe(listener) {
 }
 export function navigate(path, { replace = false } = {}) {
   if (path === window.location.pathname + window.location.search) return
+  const current = window.history.state || {}
+  window.history.replaceState({ ...current, rotorScroll: { x: window.scrollX || 0, y: window.scrollY || 0 } }, '', window.location.pathname + window.location.search)
   window.history[replace ? 'replaceState' : 'pushState'](
-    { rotorFrom: window.location.pathname + window.location.search }, '', path,
+    { ...(replace ? window.history.state : {}), rotorFrom: window.location.pathname + window.location.search }, '', path,
   )
   window.dispatchEvent(new Event(changed))
   window.scrollTo(0, 0)

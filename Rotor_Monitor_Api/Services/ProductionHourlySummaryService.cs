@@ -26,8 +26,11 @@ public sealed class ProductionHourlySummaryService(
         var bucketStart = GetBucketStart(resultAt);
         var pass = result == "PASS" ? 1 : 0;
         var fail = result == "FAIL" ? 1 : 0;
-        var cycleTotal = cycleTimeSeconds ?? 0;
-        var cycleSamples = cycleTimeSeconds.HasValue ? 1 : 0;
+        // Keep invalid source values on the raw event for diagnostics, but never let
+        // null/negative durations contaminate operational cycle-time aggregates.
+        var validCycleTime = cycleTimeSeconds is >= 0 ? cycleTimeSeconds : null;
+        var cycleTotal = validCycleTime ?? 0;
+        var cycleSamples = validCycleTime.HasValue ? 1 : 0;
         var rpmTotal = rpm ?? 0;
         var rpmSamples = rpm.HasValue ? 1 : 0;
         return db.Database.ExecuteSqlInterpolatedAsync($"""

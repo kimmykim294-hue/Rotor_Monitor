@@ -64,7 +64,7 @@ export function useDashboardRealtime(enabled = true, processType = null) {
         setRevision(value => value + 1)
         if (machines.length) setMachineRevisions(current => Object.fromEntries([...Object.entries(current), ...machines.map(id => [id, (current[id] || 0) + 1])]))
         if (workOrders.length) setWorkOrderRevisions(current => Object.fromEntries([...Object.entries(current), ...workOrders.map(id => [id, (current[id] || 0) + 1])]))
-      }, 2000)
+      }, 1000)
     }
     const stateChanged = payload => {
       if (!payload?.machineId) return

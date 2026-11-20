@@ -6,7 +6,7 @@ import { startDurationRefresh } from '../Rotor_Monitor_Web/src/utils/durationRef
 
 test('directory starts requests and cleans up with browser timer receivers', async () => {
   const source = await readFile(new URL('../Rotor_Monitor_Web/src/hooks/useMachineDirectory.js', import.meta.url), 'utf8')
-  let effect, state, calls = 0, timerId = 0
+  let effects, state, calls = 0, timerId = 0
   const pending = new Map()
   const window = {
     setTimeout(fn) { assert.equal(this, window, 'Illegal invocation: setTimeout receiver'); pending.set(++timerId, fn); return timerId },
@@ -14,22 +14,24 @@ test('directory starts requests and cleans up with browser timer receivers', asy
   }
   const document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} }
   const context = vm.createContext({ window, document, setTimeout: window.setTimeout, clearTimeout: window.clearTimeout })
-  const react = new vm.SyntheticModule(['useState', 'useEffect'], function () {
+  const react = new vm.SyntheticModule(['useState', 'useEffect', 'useRef'], function () {
     this.setExport('useState', initial => { state = initial; return [state, value => { state = typeof value === 'function' ? value(state) : value }] })
-    this.setExport('useEffect', fn => { effect = fn })
+    this.setExport('useEffect', fn => { effects.push(fn) })
+    this.setExport('useRef', initial => ({ current: initial }))
   }, { context })
   const refresh = new vm.SyntheticModule(['startDurationRefresh'], function () { this.setExport('startDurationRefresh', startDurationRefresh) }, { context })
   const module = new vm.SourceTextModule(source, { context })
   await module.link(name => name === 'react' ? react : refresh)
   await module.evaluate()
   for (const processType of ['ACTIVE_BALANCE', 'AUTO_INSERT_MAGNET_RUBBER']) {
+    effects = []
     module.namespace.useMachineDirectory(async ({ signal }) => { calls++; assert.equal(signal.aborted, false); return { items: [{ id: processType }] } }, [processType])
-    const stop = effect()
+    const cleanups = effects.map(effect => effect()).filter(Boolean)
     for (let i = 0; i < 10; i++) await Promise.resolve()
     assert.equal(state.loading, false)
     assert.equal(state.data.items[0].id, processType)
     assert.equal(state.error, '')
-    stop()
+    cleanups.reverse().forEach(cleanup => cleanup())
     assert.equal(pending.size, 0)
   }
   assert.equal(calls, 2)

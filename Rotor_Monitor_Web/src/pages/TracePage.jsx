@@ -1,15 +1,15 @@
-import { useState } from 'react'
+import { usePageState } from '../hooks/usePageState.js'
 import { PageTitle, Icon, LogTable } from '../components/Dashboard.jsx'
 import { rotorApi, toLogRow } from '../api/rotorApi.js'
 import { useApiResource } from '../hooks/useApiResource.js'
 
 function TracePage({system,revision,onOpenRecord}){
- const [query,setQuery]=useState('')
- const [serialNumber,setSerialNumber]=useState('')
- const [result,setResult]=useState('')
- const [shift,setShift]=useState('')
- const [page,setPage]=useState(1)
- const [cursors,setCursors]=useState([null])
+ const [query,setQuery]=usePageState('pages/TracePage.jsx:query', '')
+ const [serialNumber,setSerialNumber]=usePageState('pages/TracePage.jsx:serialNumber', '')
+ const [result,setResult]=usePageState('pages/TracePage.jsx:result', '')
+ const [shift,setShift]=usePageState('pages/TracePage.jsx:shift', '')
+ const [page,setPage]=usePageState('pages/TracePage.jsx:page', 1)
+ const [cursors,setCursors]=usePageState('pages/TracePage.jsx:cursors', [null])
  const isLive=true
  const processType=system.processType
  const resource=useApiResource(options=>rotorApi.results({page:1,cursor:cursors[page-1],includeTotal:false,pageSize:50,serialNumber,result,shift,processType},options),[processType,page,cursors[page-1],serialNumber,result,shift],revision)

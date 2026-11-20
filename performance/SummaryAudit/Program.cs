@@ -109,8 +109,8 @@ var checks = new (string Name, string Sql)[]
                    "MachineId" AS machine, "WorkOrder" AS wo,
                    count(*) FILTER (WHERE "Result" = 'PASS') AS pass,
                    count(*) FILTER (WHERE "Result" = 'FAIL') AS fail,
-                   coalesce(sum("CycleTimeSeconds"), 0) AS cycle_total,
-                   count("CycleTimeSeconds") AS cycle_samples,
+                   coalesce(sum("CycleTimeSeconds") FILTER (WHERE "CycleTimeSeconds" >= 0), 0) AS cycle_total,
+                   count(*) FILTER (WHERE "CycleTimeSeconds" >= 0) AS cycle_samples,
                    e."ProcessType" AS process_type, e."OperationCode" AS operation_code,
                    coalesce(sum(d."RPM_Ref"), 0) AS rpm_total,
                    count(d."RPM_Ref") AS rpm_samples

@@ -14,6 +14,9 @@ public static class ProductionResultRequestValidator
         if (request.Machine is null || string.IsNullOrWhiteSpace(request.Machine.MachineId) ||
             string.IsNullOrWhiteSpace(request.Machine.MachineName))
             return "machineId and machineName are required.";
+        if (RotorMonitor.Api.Services.MachineRegistrationService.NormalizeMacAddress(
+                request.Machine.MacAddress) is null)
+            return "machine.macAddress must be a valid 12-digit MAC address.";
         if (request.Production is null || string.IsNullOrWhiteSpace(request.Production.WorkOrder) ||
             string.IsNullOrWhiteSpace(request.Production.SerialNumber))
             return "workOrder and serialNumber are required.";

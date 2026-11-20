@@ -58,7 +58,7 @@ function Overview({system,systemKey,machines,overview,live=false,outputSeries,re
  const alarmCount=statusSummary?.alarm??attention.length
  const machineTotal=statusSummary?.total??machines.length
  const passRate=overview?.production?.yieldPercent??0
- const averageCycle=overview?.production?.averageCycleTimeSeconds??0
+ const averageCycle=overview?.production?.averageCycleTimeSeconds??null
  const recentRows=(recentResults||[]).map(toLogRow)
  if(overview?.period?.days!==days) return <section className="panel api-state" aria-live="polite"><h2>{error?'Unable to load selected period':'Loading selected period…'}</h2><p>{error||'Updating all dashboard values together.'}</p>{error&&<button onClick={()=>onDaysChange(overview?.period?.days??1)}>Return to previous period</button>}</section>
  return <div className="factory-dashboard">
@@ -80,7 +80,7 @@ function Overview({system,systemKey,machines,overview,live=false,outputSeries,re
      {<><article className="result-pass"><span>PASS</span><strong>{Number(overview?.production?.passAttempts??0).toLocaleString()}</strong><p>Attempts · {days===1?'Today':`Last ${days} days`}</p></article><article className="result-fail"><span>FAIL</span><strong>{Number(overview?.production?.failAttempts??0).toLocaleString()}</strong><p>Attempts · {days===1?'Today':`Last ${days} days`}</p></article><article className="result-total"><span>Total results</span><strong>{Number((overview?.production?.passAttempts??0)+(overview?.production?.failAttempts??0)).toLocaleString()}</strong><p>All production attempts</p></article></>}
      <article><span>Online machines</span><strong>{running}<small>/ {machineTotal}</small></strong><p>{offline} offline · {idle} idle · {maintenance} maintenance · {statusSummary?.calculate ?? machines.filter(m => m.status === 'CALCULATE').length} CALCULATE · {alarmCount} alarm</p></article>
      <article><span>Pass rate</span><strong>{Number(passRate).toFixed(1)}<small>%</small></strong><p>{overview?.production?.passAttempts??'—'} PASS · {overview?.production?.failAttempts??'—'} FAIL</p></article>
-     <article><span>Average cycle time</span><strong>{Number(averageCycle||0).toFixed(1)}<small>sec</small></strong><p>Current period average</p></article>
+     <article><span>Average cycle time</span><strong>{averageCycle==null?'—':Number(averageCycle).toFixed(1)}{averageCycle!=null&&<small>sec</small>}</strong><p>Valid PASS &amp; FAIL attempts · {days===1?'Today':`Last ${days} days`}</p></article>
    </section>
    {attention.length>0&&<div className="floor-alert"><Icon name="bell"/><strong>Requires attention</strong><span>{attention.map(machine=>`${machine.name} — ${machine.status}`).join(' / ')}</span></div>}
    <section className="visual-dashboard"><ProductionChart data={outputSeries} bucket={days===1?'hour':'day'}/><FleetStatusChart machines={machines} summary={statusSummary} live={live}/><LatestMachineStatus key={`${systemKey}:${days}`} days={days} processType={system.processType} openMachine={openMachine} openAllMachines={()=>navigate(`/${systemKey}/machines`)} live={live}/><OutputByMachineChart machines={overview?.topOutputMachines??[]} openMachine={openMachine} days={days}/>{<RunningWorkOrdersChart items={overview?.runningWorkOrders} systemKey={systemKey}/>}</section>

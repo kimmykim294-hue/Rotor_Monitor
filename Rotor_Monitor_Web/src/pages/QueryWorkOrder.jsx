@@ -1,3 +1,4 @@
+import { usePageState } from '../hooks/usePageState.js'
 import { useState } from 'react'
 import { Icon, PageTitle, LogTable } from '../components/Dashboard.jsx'
 import { formatDateTime, rotorApi, toLogRow } from '../api/rotorApi.js'
@@ -35,7 +36,7 @@ function ProductionRecords({ order, results, loading, error, page, onPageChange,
       {rows.length > 0 && <LogTable rows={rows} onOpenRecord={onOpenRecord} showMachine/>}
       {(rows.length > 0 || page > 1) && <nav className="wo-records-pager" aria-label="Production record pages">
         <span aria-live="polite">{loading ? `Loading page ${page}…` : results?.total != null ? `Showing ${rows.length ? (page - 1) * PAGE_SIZE + 1 : 0}–${rows.length ? (page - 1) * PAGE_SIZE + rows.length : 0} of ${results.total.toLocaleString()} ${filtered ? 'matching ' : ''}records` : `${rows.length.toLocaleString()} records on this page`}</span>
-        <div><button type="button" disabled={page <= 1 || loading} onClick={() => onPageChange(page - 1)}>Previous</button><span>Page <b>{page}</b></span><button type="button" disabled={!hasNext || loading} onClick={() => onPageChange(page + 1)}>Next</button></div>
+        <div><button type="button" disabled={page <= 1 || loading} onClick={() => onPageChange(page - 1)}>Previous</button><span>Page <b>{page}</b>{results?.totalPages != null && <> of <b>{Math.max(1, results.totalPages)}</b></>}</span><button type="button" disabled={!hasNext || loading} onClick={() => onPageChange(page + 1)}>Next</button></div>
       </nav>}
     </>}
   </section>
@@ -117,13 +118,13 @@ export default function QueryWorkOrder({ system, systemKey, revisions, canCloseW
   const isLive = true
   const {workOrder:selected,process:selectedProcess}=readWorkOrderRoute(window.location.search)
   const routeSystem=systemKey||(system.processType==='ACTIVE_BALANCE'?'balance':'magnet')
-  const [query, setQuery] = useState(selected)
-  const [page, setPage] = useState(1)
-  const [cursors, setCursors] = useState([null])
-  const [searchDraft, setSearchDraft] = useState('')
-  const [appliedSearch, setAppliedSearch] = useState('')
-  const [resultFilter, setResultFilter] = useState('')
-  const [sortOrder, setSortOrder] = useState('newest')
+  const [query, setQuery] = usePageState('query', selected)
+  const [page, setPage] = usePageState('page', 1)
+  const [cursors, setCursors] = usePageState('cursors', [null])
+  const [searchDraft, setSearchDraft] = usePageState('searchDraft', '')
+  const [appliedSearch, setAppliedSearch] = usePageState('appliedSearch', '')
+  const [resultFilter, setResultFilter] = usePageState('resultFilter', '')
+  const [sortOrder, setSortOrder] = usePageState('sortOrder', 'newest')
   const [closeTarget, setCloseTarget] = useState(null)
   const [closeBusy, setCloseBusy] = useState(false)
   const [closeError, setCloseError] = useState('')
@@ -138,7 +139,7 @@ export default function QueryWorkOrder({ system, systemKey, revisions, canCloseW
   const summaryError = balanceSummary.error || insertSummary.error
   const results = useApiResource(async options => {
     if (!isLive || !selected || !currentOrder || !selectedSystem || currentOrder.status === 'ARCHIVED') return null
-    const response = await rotorApi.workOrderResults(selected, { page: 1, cursor: cursors[page - 1], includeTotal: false, pageSize: PAGE_SIZE, search: appliedSearch || undefined, result: resultFilter || undefined, sort: sortOrder, processType: selectedSystem.processType }, options)
+    const response = await rotorApi.workOrderResults(selected, { page: 1, cursor: cursors[page - 1], includeTotal: true, pageSize: PAGE_SIZE, search: appliedSearch || undefined, result: resultFilter || undefined, sort: sortOrder, processType: selectedSystem.processType }, options)
     return response ? { ...response, workOrder: selected, process: selectedProcess, requestedPage: page, appliedSearch, resultFilter, sortOrder } : null
   }, [isLive, selected, selectedProcess, page, cursors, currentOrder?.status, appliedSearch, resultFilter, sortOrder], revision)
   const currentResults = results.data?.workOrder === selected && results.data?.process === selectedProcess && results.data?.requestedPage === page && results.data?.appliedSearch === appliedSearch && results.data?.resultFilter === resultFilter && results.data?.sortOrder === sortOrder ? results.data : null

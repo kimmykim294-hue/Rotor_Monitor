@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { usePageState } from '../hooks/usePageState.js'
 import { Icon, LogTable, PageTitle } from '../components/Dashboard.jsx'
 import { rotorApi, toLogRow } from '../api/rotorApi.js'
 import { useApiResource } from '../hooks/useApiResource.js'
@@ -12,16 +12,16 @@ function utcPeriod(days) {
 }
 
 export default function MachineResultHistory({ machineId, system, systemKey, goBack, revision }) {
-  const [days, setDays] = useState(1)
-  const [page, setPage] = useState(1)
-  const [cursors, setCursors] = useState([null])
-  const [draftSearch, setDraftSearch] = useState('')
-  const [search, setSearch] = useState('')
+  const [days, setDays] = usePageState('pages/MachineResultHistory.jsx:days', 1)
+  const [page, setPage] = usePageState('pages/MachineResultHistory.jsx:page', 1)
+  const [cursors, setCursors] = usePageState('pages/MachineResultHistory.jsx:cursors', [null])
+  const [draftSearch, setDraftSearch] = usePageState('pages/MachineResultHistory.jsx:draftSearch', '')
+  const [search, setSearch] = usePageState('pages/MachineResultHistory.jsx:search', '')
   const period = utcPeriod(days)
   const resource = useApiResource(options => rotorApi.machineResults(machineId, {
     page: 1,
     cursor: cursors[page - 1],
-    includeTotal: false,
+    includeTotal: true,
     pageSize: 20,
     from: period.from,
     to: period.to,
@@ -56,7 +56,7 @@ export default function MachineResultHistory({ machineId, system, systemKey, goB
       <form className="log-toolbar" onSubmit={submitSearch}><label><Icon name="search" size={17}/><input value={draftSearch} onChange={event => setDraftSearch(event.target.value)} placeholder="Search serial number or work order..."/></label><button type="submit">Search</button>{search && <button type="button" onClick={() => { setDraftSearch(''); setSearch(''); setPage(1); setCursors([null]) }}>Clear</button>}</form>
       {resource.error && <div className="api-inline-error">{resource.error}</div>}
       {resource.loading ? <div className="api-loading">Loading traceability history...</div> : rows.length ? <LogTable rows={rows} detailed onOpenRecord={eventId => navigate(`/${systemKey}/record/${eventId}`)}/> : <div className="api-loading">No results found for this period</div>}
-      <div className="api-pagination"><span aria-live="polite">{resource.loading ? 'Loading records…' : `Showing ${rows.length ? (page - 1) * 20 + 1 : 0}–${rows.length ? (page - 1) * 20 + rows.length : 0} records`}</span><span>Page <b>{page}</b></span><button disabled={resource.loading || page <= 1} onClick={() => setPage(value => value - 1)}>Previous</button><button disabled={resource.loading || !resource.data?.hasMore} onClick={nextPage}>Next</button></div>
+      <div className="api-pagination"><span aria-live="polite">{resource.loading ? 'Loading records…' : `Showing ${rows.length ? (page - 1) * 20 + 1 : 0}–${rows.length ? (page - 1) * 20 + rows.length : 0}${resource.data?.total != null ? ` of ${resource.data.total.toLocaleString()}` : ''} records`}</span><span>Page <b>{page}</b>{resource.data?.totalPages != null && <> of <b>{Math.max(1, resource.data.totalPages)}</b></>}</span><button disabled={resource.loading || page <= 1} onClick={() => setPage(value => value - 1)}>Previous</button><button disabled={resource.loading || !resource.data?.hasMore} onClick={nextPage}>Next</button></div>
     </section>
   </>
 }

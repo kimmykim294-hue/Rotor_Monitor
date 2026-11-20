@@ -94,8 +94,8 @@ public sealed class RetentionWorker(
                     g.Key.OperationCode,
                     PassAttempts = g.Count(x => x.Result == "PASS"),
                     FailAttempts = g.Count(x => x.Result == "FAIL"),
-                    CycleTimeTotalSeconds = g.Sum(x => x.CycleTimeSeconds ?? 0),
-                    CycleTimeSamples = g.Count(x => x.CycleTimeSeconds != null),
+                    CycleTimeTotalSeconds = g.Sum(x => x.CycleTimeSeconds >= 0 ? x.CycleTimeSeconds.Value : 0),
+                    CycleTimeSamples = g.Count(x => x.CycleTimeSeconds >= 0),
                     RpmTotal = g.Sum(x => x.BalanceDetails!.RpmRef ?? 0),
                     RpmSamples = g.Count(x => x.BalanceDetails!.RpmRef != null)
                 }).ToListAsync(cancellationToken);

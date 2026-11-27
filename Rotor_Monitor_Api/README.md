@@ -94,7 +94,6 @@ stored results are not automatically reclassified by the migration.
 - `GET /dashboard/machines?from={utc}&to={utc}`
 - `GET /dashboard/production-output?from={utc}&to={utc}&bucket=hour|day`
 - `GET /machines/{machineId}/summary?from={utc}&to={utc}`
-- `GET /work-orders/{workOrder}/summary`
 
 Result-history endpoints support `page`, `pageSize`, `cursor`, `includeTotal`, `from`, `to`, `result`,
 `serialNumber`, `workOrder`, `machineId`, and `shift`. Exact totals are opt-in with

@@ -4,7 +4,7 @@ import { navigate } from '../useRoute.js'
 
 export default function WorkOrderRetentionPage({ system,systemKey }) {
   return <>
-    <PageTitle system={system} title="WO Retention" sub="All work orders and their current retention status" showActions={false} back={() => navigate(`/${systemKey}/query-wo`)}/>
-    <WorkOrderRetention processType={system.processType} onSelect={workOrder => navigate(`/${systemKey}/query-wo?workOrder=${encodeURIComponent(workOrder)}`)}/>
+    <PageTitle system={system} title="WO Retention" sub="All work orders and their current retention status" showActions={false} back={() => navigate(`/${systemKey}/wo-yield`)}/>
+    <WorkOrderRetention processType={system.processType} onSelect={workOrder => navigate(`/${systemKey}/wo-yield?workOrder=${encodeURIComponent(workOrder)}`)}/>
   </>
 }

@@ -40,30 +40,29 @@ public sealed class WorkOrderService(RotorMonitorDbContext db, TimeProvider time
         workOrder.UpdatedAt = now;
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return ToResponse(workOrder);
+        return await ToResponseAsync(workOrder, cancellationToken);
     }
 
     public async Task<object?> GetByNumberAsync(string number, CancellationToken cancellationToken)
     {
         var workOrder = await db.WorkOrders.AsNoTracking().SingleOrDefaultAsync(
             x => x.WorkOrderNumber == number, cancellationToken);
-        return workOrder is null ? null : ToResponse(workOrder);
+        return workOrder is null ? null : await ToResponseAsync(workOrder, cancellationToken);
     }
 
-    private static object ToResponse(WorkOrder x) => new
+    private async Task<object> ToResponseAsync(WorkOrder x, CancellationToken cancellationToken)
     {
-        workOrder = x.WorkOrderNumber,
-        x.Model,
-        x.TargetQty,
-        x.ActualQty,
-        x.CurrentPassQty,
-        x.CurrentFailQty,
-        x.PassAttemptQty,
-        x.FailAttemptQty,
-        x.Status,
-        x.FirstResultAt,
-        x.LastResultAt,
-        x.CompletedAt,
-        x.PurgeAfter
-    };
+        var totals = await db.WorkOrderProcessSummaries.Include(x => x.WorkOrderRecord).AsNoTracking()
+            .Where(summary => summary.WorkOrderRefId == x.Id).GroupBy(_ => 1)
+            .Select(group => new { CurrentPassQty = group.Sum(v => v.CurrentPassQty),
+                CurrentFailQty = group.Sum(v => v.CurrentFailQty), CurrentTestFailQty = group.Sum(v => v.CurrentTestFailQty),
+                PassAttemptQty = group.Sum(v => v.PassAttemptQty), FailAttemptQty = group.Sum(v => v.FailAttemptQty),
+                TestFailAttemptQty = group.Sum(v => v.TestFailAttemptQty) }).SingleOrDefaultAsync(cancellationToken);
+        return new { workOrder = x.WorkOrderNumber, x.Model, x.TargetQty,
+            ActualQty = totals?.CurrentPassQty ?? 0, CurrentPassQty = totals?.CurrentPassQty ?? 0,
+            CurrentFailQty = totals?.CurrentFailQty ?? 0, CurrentTestFailQty = totals?.CurrentTestFailQty ?? 0,
+            PassAttemptQty = totals?.PassAttemptQty ?? 0, FailAttemptQty = totals?.FailAttemptQty ?? 0,
+            TestFailAttemptQty = totals?.TestFailAttemptQty ?? 0, x.Status, x.FirstResultAt, x.LastResultAt,
+            x.CompletedAt, x.PurgeAfter };
+    }
 }

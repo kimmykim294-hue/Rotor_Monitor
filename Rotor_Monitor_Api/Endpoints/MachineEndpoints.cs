@@ -17,7 +17,18 @@ public static class MachineEndpoints
         {
             var currentPage = page ?? 1;
             if (currentPage < 1) return Results.BadRequest(new { error = "page must be positive." });
-            var query = db.MachineProcessChanges.AsNoTracking().Where(x => x.MachineId == machineId);
+            var query = from change in db.MachineProcessChanges.AsNoTracking()
+                join machine in db.Machines.AsNoTracking() on change.MachineRefId equals machine.Id
+                where machine.MachineId == machineId
+                select new
+                {
+                    change.Id,
+                    change.MachineRefId,
+                    machine.MachineId,
+                    change.PreviousProcessType,
+                    change.ProcessType,
+                    change.ChangedAt
+                };
             var total = await query.CountAsync(cancellationToken);
             var items = await query.OrderByDescending(x => x.ChangedAt).ThenByDescending(x => x.Id)
                 .Skip((currentPage - 1) * 20).Take(20).ToListAsync(cancellationToken);

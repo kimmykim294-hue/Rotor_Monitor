@@ -24,10 +24,10 @@ internal static class WorkOrderGroupProjectionSql
           INSERT INTO work_order_groups ("WorkOrder", "ProcessType", "GroupName")
             VALUES (e."WorkOrder", e."ProcessType", g) ON CONFLICT DO NOTHING;
           INSERT INTO work_order_group_machines
-            ("WorkOrder", "ProcessType", "GroupName", "MachineId", "MachineName", "LastEventId", "PassQty")
-            VALUES (e."WorkOrder", e."ProcessType", g, e."MachineId", e."MachineName", e."Id", 0)
+            ("WorkOrder", "ProcessType", "GroupName", "MachineId", "LastEventId", "PassQty")
+            VALUES (e."WorkOrder", e."ProcessType", g, e."MachineId", e."Id", 0)
             ON CONFLICT ("WorkOrder", "ProcessType", "GroupName", "MachineId") DO UPDATE
-              SET "MachineName" = EXCLUDED."MachineName", "LastEventId" = EXCLUDED."LastEventId"
+              SET "LastEventId" = EXCLUDED."LastEventId"
               WHERE work_order_group_machines."LastEventId" < EXCLUDED."LastEventId";
           SELECT * INTO previous FROM work_order_group_serials
             WHERE "WorkOrder" = e."WorkOrder" AND "ProcessType" = e."ProcessType"

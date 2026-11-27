@@ -123,7 +123,7 @@ function MachineDetailContent({ machineId, system, systemKey, goBack, revision, 
           <div><dt>Avg. cycle time · This machine</dt><dd>{workOrder?.averageCycleTimeSeconds == null ? '—' : `${Number(workOrder.averageCycleTimeSeconds).toFixed(1)} sec`}</dd></div>
         </dl>
         {workOrder && <div className="job-progress"><span>Work order progress <b>{workOrder.actualQty.toLocaleString()} / {workOrder.targetQty.toLocaleString()} pcs</b></span><i><b style={{ width: `${Math.min(100, workOrder.progressPercent)}%` }}/></i><small>{Number(workOrder.progressPercent).toFixed(1)}% completed</small></div>}
-        {workOrder && <MesSyncStatus source={Number.isFinite(workOrder.mesPassQty) ? 'MES' : 'Local PASS'} syncedAt={workOrder.mesSyncedAt} group={workOrder.mesGroupName} failed={!!workOrder.mesSyncError} busy={mesBusy} message={mesMessage} onSync={syncMes}/>}
+        {workOrder && <MesSyncStatus source={Number.isFinite(workOrder.mesPassQty) ? 'MES' : 'Local PASS'} syncedAt={workOrder.mesSyncedAt} group={workOrder.mesGroupName} failed={!!workOrder.mesSyncError} error={workOrder.mesSyncError} busy={mesBusy} message={mesMessage} onSync={syncMes}/>}
         <button className="production-history-link" onClick={() => navigate(`/${systemKey}/machine/${encodeURIComponent(machineId)}/production-history`)}>Work Order &amp; Operator History <Icon name="chev" size={16}/></button>
       </article>
     </div>

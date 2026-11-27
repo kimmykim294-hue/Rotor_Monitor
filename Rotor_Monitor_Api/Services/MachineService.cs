@@ -55,19 +55,19 @@ public sealed class MachineService(
             .Select(x => x.LastProcessHeartbeatAt).SingleOrDefaultAsync(cancellationToken);
         if (lastProcessHeartbeat >= now)
             return new { accepted = true, ignoredAsStale = true, machineId };
-        await machineRegistrationService.RegisterFromHeartbeatAsync(
+        var registeredMachine = await machineRegistrationService.RegisterFromHeartbeatAsync(
             request.MachineId, request.MacAddress, request.DeviceName, processType,
             now, cancellationToken);
 
         // Serialize heartbeat transitions with production ingestion. Persist the count and
         // heartbeat atomically, so retries/concurrent heartbeats cannot double count.
         var previousStatus = await db.MachineStates.AsNoTracking()
-            .Where(x => x.MachineId == machineId).Select(x => x.Status)
+            .Where(x => x.Machine.MachineId == machineId).Select(x => x.Status)
             .SingleOrDefaultAsync(cancellationToken);
         var updated = await db.MachineStates
             // Ordering was checked against LastProcessHeartbeatAt under the machine lock.
             // Legacy/result timestamps must not block the new assignment's live status.
-            .Where(x => x.MachineId == machineId)
+            .Where(x => x.Machine.MachineId == machineId)
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(x => x.Status, status)
                 .SetProperty(x => x.StatusMessage, KeepsStatusMessage(status)
@@ -77,11 +77,11 @@ public sealed class MachineService(
                 .SetProperty(x => x.UpdatedAt, now), cancellationToken);
 
         if (updated == 0 && !await db.MachineStates.AsNoTracking()
-                .AnyAsync(x => x.MachineId == machineId, cancellationToken))
+                .AnyAsync(x => x.Machine.MachineId == machineId, cancellationToken))
         {
             var state = new MachineState
             {
-                MachineId = machineId,
+                MachineRefId = registeredMachine.Id,
                 Status = status,
                 StatusMessage = KeepsStatusMessage(status)
                     ? string.IsNullOrWhiteSpace(request.Message) ? null : request.Message.Trim()
@@ -101,7 +101,7 @@ public sealed class MachineService(
             {
                 db.Entry(state).State = EntityState.Detached;
                 updated = await db.MachineStates
-                    .Where(x => x.MachineId == machineId)
+                    .Where(x => x.Machine.MachineId == machineId)
                     .ExecuteUpdateAsync(setters => setters
                         .SetProperty(x => x.Status, status)
                         .SetProperty(x => x.StatusMessage, KeepsStatusMessage(status)
@@ -129,7 +129,7 @@ public sealed class MachineService(
                     .SetProperty(x => x.LastMaintenanceAt, now), cancellationToken);
             db.MachineStatusEvents.Add(new MachineStatusEvent
             {
-                MachineId = machineId,
+                MachineRefId = registeredMachine.Id,
                 ProcessType = processType,
                 Status = status,
                 OccurredAt = now,
@@ -137,7 +137,7 @@ public sealed class MachineService(
                 Message = string.IsNullOrWhiteSpace(request.Message) ? null : request.Message.Trim()
             });
             var profile = await db.MachineProcessStates.SingleAsync(
-                x => x.MachineId == machineId && x.ProcessType == processType, cancellationToken);
+                x => x.MachineRefId == registeredMachine.Id && x.ProcessType == processType, cancellationToken);
             if (status == MachineStatus.Calculate) { profile.CalibrationRequestCount++; profile.LastCalibrationRequestedAt = now; }
             else if (status == MachineStatus.Error) { profile.AlarmCount++; profile.LastAlarmAt = now; }
             else { profile.MaintenanceCount++; profile.LastMaintenanceAt = now; }
@@ -154,7 +154,7 @@ public sealed class MachineService(
         if (updated == 0)
         {
             var current = await db.MachineStates.AsNoTracking().SingleAsync(
-                x => x.MachineId == machineId, cancellationToken);
+                x => x.Machine.MachineId == machineId, cancellationToken);
             return new
             {
                 accepted = true,
@@ -194,8 +194,9 @@ public sealed class MachineService(
     {
         var now = timeProvider.GetUtcNow();
         if (occurredAt < now.AddMinutes(-2) || occurredAt > now.AddMinutes(1)) return;
+        var machineRefId = await db.Machines.Where(x => x.MachineId == machineId).Select(x => x.Id).SingleAsync(cancellationToken);
         var candidate = await db.MachineStates.AsNoTracking()
-            .Where(x => x.MachineId == machineId).Select(x => x.CurrentWorkOrder)
+            .Where(x => x.Machine.MachineId == machineId).Select(x => x.CurrentWorkOrderRecord == null ? null : x.CurrentWorkOrderRecord.WorkOrderNumber)
             .SingleOrDefaultAsync(cancellationToken);
         if (string.IsNullOrWhiteSpace(candidate)) return;
 
@@ -206,24 +207,27 @@ public sealed class MachineService(
             $"SELECT pg_advisory_xact_lock(741902, hashtext({machineId}))", cancellationToken);
         // Lock the heartbeat row too: another heartbeat must not replace this alarm mid-check.
         var current = await db.MachineStates.FromSqlInterpolated(
-            $"SELECT * FROM machine_states WHERE \"MachineId\" = {machineId} FOR UPDATE")
+            $"SELECT * FROM machine_states WHERE \"MachineRefId\" = {machineRefId} FOR UPDATE")
             .AsNoTracking().SingleOrDefaultAsync(cancellationToken);
-        if (current is null || current.CurrentWorkOrder != candidate || current.LastHeartbeatAt != occurredAt ||
+        if (current is null) return;
+        var candidateRefId = await db.WorkOrders.Where(x => x.WorkOrderNumber == candidate)
+            .Select(x => (long?)x.Id).SingleAsync(cancellationToken);
+        if (current.CurrentWorkOrderRefId != candidateRefId || current.LastHeartbeatAt != occurredAt ||
             !WorkOrderCompletion.IsTargetReachedAlarm(current.Status, current.StatusMessage)) return;
         // A delayed alarm must not close a work order with newer production evidence.
         var hasNewerResult = await db.ProductionResultEvents.AsNoTracking().AnyAsync(x =>
-            x.MachineId == machineId && x.Disposition == "PRODUCTION" && x.ResultAt > occurredAt, cancellationToken);
+            x.Machine!.MachineId == machineId && x.Disposition == "PRODUCTION" && x.ResultAt > occurredAt, cancellationToken);
         if (hasNewerResult) return;
         var latestResult = await db.ProductionResultEvents.AsNoTracking()
-            .Where(x => x.MachineId == machineId && x.WorkOrder == candidate && x.Disposition == "PRODUCTION" &&
+            .Where(x => x.Machine!.MachineId == machineId && x.WorkOrderRecord!.WorkOrderNumber == candidate && x.Disposition == "PRODUCTION" &&
                 db.Machines.Any(m => m.MachineId == machineId && m.ProcessType == x.ProcessType))
-            .OrderByDescending(x => x.SentAt).ThenByDescending(x => x.ResultAt)
+            .OrderByDescending(x => x.ReceivedAt).ThenByDescending(x => x.ResultAt)
             .Select(x => new { x.ProcessType, x.OperationCode })
             .FirstOrDefaultAsync(cancellationToken);
         if (latestResult is null) return;
         var completionSource = WorkOrderCompletion.IsMoNotInlineOrClosed(current.StatusMessage)
             ? "MO_NOT_INLINE_OR_CLOSED_ALARM" : "TARGET_REACHED_ALARM";
-        var changed = await db.WorkOrderProcessSummaries.Where(x => x.WorkOrder == candidate &&
+        var changed = await db.WorkOrderProcessSummaries.Include(x => x.WorkOrderRecord).Where(x => x.WorkOrderRecord!.WorkOrderNumber == candidate &&
                 x.ProcessType == latestResult.ProcessType && x.OperationCode == latestResult.OperationCode &&
                 x.Status == "ACTIVE")
             .ExecuteUpdateAsync(setters => setters
@@ -247,8 +251,8 @@ public sealed class MachineService(
         logger.LogInformation("Work order {WorkOrder} process {ProcessType}/{OperationCode} completed by completion alarm from {MachineId} at {OccurredAt}",
             candidate, latestResult.ProcessType, latestResult.OperationCode, machineId, occurredAt);
         var order = await db.WorkOrders.AsNoTracking().SingleAsync(x => x.WorkOrderNumber == candidate, cancellationToken);
-        var summary = await db.WorkOrderProcessSummaries.AsNoTracking().SingleAsync(x =>
-            x.WorkOrder == candidate && x.ProcessType == latestResult.ProcessType &&
+        var summary = await db.WorkOrderProcessSummaries.Include(x => x.WorkOrderRecord).AsNoTracking().SingleAsync(x =>
+            x.WorkOrderRecord!.WorkOrderNumber == candidate && x.ProcessType == latestResult.ProcessType &&
             x.OperationCode == latestResult.OperationCode, cancellationToken);
         try
         {
@@ -274,9 +278,12 @@ public sealed class MachineService(
             .OrderBy(x => x.MachineId)
             .ToListAsync(cancellationToken);
         var states = await db.MachineStates.AsNoTracking()
-            .ToDictionaryAsync(x => x.MachineId, cancellationToken);
+            .ToDictionaryAsync(x => x.MachineRefId, cancellationToken);
+        var profiles = await db.MachineProcessStates.AsNoTracking()
+            .Where(x => x.ProcessType == x.Machine.ProcessType)
+            .ToDictionaryAsync(x => x.MachineRefId, cancellationToken);
         var items = machines.Select(machine =>
-            ToResponse(machine, states.GetValueOrDefault(machine.MachineId))).ToList();
+            ToResponse(machine, states.GetValueOrDefault(machine.Id), profiles.GetValueOrDefault(machine.Id))).ToList();
         return new { total = items.Count, items };
     }
 
@@ -286,13 +293,16 @@ public sealed class MachineService(
             x => x.MachineId == machineId, cancellationToken);
         if (machine is null) return null;
         var state = await db.MachineStates.AsNoTracking().SingleOrDefaultAsync(
-            x => x.MachineId == machineId, cancellationToken);
-        return ToResponse(machine, state);
+            x => x.Machine.MachineId == machineId, cancellationToken);
+        var profile = await db.MachineProcessStates.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.MachineRefId == machine.Id && x.ProcessType == machine.ProcessType, cancellationToken);
+        return ToResponse(machine, state, profile);
     }
 
     private static object ToResponse(
         Machine machine,
-        MachineState? state) => new
+        MachineState? state,
+        MachineProcessState? profile) => new
         {
             machine.MachineId,
             machine.MachineName,
@@ -301,9 +311,9 @@ public sealed class MachineService(
             machine.Location,
             machine.CalibrationRequestCount,
             machine.LastCalibrationRequestedAt,
-            machine.GroupName,
-            machine.LineName,
-            machine.StationName,
+            GroupName = profile?.GroupName,
+            LineName = profile?.LineName,
+            StationName = profile?.StationName,
             machine.MacAddress,
             machine.IsActive,
             machine.RegistrationSource,

@@ -10,7 +10,7 @@ import { useAlarmSound } from './hooks/useAlarmSound.js'
 import Overview from './pages/Overview.jsx'
 import TracePage from './pages/TracePage.jsx'
 import MachineDetail from './pages/MachineDetail.jsx'
-import QueryWorkOrder from './pages/QueryWorkOrder.jsx'
+import WorkOrderYield from './pages/WorkOrderYield.jsx'
 import { installScrollRestoration } from './utils/scrollRestoration.js'
 import WorkOrderRetentionPage from './pages/WorkOrderRetentionPage.jsx'
 import BalanceRecordDetail from './pages/BalanceRecordDetail.jsx'
@@ -33,11 +33,10 @@ export default function App() {
   const [session, setSession] = useState(() => auth.session())
   const [checking, setChecking] = useState(() => !!auth.token())
   const [fetchedPhoto, setFetchedPhoto] = useState('')
-  const [profile, setProfile] = useState(null)
   const [authError,setAuthError]=useState('')
   const [authRetry,setAuthRetry]=useState(0)
   useEffect(() => {
-    const changed = () => { const next = auth.session(); setSession(next); setChecking(!!next?.token); setFetchedPhoto(''); setProfile(null) }
+    const changed = () => { const next = auth.session(); setSession(next); setChecking(!!next?.token); setFetchedPhoto('') }
     window.addEventListener('rotor:auth-changed', changed)
     return () => window.removeEventListener('rotor:auth-changed', changed)
   }, [])
@@ -48,7 +47,7 @@ export default function App() {
     const timeout=window.setTimeout(()=>controller.abort(),15000)
     rotorApi.me({signal:controller.signal}).then(profile => {
       if (!profile) throw new Error('Authentication endpoint unavailable')
-      if (active) { setProfile(profile); setChecking(false);setAuthError('') }
+      if (active) { setChecking(false);setAuthError('') }
     }).catch(error => {
       if(active) {
         if(error.status===401||error.status===403){auth.clear();setChecking(false)}
@@ -61,10 +60,10 @@ export default function App() {
     return () => { active = false;window.clearTimeout(timeout);controller.abort() }
   }, [session?.token, session?.thumbnailPhoto,authRetry])
   if (checking) return <div className="rotor-login-checking"><span className="rotor-login-mark" aria-hidden="true"><i/></span><p>{authError||'Checking session…'}</p>{authError&&<button onClick={()=>{setAuthError('');setAuthRetry(value=>value+1)}}>Retry</button>}</div>
-  return session?.token ? <DashboardApp username={session.username} photo={photoUrl(session.thumbnailPhoto || fetchedPhoto)} canCloseWorkOrderProcess={profile?.canCloseWorkOrderProcess === true} onLogout={() => rotorApi.logout().finally(() => auth.clear())}/> : <LoginPage/>
+  return session?.token ? <DashboardApp username={session.username} photo={photoUrl(session.thumbnailPhoto || fetchedPhoto)} onLogout={() => rotorApi.logout().finally(() => auth.clear())}/> : <LoginPage/>
 }
 
-function DashboardApp({ username, photo, canCloseWorkOrderProcess, onLogout }) {
+function DashboardApp({ username, photo, onLogout }) {
   const path = useRoute()
   const route = parseRoute(path)
   useEffect(() => {
@@ -83,8 +82,8 @@ function DashboardApp({ username, photo, canCloseWorkOrderProcess, onLogout }) {
     document.addEventListener('visibilitychange', updateClock)
     return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', updateClock) }
   }, [systemKey])
-  const { revision, transport, machineRevisions, workOrderRevisions, machineStates, connected } =
-    useDashboardRealtime(true,route?.page==='query-wo'?null:system.processType)
+  const { revision, transport, machineRevisions, machineStates, connected } =
+    useDashboardRealtime(true, system.processType)
   useAlarmSound(machineStates, system.processType, route?.page === 'machines')
   const dashboard = useOverviewStream(transport, connected,
     route?.page === 'overview', overviewDays, system.processType)
@@ -123,8 +122,8 @@ function DashboardApp({ username, photo, canCloseWorkOrderProcess, onLogout }) {
     content = <ProductionIssues key={systemKey} systemKey={systemKey} processType={system.processType} revision={revision}/>
   } else if (route.page === 'machines') {
     content = <Machines key={path} system={system} systemKey={systemKey} machineStates={machineStates} statusNow={statusNow} productionRevision={revision} openMachine={openMachine}/>
-  } else if (route.page === 'query-wo') {
-    content = <QueryWorkOrder key={path} systemKey={systemKey} system={system} revisions={workOrderRevisions} canCloseWorkOrderProcess={canCloseWorkOrderProcess}/>
+  } else if (route.page === 'wo-yield') {
+    content = <WorkOrderYield key={path} systemKey={systemKey}/>
   } else if (route.page === 'retention') {
     content = <WorkOrderRetentionPage system={system} systemKey={systemKey}/>
   } else {
@@ -132,7 +131,7 @@ function DashboardApp({ username, photo, canCloseWorkOrderProcess, onLogout }) {
   }
 
   return <div className="shell" style={{ '--accent': system.accent }}>
-    <Sidebar systemKey={systemKey} machineCount={dashboard.data?.machineStatus?.total} changeSystem={key => navigate(`/${key}/overview`)} page={route?.page === 'retention' ? 'query-wo' : route?.page} setPage={page => navigate(`/${systemKey}/${page}`)} username={username} photo={photo} onLogout={onLogout}/>
+    <Sidebar systemKey={systemKey} machineCount={dashboard.data?.machineStatus?.total} changeSystem={key => navigate(`/${key}/overview`)} page={route?.page === 'retention' ? 'wo-yield' : route?.page} setPage={page => navigate(`/${systemKey}/${page}`)} username={username} photo={photo} onLogout={onLogout}/>
     <main><Topbar system={system} connected={route?.page === 'overview' ? dashboard.live : connected} username={username} photo={photo}/><div className="workspace">{content}</div></main>
   </div>
 }

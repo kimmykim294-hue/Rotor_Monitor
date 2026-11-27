@@ -2,6 +2,9 @@ import { effectiveMachineStatus } from '../utils/machineStatus.js'
 import { toUiStatus } from '../api/rotorApi.js'
 import './WorkOrderGroups.css'
 
+const mesErrorMessage = error => error?.includes('MES has no unambiguous quantity for this WO and group')
+  ? 'Group may be incorrect — no matching Group found in MES.' : error
+
 export function WorkOrderGroups({ workOrder, machineStates, statusNow, openMachine,processType }) {
   const groups = Array.isArray(workOrder?.groups) ? workOrder.groups.filter(Boolean) : []
   return <div className="wo-production-groups">
@@ -14,7 +17,7 @@ export function WorkOrderGroups({ workOrder, machineStates, statusNow, openMachi
       </summary>
       <div className="wo-group-note">
         {group.mesSyncedAt ? `Last synced ${new Date(group.mesSyncedAt).toLocaleString()}` : 'No MES quantity available yet'}
-        {group.mesSyncError && <span role="status"> · {group.mesSyncError}</span>}
+        {group.mesSyncError && <span className="wo-group-sync-error" role="status"> · {mesErrorMessage(group.mesSyncError)}</span>}
       </div>
       <div className="wo-group-machines">{machines.map(machine => {
         const event = machineStates?.[machine.machineId]

@@ -27,6 +27,7 @@ public static class StatusStatistics
             .Select(x => new
             {
                 x.MachineId,
+                x.Id,
                 x.MachineName,
                 LifetimeCount = status == MachineStatus.Calculate ? x.CalibrationRequestCount :
                     status == MachineStatus.Error ? x.AlarmCount : x.MaintenanceCount,
@@ -37,7 +38,7 @@ public static class StatusStatistics
         if (machine is null) return null;
         var selectedProcess = ProductionProcesses.Normalize(processType);
         var profile = processType is null ? null : await db.MachineProcessStates.AsNoTracking()
-            .SingleOrDefaultAsync(x => x.MachineId == machineId && x.ProcessType == selectedProcess, cancellationToken);
+            .SingleOrDefaultAsync(x => x.MachineRefId == machine.Id && x.ProcessType == selectedProcess, cancellationToken);
         var lifetimeCount = processType is null ? machine.LifetimeCount : status == MachineStatus.Calculate
             ? profile?.CalibrationRequestCount ?? 0 : status == MachineStatus.Error ? profile?.AlarmCount ?? 0 : profile?.MaintenanceCount ?? 0;
         var latestAt = processType is null ? machine.LatestAt : status == MachineStatus.Calculate
@@ -46,12 +47,14 @@ public static class StatusStatistics
         var midnight = new DateTimeOffset(to.ToOffset(TimeSpan.FromHours(7)).Date, TimeSpan.FromHours(7));
         var from = midnight.AddDays(1 - days).ToUniversalTime();
         var bucket = days == 1 ? "hour" : "day";
+        var statusCode = MachineStatusValueConverter.ToCode(status);
+        var processCode = ProductionProcessValueConverter.ToCode(selectedProcess);
         var rows = await db.Database.SqlQuery<Bucket>($"""
             SELECT date_trunc({bucket}, "OccurredAt" AT TIME ZONE 'Asia/Bangkok') AT TIME ZONE 'Asia/Bangkok' AS "BucketStart",
                    count(*) AS "Count"
             FROM machine_status_events
-            WHERE "MachineId" = {machineId} AND "Status" = {status}
-                AND ({processType == null} OR "ProcessType" = {selectedProcess})
+            WHERE "MachineRefId" = {machine.Id} AND "Status" = {statusCode}
+                AND ({processType == null} OR "ProcessType" = {processCode})
                 AND "OccurredAt" >= {from} AND "OccurredAt" < {to}
             GROUP BY 1 ORDER BY 1
             """).ToListAsync(cancellationToken);

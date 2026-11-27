@@ -27,9 +27,9 @@ public sealed class ProductionIssueService(RotorMonitorDbContext db)
 
     public async Task RecordIssueAsync(ProductionResultEvent result, string category, CancellationToken cancellationToken)
     {
-        var activeKey = $"{result.MachineId}|{result.ProcessType}|{result.WorkOrder}|{category}";
+        var activeKey = $"{result.Machine!.MachineId}|{result.ProcessType}|{result.WorkOrderRecord!.WorkOrderNumber}|{category}";
         var issue = await db.ProductionIssues.SingleOrDefaultAsync(x => x.ActiveKey != null &&
-            x.MachineId==result.MachineId && x.WorkOrder==result.WorkOrder && x.Category==category &&
+            x.MachineId==result.Machine!.MachineId && x.WorkOrder==result.WorkOrderRecord!.WorkOrderNumber && x.Category==category &&
             (x.ProcessType==result.ProcessType || x.ProcessType==null), cancellationToken);
         var isNew = issue is null;
         var reopens = issue?.Status switch
@@ -42,9 +42,11 @@ public sealed class ProductionIssueService(RotorMonitorDbContext db)
         {
             issue = new ProductionIssue
             {
-                MachineId = result.MachineId,
+                MachineRefId = result.MachineRefId,
+                MachineId = result.Machine!.MachineId,
                 ProcessType = result.ProcessType,
-                WorkOrder = result.WorkOrder,
+                WorkOrder = result.WorkOrderRecord!.WorkOrderNumber,
+                WorkOrderRefId = result.WorkOrderRefId,
                 Category = category,
                 ActiveKey = activeKey,
                 FirstSeenAt = result.ReceivedAt
@@ -59,7 +61,9 @@ public sealed class ProductionIssueService(RotorMonitorDbContext db)
                 issue.VerificationStartedAt = null;
                 issue.CorrectionResultAt = null;
                 issue.CorrectionEventId = null;
+                issue.CorrectionEventRefId = null;
                 issue.CorrectionWorkOrder = null;
+                issue.CorrectionWorkOrderRefId = null;
                 issue.CorrectionSerialNumber = null;
             }
         }
@@ -73,6 +77,9 @@ public sealed class ProductionIssueService(RotorMonitorDbContext db)
         if (result.ResultAt > issue.LastResultAt) issue.LastResultAt = result.ResultAt;
         issue.OccurrenceCount++;
         issue.LastEventId = result.EventId;
+        issue.LastEventRefId = result.Id;
+        if (issue.MachineRefId == 0) issue.MachineRefId = result.MachineRefId;
+        if (issue.WorkOrderRefId == 0) issue.WorkOrderRefId = result.WorkOrderRefId;
         issue.LastSerialNumber = result.SerialNumber;
         issue.LastFailureCode = result.FailureCode is { Length: > 200 } code ? code[..200] : result.FailureCode;
         issue.LastFailureMessage = result.FailureMessage is { Length: > 4000 } message ? message[..4000] : result.FailureMessage;
@@ -86,7 +93,9 @@ public sealed class ProductionIssueService(RotorMonitorDbContext db)
                 Action = isNew ? "OPENED" : "REOPENED",
                 Actor = "MACHINE",
                 EventId = result.EventId,
-                WorkOrder = result.WorkOrder,
+                EventRefId = result.Id,
+                WorkOrder = result.WorkOrderRecord!.WorkOrderNumber,
+                WorkOrderRefId = result.WorkOrderRefId,
                 Note = result.FailureCode is { Length: > 1000 } note ? note[..1000] : result.FailureCode
             });
             await db.SaveChangesAsync(cancellationToken);
@@ -95,9 +104,9 @@ public sealed class ProductionIssueService(RotorMonitorDbContext db)
 
     public async Task ConsiderCorrectionAsync(ProductionResultEvent result, CancellationToken cancellationToken)
     {
-        var candidates = await db.ProductionIssues.Where(x => x.MachineId == result.MachineId &&
+        var candidates = await db.ProductionIssues.Where(x => x.MachineId == result.Machine!.MachineId &&
             x.ProcessType==result.ProcessType &&
-            x.WorkOrder != result.WorkOrder && x.ActiveKey != null &&
+            x.WorkOrder != result.WorkOrderRecord!.WorkOrderNumber && x.ActiveKey != null &&
             x.LastSerialNumber == result.SerialNumber && x.LastResultAt < result.ResultAt)
             .ToListAsync(cancellationToken);
         foreach (var issue in candidates)
@@ -106,7 +115,9 @@ public sealed class ProductionIssueService(RotorMonitorDbContext db)
             issue.VerificationStartedAt = result.ReceivedAt;
             issue.CorrectionResultAt = result.ResultAt;
             issue.CorrectionEventId = result.EventId;
-            issue.CorrectionWorkOrder = result.WorkOrder;
+            issue.CorrectionEventRefId = result.Id;
+            issue.CorrectionWorkOrder = result.WorkOrderRecord!.WorkOrderNumber;
+            issue.CorrectionWorkOrderRefId = result.WorkOrderRefId;
             issue.CorrectionSerialNumber = result.SerialNumber;
             db.ProductionIssueActions.Add(new ProductionIssueAction
             {
@@ -115,7 +126,9 @@ public sealed class ProductionIssueService(RotorMonitorDbContext db)
                 Action = "CORRECTION_DETECTED",
                 Actor = "SYSTEM",
                 EventId = result.EventId,
-                WorkOrder = result.WorkOrder,
+                EventRefId = result.Id,
+                WorkOrder = result.WorkOrderRecord!.WorkOrderNumber,
+                WorkOrderRefId = result.WorkOrderRefId,
                 Note = $"Same serial {result.SerialNumber} was recorded under a new WO."
             });
         }

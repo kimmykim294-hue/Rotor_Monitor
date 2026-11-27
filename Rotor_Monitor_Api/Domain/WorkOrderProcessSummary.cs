@@ -3,13 +3,16 @@ namespace RotorMonitor.Api.Domain;
 public sealed class WorkOrderProcessSummary
 {
     public long Id { get; set; }
-    public string WorkOrder { get; set; } = "";
+    public long WorkOrderRefId { get; set; }
+    public WorkOrder? WorkOrderRecord { get; set; }
     public string ProcessType { get; set; } = ProductionProcesses.ActiveBalance;
     public string OperationCode { get; set; } = ProductionProcesses.ActiveBalance;
     public int CurrentPassQty { get; set; }
     public int CurrentFailQty { get; set; }
+    public int CurrentTestFailQty { get; set; }
     public int PassAttemptQty { get; set; }
     public int FailAttemptQty { get; set; }
+    public int TestFailAttemptQty { get; set; }
     public string? MesGroupName { get; set; }
     public int? MesPassQty { get; set; }
     public DateTimeOffset? MesSyncedAt { get; set; }

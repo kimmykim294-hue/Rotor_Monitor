@@ -8,6 +8,7 @@
 .wo-production-group small { display: block; margin-top: 4px; font-size: 11px; font-weight: 400; color: #637a75; }
 .wo-group-quantity { margin-left: auto; text-align: right; white-space: nowrap; }
 .wo-group-note { padding: 8px 14px; font-size: 11px; color: #637a75; overflow-wrap: anywhere; }
+.wo-group-sync-error{color:#c43d35;font-weight:700}
 .wo-group-machines { padding: 0 14px 8px 28px; }
 .wo-group-machines button { width: 100%; display: flex; align-items: center; gap: 12px; background: transparent; border: 0; border-top: 1px solid #e4ebe8; padding: 12px 0; text-align: left; color: #173e33; cursor: pointer; }
 .wo-group-machines button:hover { background: #f2f7f5; }

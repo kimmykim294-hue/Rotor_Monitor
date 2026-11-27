@@ -12,21 +12,28 @@ public static class CurrentWorkOrderCycleTime
         if (pairs.Length == 0) return [];
         var ids = pairs.Select(x => x.Key).ToArray();
         var orders = pairs.Select(x => x.Value!).ToArray();
+        var processCode = ProductionProcessValueConverter.ToCode(processType);
         // One page-scoped query, not one history query per card. No day restriction.
         var rows = await db.Database.SqlQuery<CycleRow>($"""
             WITH assignments AS (
-                SELECT * FROM unnest({ids}::text[], {orders}::text[]) AS a(machine_id, work_order)
+                SELECT a.*, m."Id" AS machine_ref_id, w."Id" AS work_order_ref_id
+                FROM unnest({ids}::text[], {orders}::text[]) AS a(machine_id, work_order)
+                JOIN machines m ON m."MachineId"=a.machine_id
+                JOIN work_orders w ON w."WorkOrderNumber"=a.work_order
             ), samples AS (
             SELECT a.machine_id, SUM(e."CycleTimeSeconds") AS total, COUNT(e."CycleTimeSeconds") AS n
             FROM assignments a
-            LEFT JOIN production_result_events e ON e."MachineId"=a.machine_id
-                AND e."WorkOrder"=a.work_order AND e."ProcessType"={processType}
-                AND e."Disposition"='PRODUCTION' AND e."CycleTimeSeconds">=0
+            LEFT JOIN production_result_events e ON e."MachineRefId"=a.machine_ref_id
+                AND e."WorkOrderRefId"=a.work_order_ref_id AND e."ProcessType"={processCode}
+                AND e."Disposition"=1 AND e."CycleTimeSeconds">=0
             GROUP BY a.machine_id
             UNION ALL
             SELECT a.machine_id, SUM(d."CycleTimeTotalSeconds"), SUM(d."CycleTimeSamples")
-            FROM assignments a JOIN production_daily_summaries d ON d."MachineId"=a.machine_id
-                AND d."WorkOrder"=a.work_order AND d."ProcessType"={processType}
+            FROM assignments a
+            JOIN machines m ON m."MachineId"=a.machine_id
+            JOIN work_orders w ON w."WorkOrderNumber"=a.work_order
+            JOIN production_daily_summaries d ON d."MachineRefId"=m."Id"
+                AND d."WorkOrderRefId"=w."Id" AND d."ProcessType"={processCode}
                 AND d."CycleTimeTotalSeconds">=0 AND d."CycleTimeSamples">0
             GROUP BY a.machine_id
             )

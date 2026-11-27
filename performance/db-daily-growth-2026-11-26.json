@@ -1,0 +1,753 @@
+{
+  "measuredForDate": "2026-11-26",
+  "timeZone": "Asia/Bangkok",
+  "database": "rotor_monitor",
+  "host": "localhost",
+  "complete7Days": "2026-11-19 through 2026-11-25",
+  "complete30Days": "2026-10-27 through 2026-11-25",
+  "warning": "Counts use surviving rows and their recorded timestamps, not historical file-size samples. Retention, imports and migrations can bias them. No true MB/day history exists yet.",
+  "tables": [
+    {
+      "table": "production_result_events",
+      "rows": 12271,
+      "averageRowBytes": 278.81607040990957,
+      "tableBytes": 3710976,
+      "indexBytes": 5693440,
+      "totalBytes": 9404416,
+      "clock": "server_received",
+      "retention": "WO",
+      "firstDate": "2026-10-12",
+      "lastDate": "2026-11-05",
+      "recent7": 0,
+      "recent30": 11188,
+      "daysWithRows7": 0,
+      "daysWithRows30": 8,
+      "last7Days": []
+    },
+    {
+      "table": "balance_result_details",
+      "rows": 8593,
+      "averageRowBytes": 108.37193064121959,
+      "tableBytes": 1048576,
+      "indexBytes": 212992,
+      "totalBytes": 1261568,
+      "clock": "none",
+      "retention": "WO cascade",
+      "firstDate": null,
+      "lastDate": null,
+      "recent7": null,
+      "recent30": null,
+      "daysWithRows7": 0,
+      "daysWithRows30": 0,
+      "last7Days": []
+    },
+    {
+      "table": "serial_latest_results",
+      "rows": 11707,
+      "averageRowBytes": 148.11651148885284,
+      "tableBytes": 1843200,
+      "indexBytes": 1630208,
+      "totalBytes": 3473408,
+      "clock": "none",
+      "retention": "WO",
+      "firstDate": null,
+      "lastDate": null,
+      "recent7": null,
+      "recent30": null,
+      "daysWithRows7": 0,
+      "daysWithRows30": 0,
+      "last7Days": []
+    },
+    {
+      "table": "work_order_group_serials",
+      "rows": 11708,
+      "averageRowBytes": 121.76332422275367,
+      "tableBytes": 1540096,
+      "indexBytes": 1695744,
+      "totalBytes": 3235840,
+      "clock": "none",
+      "retention": "WO cascade",
+      "firstDate": null,
+      "lastDate": null,
+      "recent7": null,
+      "recent30": null,
+      "daysWithRows7": 0,
+      "daysWithRows30": 0,
+      "last7Days": []
+    },
+    {
+      "table": "production_hourly_summaries",
+      "rows": 368,
+      "averageRowBytes": 163.6304347826087,
+      "tableBytes": 106496,
+      "indexBytes": 180224,
+      "totalBytes": 286720,
+      "clock": "production_bucket",
+      "retention": "WO",
+      "firstDate": "2026-10-12",
+      "lastDate": "2569-11-04",
+      "recent7": 0,
+      "recent30": 281,
+      "daysWithRows7": 0,
+      "daysWithRows30": 8,
+      "last7Days": []
+    },
+    {
+      "table": "production_daily_summaries",
+      "rows": 35,
+      "averageRowBytes": 160.68571428571428,
+      "tableBytes": 49152,
+      "indexBytes": 81920,
+      "totalBytes": 131072,
+      "clock": "production_date",
+      "retention": "not purged",
+      "firstDate": "2026-10-19",
+      "lastDate": "2026-10-29",
+      "recent7": 0,
+      "recent30": 6,
+      "daysWithRows7": 0,
+      "daysWithRows30": 3,
+      "last7Days": []
+    },
+    {
+      "table": "machine_status_spans",
+      "rows": 9258,
+      "averageRowBytes": 79.99967595593,
+      "tableBytes": 1540096,
+      "indexBytes": 2400256,
+      "totalBytes": 3940352,
+      "clock": "status_started",
+      "retention": "not purged",
+      "firstDate": "2026-11-13",
+      "lastDate": "2026-11-25",
+      "recent7": 6495,
+      "recent30": 9258,
+      "daysWithRows7": 7,
+      "daysWithRows30": 13,
+      "last7Days": [
+        {
+          "day": "2026-11-19",
+          "count": 687
+        },
+        {
+          "day": "2026-11-20",
+          "count": 692
+        },
+        {
+          "day": "2026-11-21",
+          "count": 700
+        },
+        {
+          "day": "2026-11-22",
+          "count": 64
+        },
+        {
+          "day": "2026-11-23",
+          "count": 857
+        },
+        {
+          "day": "2026-11-24",
+          "count": 2025
+        },
+        {
+          "day": "2026-11-25",
+          "count": 1470
+        }
+      ]
+    },
+    {
+      "table": "machine_status_events",
+      "rows": 26,
+      "averageRowBytes": 155.3846153846154,
+      "tableBytes": 16384,
+      "indexBytes": 32768,
+      "totalBytes": 49152,
+      "clock": "server_received",
+      "retention": "not purged",
+      "firstDate": "2026-10-27",
+      "lastDate": "2026-11-05",
+      "recent7": 0,
+      "recent30": 26,
+      "daysWithRows7": 0,
+      "daysWithRows30": 8,
+      "last7Days": []
+    },
+    {
+      "table": "machine_activity_events",
+      "rows": 132,
+      "averageRowBytes": 152.88636363636363,
+      "tableBytes": 65536,
+      "indexBytes": 98304,
+      "totalBytes": 163840,
+      "clock": "server_created",
+      "retention": "not purged",
+      "firstDate": "2026-10-13",
+      "lastDate": "2026-11-05",
+      "recent7": 0,
+      "recent30": 78,
+      "daysWithRows7": 0,
+      "daysWithRows30": 8,
+      "last7Days": []
+    },
+    {
+      "table": "machine_process_changes",
+      "rows": 8,
+      "averageRowBytes": 71.625,
+      "tableBytes": 16384,
+      "indexBytes": 32768,
+      "totalBytes": 49152,
+      "clock": "process_changed",
+      "retention": "not purged",
+      "firstDate": "2026-11-11",
+      "lastDate": "2026-11-18",
+      "recent7": 0,
+      "recent30": 8,
+      "daysWithRows7": 0,
+      "daysWithRows30": 4,
+      "last7Days": []
+    },
+    {
+      "table": "machine_production_runs",
+      "rows": 74,
+      "averageRowBytes": 150.48648648648648,
+      "tableBytes": 57344,
+      "indexBytes": 81920,
+      "totalBytes": 139264,
+      "clock": "production_started",
+      "retention": "not purged",
+      "firstDate": "2026-10-12",
+      "lastDate": "2569-11-04",
+      "recent7": 0,
+      "recent30": 41,
+      "daysWithRows7": 0,
+      "daysWithRows30": 8,
+      "last7Days": []
+    },
+    {
+      "table": "machine_production_run_operators",
+      "rows": 79,
+      "averageRowBytes": 75.75949367088607,
+      "tableBytes": 49152,
+      "indexBytes": 32768,
+      "totalBytes": 81920,
+      "clock": "first_result_time",
+      "retention": "not purged",
+      "firstDate": "2026-10-12",
+      "lastDate": "2569-11-04",
+      "recent7": 0,
+      "recent30": 44,
+      "daysWithRows7": 0,
+      "daysWithRows30": 8,
+      "last7Days": []
+    },
+    {
+      "table": "work_order_production_scopes",
+      "rows": 76,
+      "averageRowBytes": 134.69736842105263,
+      "tableBytes": 65536,
+      "indexBytes": 81920,
+      "totalBytes": 147456,
+      "clock": "first_result_time",
+      "retention": "not purged",
+      "firstDate": "2026-10-12",
+      "lastDate": "2029-04-01",
+      "recent7": 0,
+      "recent30": 42,
+      "daysWithRows7": 0,
+      "daysWithRows30": 8,
+      "last7Days": []
+    },
+    {
+      "table": "work_order_process_summaries",
+      "rows": 37,
+      "averageRowBytes": 211.67567567567568,
+      "tableBytes": 65536,
+      "indexBytes": 65536,
+      "totalBytes": 131072,
+      "clock": "first_result_time",
+      "retention": "not purged",
+      "firstDate": "2026-10-12",
+      "lastDate": "2569-11-04",
+      "recent7": 0,
+      "recent30": 20,
+      "daysWithRows7": 0,
+      "daysWithRows30": 7,
+      "last7Days": []
+    },
+    {
+      "table": "work_order_groups",
+      "rows": 36,
+      "averageRowBytes": 131.77777777777777,
+      "tableBytes": 57344,
+      "indexBytes": 32768,
+      "totalBytes": 90112,
+      "clock": "none",
+      "retention": "not purged",
+      "firstDate": null,
+      "lastDate": null,
+      "recent7": null,
+      "recent30": null,
+      "daysWithRows7": 0,
+      "daysWithRows30": 0,
+      "last7Days": []
+    },
+    {
+      "table": "work_order_group_machines",
+      "rows": 67,
+      "averageRowBytes": 111.23880597014926,
+      "tableBytes": 49152,
+      "indexBytes": 65536,
+      "totalBytes": 114688,
+      "clock": "none",
+      "retention": "not purged",
+      "firstDate": null,
+      "lastDate": null,
+      "recent7": null,
+      "recent30": null,
+      "daysWithRows7": 0,
+      "daysWithRows30": 0,
+      "last7Days": []
+    },
+    {
+      "table": "work_orders",
+      "rows": 35,
+      "averageRowBytes": 148.57142857142858,
+      "tableBytes": 16384,
+      "indexBytes": 49152,
+      "totalBytes": 65536,
+      "clock": "server_created",
+      "retention": "not purged",
+      "firstDate": "2026-10-12",
+      "lastDate": "2026-11-05",
+      "recent7": 0,
+      "recent30": 20,
+      "daysWithRows7": 0,
+      "daysWithRows30": 6,
+      "last7Days": []
+    },
+    {
+      "table": "mes_session_leases",
+      "rows": 21,
+      "averageRowBytes": 4948.190476190476,
+      "tableBytes": 286720,
+      "indexBytes": 49152,
+      "totalBytes": 335872,
+      "clock": "server_created",
+      "retention": "not purged",
+      "firstDate": "2026-11-04",
+      "lastDate": "2026-11-26",
+      "recent7": 1,
+      "recent30": 19,
+      "daysWithRows7": 1,
+      "daysWithRows30": 7,
+      "last7Days": [
+        {
+          "day": "2026-11-25",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "table": "production_issues",
+      "rows": 0,
+      "averageRowBytes": 0,
+      "tableBytes": 16384,
+      "indexBytes": 163840,
+      "totalBytes": 180224,
+      "clock": "server_first_seen",
+      "retention": "not purged",
+      "firstDate": null,
+      "lastDate": null,
+      "recent7": 0,
+      "recent30": 0,
+      "daysWithRows7": 0,
+      "daysWithRows30": 0,
+      "last7Days": []
+    },
+    {
+      "table": "production_issue_actions",
+      "rows": 0,
+      "averageRowBytes": 0,
+      "tableBytes": 16384,
+      "indexBytes": 65536,
+      "totalBytes": 81920,
+      "clock": "action_time",
+      "retention": "not purged",
+      "firstDate": null,
+      "lastDate": null,
+      "recent7": 0,
+      "recent30": 0,
+      "daysWithRows7": 0,
+      "daysWithRows30": 0,
+      "last7Days": []
+    },
+    {
+      "table": "machines",
+      "rows": 137,
+      "averageRowBytes": 151.06569343065692,
+      "tableBytes": 57344,
+      "indexBytes": 65536,
+      "totalBytes": 122880,
+      "clock": "server_created_or_migration",
+      "retention": "not purged",
+      "firstDate": "2026-10-12",
+      "lastDate": "2026-11-26",
+      "recent7": 0,
+      "recent30": 34,
+      "daysWithRows7": 0,
+      "daysWithRows30": 7,
+      "last7Days": []
+    },
+    {
+      "table": "machine_states",
+      "rows": 49,
+      "averageRowBytes": 125.9795918367347,
+      "tableBytes": 49152,
+      "indexBytes": 32768,
+      "totalBytes": 81920,
+      "clock": "none",
+      "retention": "updated in place",
+      "firstDate": null,
+      "lastDate": null,
+      "recent7": null,
+      "recent30": null,
+      "daysWithRows7": 0,
+      "daysWithRows30": 0,
+      "last7Days": []
+    },
+    {
+      "table": "machine_process_states",
+      "rows": 52,
+      "averageRowBytes": 116.86538461538461,
+      "tableBytes": 57344,
+      "indexBytes": 32768,
+      "totalBytes": 90112,
+      "clock": "none",
+      "retention": "updated in place",
+      "firstDate": null,
+      "lastDate": null,
+      "recent7": null,
+      "recent30": null,
+      "daysWithRows7": 0,
+      "daysWithRows30": 0,
+      "last7Days": []
+    }
+  ],
+  "statusSpanDays": [
+    {
+      "day": "2026-11-13",
+      "rows": 784,
+      "machinesWithNewSpans": 39
+    },
+    {
+      "day": "2026-11-14",
+      "rows": 654,
+      "machinesWithNewSpans": 29
+    },
+    {
+      "day": "2026-11-15",
+      "rows": 137,
+      "machinesWithNewSpans": 19
+    },
+    {
+      "day": "2026-11-16",
+      "rows": 447,
+      "machinesWithNewSpans": 40
+    },
+    {
+      "day": "2026-11-17",
+      "rows": 256,
+      "machinesWithNewSpans": 19
+    },
+    {
+      "day": "2026-11-18",
+      "rows": 485,
+      "machinesWithNewSpans": 29
+    },
+    {
+      "day": "2026-11-19",
+      "rows": 687,
+      "machinesWithNewSpans": 44
+    },
+    {
+      "day": "2026-11-20",
+      "rows": 692,
+      "machinesWithNewSpans": 48
+    },
+    {
+      "day": "2026-11-21",
+      "rows": 700,
+      "machinesWithNewSpans": 32
+    },
+    {
+      "day": "2026-11-22",
+      "rows": 64,
+      "machinesWithNewSpans": 9
+    },
+    {
+      "day": "2026-11-23",
+      "rows": 857,
+      "machinesWithNewSpans": 63
+    },
+    {
+      "day": "2026-11-24",
+      "rows": 2025,
+      "machinesWithNewSpans": 80
+    },
+    {
+      "day": "2026-11-25",
+      "rows": 1470,
+      "machinesWithNewSpans": 89
+    }
+  ],
+  "statistics": [
+    {
+      "table": "__EFMigrationsHistory",
+      "inserts": 153,
+      "updates": 0,
+      "deletes": 2,
+      "estimatedLive": 72,
+      "estimatedDead": 30
+    },
+    {
+      "table": "balance_result_details",
+      "inserts": 18769,
+      "updates": 0,
+      "deletes": 9778,
+      "estimatedLive": 8593,
+      "estimatedDead": 1512
+    },
+    {
+      "table": "machine_activity_events",
+      "inserts": 914,
+      "updates": 2388,
+      "deletes": 400,
+      "estimatedLive": 132,
+      "estimatedDead": 6
+    },
+    {
+      "table": "machine_process_changes",
+      "inserts": 14,
+      "updates": 40,
+      "deletes": 0,
+      "estimatedLive": 8,
+      "estimatedDead": 46
+    },
+    {
+      "table": "machine_process_states",
+      "inserts": 211,
+      "updates": 533,
+      "deletes": 0,
+      "estimatedLive": 52,
+      "estimatedDead": 53
+    },
+    {
+      "table": "machine_production_run_operators",
+      "inserts": 1283,
+      "updates": 25556,
+      "deletes": 201,
+      "estimatedLive": 79,
+      "estimatedDead": 3
+    },
+    {
+      "table": "machine_production_runs",
+      "inserts": 700,
+      "updates": 26707,
+      "deletes": 201,
+      "estimatedLive": 74,
+      "estimatedDead": 6
+    },
+    {
+      "table": "machine_states",
+      "inserts": 401,
+      "updates": 338510,
+      "deletes": 212,
+      "estimatedLive": 49,
+      "estimatedDead": 3
+    },
+    {
+      "table": "machine_status_events",
+      "inserts": 189,
+      "updates": 156,
+      "deletes": 1,
+      "estimatedLive": 26,
+      "estimatedDead": 42
+    },
+    {
+      "table": "machine_status_spans",
+      "inserts": 9260,
+      "updates": 13452,
+      "deletes": 0,
+      "estimatedLive": 9258,
+      "estimatedDead": 0
+    },
+    {
+      "table": "machines",
+      "inserts": 502,
+      "updates": 338117,
+      "deletes": 213,
+      "estimatedLive": 137,
+      "estimatedDead": 15
+    },
+    {
+      "table": "mes_session_leases",
+      "inserts": 38,
+      "updates": 53,
+      "deletes": 0,
+      "estimatedLive": 21,
+      "estimatedDead": 44
+    },
+    {
+      "table": "production_daily_summaries",
+      "inserts": 129,
+      "updates": 210,
+      "deletes": 0,
+      "estimatedLive": 35,
+      "estimatedDead": 1
+    },
+    {
+      "table": "production_hourly_summaries",
+      "inserts": 1281,
+      "updates": 57298,
+      "deletes": 459,
+      "estimatedLive": 368,
+      "estimatedDead": 22
+    },
+    {
+      "table": "production_issue_actions",
+      "inserts": 4,
+      "updates": 0,
+      "deletes": 0,
+      "estimatedLive": 0,
+      "estimatedDead": 4
+    },
+    {
+      "table": "production_issues",
+      "inserts": 4,
+      "updates": 0,
+      "deletes": 0,
+      "estimatedLive": 0,
+      "estimatedDead": 4
+    },
+    {
+      "table": "production_result_events",
+      "inserts": 26380,
+      "updates": 73628,
+      "deletes": 13878,
+      "estimatedLive": 12271,
+      "estimatedDead": 31
+    },
+    {
+      "table": "serial_latest_results",
+      "inserts": 21844,
+      "updates": 75211,
+      "deletes": 9479,
+      "estimatedLive": 11707,
+      "estimatedDead": 13
+    },
+    {
+      "table": "work_order_group_backfill",
+      "inserts": 2,
+      "updates": 121,
+      "deletes": 0,
+      "estimatedLive": 1,
+      "estimatedDead": 32
+    },
+    {
+      "table": "work_order_group_machines",
+      "inserts": 412,
+      "updates": 21098,
+      "deletes": 0,
+      "estimatedLive": 67,
+      "estimatedDead": 0
+    },
+    {
+      "table": "work_order_group_serials",
+      "inserts": 13190,
+      "updates": 70835,
+      "deletes": 520,
+      "estimatedLive": 11708,
+      "estimatedDead": 0
+    },
+    {
+      "table": "work_order_groups",
+      "inserts": 190,
+      "updates": 5037,
+      "deletes": 0,
+      "estimatedLive": 36,
+      "estimatedDead": 19
+    },
+    {
+      "table": "work_order_process_summaries",
+      "inserts": 751,
+      "updates": 22341,
+      "deletes": 600,
+      "estimatedLive": 37,
+      "estimatedDead": 43
+    },
+    {
+      "table": "work_order_production_scopes",
+      "inserts": 1026,
+      "updates": 25514,
+      "deletes": 600,
+      "estimatedLive": 76,
+      "estimatedDead": 0
+    },
+    {
+      "table": "work_orders",
+      "inserts": 944,
+      "updates": 26164,
+      "deletes": 800,
+      "estimatedLive": 35,
+      "estimatedDead": 3
+    }
+  ],
+  "estimate": {
+    "spansRowsPerDay": 927.8571428571429,
+    "spansBytesPerRowRange": [
+      254.83862605314323,
+      425.6158997623677
+    ],
+    "spansMBPerDay": [
+      0.2364538394593093,
+      0.3949107527080826
+    ],
+    "spansMB90days": [
+      21.280845551337837,
+      35.54196774372744
+    ],
+    "spansMB365days": [
+      86.3056514026479,
+      144.14242473845013
+    ]
+  },
+  "interpretation": {
+    "nonPurgedMeasuredTablesBytes": 5824512,
+    "noHistoricalSizeSnapshots": true,
+    "eventDataStale": "Latest surviving ReceivedAt is 2026-11-05; this local database does not represent current 24-hour production throughput.",
+    "timestampAnomalies": [
+      {
+        "table": "production_hourly_summaries",
+        "lastDate": "2569-11-04"
+      },
+      {
+        "table": "machine_production_runs",
+        "lastDate": "2569-11-04"
+      },
+      {
+        "table": "machine_production_run_operators",
+        "lastDate": "2569-11-04"
+      },
+      {
+        "table": "work_order_production_scopes",
+        "lastDate": "2029-04-01"
+      },
+      {
+        "table": "work_order_process_summaries",
+        "lastDate": "2569-11-04"
+      }
+    ],
+    "caution": "Event and production timestamps are not a record of file growth. Do not treat tables with no recent surviving rows as zero future growth. Pg_stat counters also include maintenance, migrations and rolled-back diagnostic work.",
+    "statusProjection": "90/365-day estimates extrapolate the observed 7 complete days and the current workload only; they exclude WAL/backups and do not scale directly with production-result counts."
+  }
+}

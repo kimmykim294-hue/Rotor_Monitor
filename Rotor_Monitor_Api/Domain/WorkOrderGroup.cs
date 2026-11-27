@@ -2,7 +2,8 @@ namespace RotorMonitor.Api.Domain;
 
 public sealed class WorkOrderGroup
 {
-    public string WorkOrder { get; set; } = "";
+    public long WorkOrderRefId { get; set; }
+    public WorkOrder WorkOrderRecord { get; set; } = null!;
     public string ProcessType { get; set; } = "";
     public string GroupName { get; set; } = "";
     public int? MesPassQty { get; set; }
@@ -13,11 +14,13 @@ public sealed class WorkOrderGroup
 
 public sealed class WorkOrderGroupMachine
 {
-    public string WorkOrder { get; set; } = "";
+    public long WorkOrderRefId { get; set; }
+    public WorkOrder WorkOrderRecord { get; set; } = null!;
     public string ProcessType { get; set; } = "";
     public string GroupName { get; set; } = "";
-    public string MachineId { get; set; } = "";
-    public string MachineName { get; set; } = "";
+    public long MachineRefId { get; set; }
+    public Machine Machine { get; set; } = null!;
     public long LastEventId { get; set; }
+    public long? LastEventRefId { get; set; }
     public int PassQty { get; set; }
 }

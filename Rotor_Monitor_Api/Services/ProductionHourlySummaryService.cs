@@ -26,6 +26,7 @@ public sealed class ProductionHourlySummaryService(
         var bucketStart = GetBucketStart(resultAt);
         var pass = result == "PASS" ? 1 : 0;
         var fail = result == "FAIL" ? 1 : 0;
+        var ng = result == "NG" ? 1 : 0;
         // Keep invalid source values on the raw event for diagnostics, but never let
         // null/negative durations contaminate operational cycle-time aggregates.
         var validCycleTime = cycleTimeSeconds is >= 0 ? cycleTimeSeconds : null;
@@ -33,15 +34,19 @@ public sealed class ProductionHourlySummaryService(
         var cycleSamples = validCycleTime.HasValue ? 1 : 0;
         var rpmTotal = rpm ?? 0;
         var rpmSamples = rpm.HasValue ? 1 : 0;
+        var processCode = ProductionProcessValueConverter.ToCode(processType);
         return db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO production_hourly_summaries
-                ("BucketStart", "MachineId", "WorkOrder", "ProcessType", "OperationCode", "PassAttempts", "FailAttempts",
+                ("BucketStart", "MachineRefId", "WorkOrderRefId", "ProcessType", "OperationCode", "PassAttempts", "FailAttempts", "TestFailAttempts",
                  "Output", "CycleTimeTotalSeconds", "CycleTimeSamples", "RpmTotal", "RpmSamples", "UpdatedAt")
-            VALUES ({bucketStart}, {machineId}, {workOrder}, {processType}, {operationCode}, {pass}, {fail}, 0,
+            VALUES ({bucketStart}, (SELECT "Id" FROM machines WHERE "MachineId"={machineId}),
+                    (SELECT "Id" FROM work_orders WHERE "WorkOrderNumber"={workOrder}),
+                    {processCode}, {operationCode}, {pass}, {fail}, {ng}, 0,
                     {cycleTotal}, {cycleSamples}, {rpmTotal}, {rpmSamples}, {updatedAt})
-            ON CONFLICT ("BucketStart", "MachineId", "WorkOrder", "ProcessType", "OperationCode") DO UPDATE SET
+            ON CONFLICT ("BucketStart", "MachineRefId", "WorkOrderRefId", "ProcessType", "OperationCode") DO UPDATE SET
                 "PassAttempts" = production_hourly_summaries."PassAttempts" + EXCLUDED."PassAttempts",
                 "FailAttempts" = production_hourly_summaries."FailAttempts" + EXCLUDED."FailAttempts",
+                "TestFailAttempts" = production_hourly_summaries."TestFailAttempts" + EXCLUDED."TestFailAttempts",
                 "CycleTimeTotalSeconds" = production_hourly_summaries."CycleTimeTotalSeconds" + EXCLUDED."CycleTimeTotalSeconds",
                 "CycleTimeSamples" = production_hourly_summaries."CycleTimeSamples" + EXCLUDED."CycleTimeSamples",
                 "RpmTotal" = production_hourly_summaries."RpmTotal" + EXCLUDED."RpmTotal",
@@ -61,13 +66,16 @@ public sealed class ProductionHourlySummaryService(
         CancellationToken cancellationToken)
     {
         var bucketStart = GetBucketStart(resultAt);
+        var processCode = ProductionProcessValueConverter.ToCode(processType);
         return db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO production_hourly_summaries
-                ("BucketStart", "MachineId", "WorkOrder", "ProcessType", "OperationCode", "PassAttempts", "FailAttempts",
+                ("BucketStart", "MachineRefId", "WorkOrderRefId", "ProcessType", "OperationCode", "PassAttempts", "FailAttempts", "TestFailAttempts",
                  "Output", "CycleTimeTotalSeconds", "CycleTimeSamples", "RpmTotal", "RpmSamples", "UpdatedAt")
-            VALUES ({bucketStart}, {machineId}, {workOrder}, {processType}, {operationCode}, 0, 0, {delta}, 0, 0, 0, 0, {updatedAt})
-            ON CONFLICT ("BucketStart", "MachineId", "WorkOrder", "ProcessType", "OperationCode") DO UPDATE SET
-                "Output" = GREATEST(0, production_hourly_summaries."Output" + EXCLUDED."Output"),
+            VALUES ({bucketStart}, (SELECT "Id" FROM machines WHERE "MachineId"={machineId}),
+                    (SELECT "Id" FROM work_orders WHERE "WorkOrderNumber"={workOrder}),
+                    {processCode}, {operationCode}, 0, 0, 0, GREATEST(0, {delta}), 0, 0, 0, 0, {updatedAt})
+            ON CONFLICT ("BucketStart", "MachineRefId", "WorkOrderRefId", "ProcessType", "OperationCode") DO UPDATE SET
+                "Output" = GREATEST(0, production_hourly_summaries."Output" + {delta}),
                 "UpdatedAt" = EXCLUDED."UpdatedAt";
             """, cancellationToken);
     }

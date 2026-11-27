@@ -160,7 +160,6 @@ static async Task CleanupAsync(string connectionString)
         DELETE FROM production_result_events WHERE "WorkOrder" LIKE 'LOAD100-%';
         DELETE FROM production_hourly_summaries WHERE "WorkOrder" LIKE 'LOAD100-%';
         DELETE FROM production_daily_summaries WHERE "WorkOrder" LIKE 'LOAD100-%';
-        DELETE FROM work_order_shift_summaries WHERE "WorkOrder" LIKE 'LOAD100-%';
         DELETE FROM work_order_production_scopes WHERE "WorkOrder" LIKE 'LOAD100-%';
         DELETE FROM work_order_process_summaries WHERE "WorkOrder" LIKE 'LOAD100-%';
         DELETE FROM machine_status_events WHERE "MachineId" LIKE '02A100%';

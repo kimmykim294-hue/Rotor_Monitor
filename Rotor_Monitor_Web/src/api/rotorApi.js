@@ -67,12 +67,7 @@ export const rotorApi = {
   machineResults: (machineId, filters, options) => request(`/machines/${encodeURIComponent(machineId)}/results${queryString(filters)}`, options),
   machineProductionHistory: (machineId, filters) => request(`/machines/${encodeURIComponent(machineId)}/production-history${queryString(filters)}`),
   machineActivityTimeline: (machineId, filters, options) => request(`/machines/${encodeURIComponent(machineId)}/activity-timeline${queryString(filters)}`, options),
-  workOrder: (workOrder, processType, options) => request(`/work-orders/${encodeURIComponent(workOrder)}/summary${queryString({ processType })}`, options)
-    .then(data => data?.found === false ? null : data),
-  completeWorkOrderProcess: (workOrder, processType, operationCode, expectedUpdatedAt, note) => request(`/work-orders/${encodeURIComponent(workOrder)}/complete-process`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ processType, operationCode, expectedUpdatedAt, note }),
-  }),
+  workOrderYield: (workOrder, options) => request(`/work-orders/${encodeURIComponent(workOrder)}/yield`, options),
   workOrderResults: (workOrder, filters, options) => request(`/work-orders/${encodeURIComponent(workOrder)}/results${queryString(filters)}`, options),
   mesArchiveScope: (workOrder, options) => request(`/work-orders/${encodeURIComponent(workOrder)}/mes-archive/scope`,options),
   mesArchiveSearch: (workOrder, body, options) => request(`/work-orders/${encodeURIComponent(workOrder)}/mes-archive/search`, {
@@ -150,7 +145,7 @@ export function toLogRow(item) {
     machine: item.machineId,
     machineName: item.machineName || item.machineId || '—',
     shift: item.shift,
-    output: item.result,
+    output: item.result === 'NG' ? 'TEST FAIL' : item.result,
     cycleTime: formatCycleTime(item.cycleTimeSeconds),
     end: formatTime(item.resultAt),
   }

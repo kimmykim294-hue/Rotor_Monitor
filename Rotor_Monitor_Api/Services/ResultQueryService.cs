@@ -23,8 +23,8 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
             return "to must be a UTC timestamp ending with Z.";
         if (parameters.From > parameters.To) return "from must be earlier than or equal to to.";
         if (!string.IsNullOrWhiteSpace(parameters.Result) &&
-            parameters.Result.Trim().ToUpperInvariant() is not ("PASS" or "FAIL"))
-            return "result must be PASS or FAIL.";
+            parameters.Result.Trim().ToUpperInvariant() is not ("PASS" or "FAIL" or "NG"))
+            return "result must be PASS, FAIL or NG.";
         if (parameters.Search?.Trim().Length > 200)
             return "search must be at most 200 characters.";
         if (parameters.Sort is not null && parameters.Sort.Trim().ToLowerInvariant() is not ("newest" or "oldest"))
@@ -35,6 +35,7 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
     public async Task<object?> GetByEventIdAsync(Guid eventId, CancellationToken cancellationToken)
     {
         var x = await db.ProductionResultEvents.AsNoTracking().Include(x => x.BalanceDetails)
+            .Include(x => x.Machine).Include(x => x.WorkOrderRecord)
             .SingleOrDefaultAsync(x => x.EventId == eventId, cancellationToken);
         return x is null ? null : ToDetail(x);
     }
@@ -65,9 +66,9 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
         var query = ApplyFilters(db.ProductionResultEvents.AsNoTracking()
             .Where(x => x.Disposition == "PRODUCTION"), parameters);
         if (!string.IsNullOrWhiteSpace(workOrder))
-            query = query.Where(x => x.WorkOrder == workOrder);
+            query = query.Where(x => x.WorkOrderRecord!.WorkOrderNumber == workOrder);
         if (!string.IsNullOrWhiteSpace(machineId))
-            query = query.Where(x => x.MachineId == machineId);
+            query = query.Where(x => x.Machine!.MachineId == machineId);
 
         var oldestFirst = string.Equals(parameters.Sort?.Trim(), "oldest", StringComparison.OrdinalIgnoreCase);
         // Exact COUNT(*) is intentionally opt-in. On multi-million-row histories it can
@@ -96,10 +97,10 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
                 x.EventId,
                 x.ProcessType,
                 x.OperationCode,
-                x.MachineId,
-                x.MachineName,
-                x.WorkOrder,
-                Model = db.WorkOrders.Where(workOrder => workOrder.WorkOrderNumber == x.WorkOrder)
+                MachineId = x.Machine!.MachineId,
+                MachineName = x.Machine!.MachineName,
+                WorkOrder = x.WorkOrderRecord!.WorkOrderNumber,
+                Model = db.WorkOrders.Where(workOrder => workOrder.WorkOrderNumber == x.WorkOrderRecord!.WorkOrderNumber)
                     .Select(workOrder => workOrder.Model).FirstOrDefault(),
                 x.SerialNumber,
                 x.AttemptNo,
@@ -197,12 +198,12 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
         if (!string.IsNullOrWhiteSpace(parameters.WorkOrder))
         {
             var workOrder = parameters.WorkOrder.Trim();
-            query = query.Where(x => x.WorkOrder == workOrder);
+            query = query.Where(x => x.WorkOrderRecord!.WorkOrderNumber == workOrder);
         }
         if (!string.IsNullOrWhiteSpace(parameters.MachineId))
         {
             var machineId = parameters.MachineId.Trim();
-            query = query.Where(x => x.MachineId == machineId);
+            query = query.Where(x => x.Machine!.MachineId == machineId);
         }
         if (!string.IsNullOrWhiteSpace(parameters.ProcessType))
         {
@@ -222,7 +223,7 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
         if (!string.IsNullOrWhiteSpace(parameters.Search))
         {
             var search = parameters.Search.Trim();
-            query = query.Where(x => x.SerialNumber == search || x.MachineId == search || x.WorkOrder == search);
+            query = query.Where(x => x.SerialNumber == search || x.Machine!.MachineId == search || x.WorkOrderRecord!.WorkOrderNumber == search);
         }
         return query;
     }
@@ -234,20 +235,20 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
         x.ProcessType,
         x.OperationCode,
         x.ResultAt,
-        x.SentAt,
+        SentAt = x.ReceivedAt,
         x.ReceivedAt,
         x.Disposition,
         machine = new
         {
-            x.MachineId,
-            x.MachineName,
+            MachineId = x.Machine!.MachineId,
+            MachineName = x.Machine!.MachineName,
             x.GroupName,
             x.LineName,
             x.StationName,
             x.OperatorId,
-            x.MacAddress
+            MacAddress = x.Machine!.MacAddress
         },
-        production = new { x.WorkOrder, x.SerialNumber, x.PartNo, x.PartName, x.AttemptNo, x.Shift },
+        production = new { WorkOrder = x.WorkOrderRecord!.WorkOrderNumber, x.SerialNumber, x.PartNo, x.PartName, x.AttemptNo, x.Shift },
         program = new { x.SubProgram, x.SubProgramVersion },
         balanceResult = new
         {

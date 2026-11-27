@@ -1,0 +1,439 @@
+{
+  "measuredDate": "2026-11-26",
+  "database": "rotor_monitor",
+  "environment": "local development database",
+  "method": "Read application tables in a repeatable-read snapshot; copy rows and indexes into connection-local temporary tables using LIKE INCLUDING ALL. All temporary work rolled back. Per-row figures are allocated-space averages, not guaranteed marginal insert sizes.",
+  "databaseBytes": 77723327,
+  "retention": {
+    "completedWorkOrderDays": "7",
+    "operationalEventDays": "30"
+  },
+  "tables": [
+    {
+      "table": "production_result_events",
+      "physical": {
+        "rows": 12271,
+        "averageRowBytes": 278.81607040990957,
+        "tableBytes": 3710976,
+        "indexBytes": 5693440,
+        "totalBytes": 9404416
+      },
+      "compact": {
+        "rows": 12271,
+        "averageRowBytes": 235.43574280824708,
+        "tableBytes": 3022848,
+        "indexBytes": 8585216,
+        "totalBytes": 11608064
+      }
+    },
+    {
+      "table": "balance_result_details",
+      "physical": {
+        "rows": 8593,
+        "averageRowBytes": 108.37193064121959,
+        "tableBytes": 1048576,
+        "indexBytes": 212992,
+        "totalBytes": 1261568
+      },
+      "compact": {
+        "rows": 8593,
+        "averageRowBytes": 108.37193064121959,
+        "tableBytes": 1040384,
+        "indexBytes": 278528,
+        "totalBytes": 1318912
+      }
+    },
+    {
+      "table": "serial_latest_results",
+      "physical": {
+        "rows": 11707,
+        "averageRowBytes": 148.11651148885284,
+        "tableBytes": 1843200,
+        "indexBytes": 1630208,
+        "totalBytes": 3473408
+      },
+      "compact": {
+        "rows": 11707,
+        "averageRowBytes": 98.29717263175878,
+        "tableBytes": 1245184,
+        "indexBytes": 2285568,
+        "totalBytes": 3530752
+      }
+    },
+    {
+      "table": "work_order_group_serials",
+      "physical": {
+        "rows": 11708,
+        "averageRowBytes": 121.76332422275367,
+        "tableBytes": 1540096,
+        "indexBytes": 1695744,
+        "totalBytes": 3235840
+      },
+      "compact": {
+        "rows": 11708,
+        "averageRowBytes": 82.35573966518619,
+        "tableBytes": 1056768,
+        "indexBytes": 1941504,
+        "totalBytes": 2998272
+      }
+    },
+    {
+      "table": "production_hourly_summaries",
+      "physical": {
+        "rows": 368,
+        "averageRowBytes": 163.6304347826087,
+        "tableBytes": 106496,
+        "indexBytes": 180224,
+        "totalBytes": 286720
+      },
+      "compact": {
+        "rows": 368,
+        "averageRowBytes": 135.5,
+        "tableBytes": 90112,
+        "indexBytes": 180224,
+        "totalBytes": 270336
+      }
+    },
+    {
+      "table": "production_daily_summaries",
+      "physical": {
+        "rows": 35,
+        "averageRowBytes": 160.68571428571428,
+        "tableBytes": 49152,
+        "indexBytes": 81920,
+        "totalBytes": 131072
+      },
+      "compact": {
+        "rows": 35,
+        "averageRowBytes": 134.17142857142858,
+        "tableBytes": 16384,
+        "indexBytes": 81920,
+        "totalBytes": 98304
+      }
+    },
+    {
+      "table": "work_order_process_summaries",
+      "physical": {
+        "rows": 37,
+        "averageRowBytes": 211.67567567567568,
+        "tableBytes": 65536,
+        "indexBytes": 65536,
+        "totalBytes": 131072
+      },
+      "compact": {
+        "rows": 37,
+        "averageRowBytes": 203.67567567567568,
+        "tableBytes": 16384,
+        "indexBytes": 65536,
+        "totalBytes": 81920
+      }
+    },
+    {
+      "table": "work_order_groups",
+      "physical": {
+        "rows": 36,
+        "averageRowBytes": 131.77777777777777,
+        "tableBytes": 57344,
+        "indexBytes": 32768,
+        "totalBytes": 90112
+      },
+      "compact": {
+        "rows": 36,
+        "averageRowBytes": 117.69444444444444,
+        "tableBytes": 16384,
+        "indexBytes": 32768,
+        "totalBytes": 49152
+      }
+    },
+    {
+      "table": "work_order_group_machines",
+      "physical": {
+        "rows": 67,
+        "averageRowBytes": 111.23880597014926,
+        "tableBytes": 49152,
+        "indexBytes": 65536,
+        "totalBytes": 114688
+      },
+      "compact": {
+        "rows": 67,
+        "averageRowBytes": 79.59701492537313,
+        "tableBytes": 16384,
+        "indexBytes": 65536,
+        "totalBytes": 81920
+      }
+    },
+    {
+      "table": "work_order_production_scopes",
+      "physical": {
+        "rows": 76,
+        "averageRowBytes": 134.69736842105263,
+        "tableBytes": 65536,
+        "indexBytes": 81920,
+        "totalBytes": 147456
+      },
+      "compact": {
+        "rows": 76,
+        "averageRowBytes": 111.85526315789474,
+        "tableBytes": 49152,
+        "indexBytes": 81920,
+        "totalBytes": 131072
+      }
+    },
+    {
+      "table": "machine_production_runs",
+      "physical": {
+        "rows": 74,
+        "averageRowBytes": 150.48648648648648,
+        "tableBytes": 57344,
+        "indexBytes": 81920,
+        "totalBytes": 139264
+      },
+      "compact": {
+        "rows": 74,
+        "averageRowBytes": 95.95945945945945,
+        "tableBytes": 8192,
+        "indexBytes": 81920,
+        "totalBytes": 90112
+      }
+    },
+    {
+      "table": "machine_production_run_operators",
+      "physical": {
+        "rows": 79,
+        "averageRowBytes": 75.75949367088607,
+        "tableBytes": 49152,
+        "indexBytes": 32768,
+        "totalBytes": 81920
+      },
+      "compact": {
+        "rows": 79,
+        "averageRowBytes": 75.75949367088607,
+        "tableBytes": 16384,
+        "indexBytes": 32768,
+        "totalBytes": 49152
+      }
+    },
+    {
+      "table": "machine_activity_events",
+      "physical": {
+        "rows": 132,
+        "averageRowBytes": 152.88636363636363,
+        "tableBytes": 65536,
+        "indexBytes": 98304,
+        "totalBytes": 163840
+      },
+      "compact": {
+        "rows": 132,
+        "averageRowBytes": 130.3409090909091,
+        "tableBytes": 57344,
+        "indexBytes": 98304,
+        "totalBytes": 155648
+      }
+    },
+    {
+      "table": "machines",
+      "physical": {
+        "rows": 137,
+        "averageRowBytes": 151.06569343065692,
+        "tableBytes": 57344,
+        "indexBytes": 65536,
+        "totalBytes": 122880
+      },
+      "compact": {
+        "rows": 137,
+        "averageRowBytes": 144.4087591240876,
+        "tableBytes": 57344,
+        "indexBytes": 65536,
+        "totalBytes": 122880
+      }
+    },
+    {
+      "table": "machine_states",
+      "physical": {
+        "rows": 49,
+        "averageRowBytes": 125.9795918367347,
+        "tableBytes": 49152,
+        "indexBytes": 32768,
+        "totalBytes": 81920
+      },
+      "compact": {
+        "rows": 49,
+        "averageRowBytes": 98.71428571428571,
+        "tableBytes": 16384,
+        "indexBytes": 32768,
+        "totalBytes": 49152
+      }
+    },
+    {
+      "table": "machine_process_states",
+      "physical": {
+        "rows": 52,
+        "averageRowBytes": 116.86538461538461,
+        "tableBytes": 57344,
+        "indexBytes": 32768,
+        "totalBytes": 90112
+      },
+      "compact": {
+        "rows": 52,
+        "averageRowBytes": 114.25,
+        "tableBytes": 16384,
+        "indexBytes": 32768,
+        "totalBytes": 49152
+      }
+    },
+    {
+      "table": "machine_status_events",
+      "physical": {
+        "rows": 26,
+        "averageRowBytes": 155.3846153846154,
+        "tableBytes": 16384,
+        "indexBytes": 32768,
+        "totalBytes": 49152
+      },
+      "compact": {
+        "rows": 26,
+        "averageRowBytes": 139.3846153846154,
+        "tableBytes": 16384,
+        "indexBytes": 32768,
+        "totalBytes": 49152
+      }
+    },
+    {
+      "table": "machine_status_spans",
+      "physical": {
+        "rows": 9258,
+        "averageRowBytes": 79.99967595593,
+        "tableBytes": 1540096,
+        "indexBytes": 2400256,
+        "totalBytes": 3940352
+      },
+      "compact": {
+        "rows": 9258,
+        "averageRowBytes": 63.99967595593001,
+        "tableBytes": 663552,
+        "indexBytes": 1695744,
+        "totalBytes": 2359296
+      }
+    }
+  ],
+  "processes": [
+    {
+      "process": 1,
+      "components": [
+        {
+          "table": "production_result_events",
+          "size": {
+            "rows": 8593,
+            "averageRowBytes": 230.2534621203305,
+            "tableBytes": 2088960,
+            "indexBytes": 5783552,
+            "totalBytes": 7872512
+          }
+        },
+        {
+          "table": "balance_result_details",
+          "size": {
+            "rows": 8593,
+            "averageRowBytes": 108.37193064121959,
+            "tableBytes": 1040384,
+            "indexBytes": 303104,
+            "totalBytes": 1343488
+          }
+        },
+        {
+          "table": "serial_latest_results",
+          "size": {
+            "rows": 8297,
+            "averageRowBytes": 95.96203447029046,
+            "tableBytes": 876544,
+            "indexBytes": 1613824,
+            "totalBytes": 2490368
+          }
+        },
+        {
+          "table": "work_order_group_serials",
+          "size": {
+            "rows": 8297,
+            "averageRowBytes": 80.0218151138966,
+            "tableBytes": 737280,
+            "indexBytes": 1327104,
+            "totalBytes": 2064384
+          }
+        }
+      ]
+    },
+    {
+      "process": 2,
+      "components": [
+        {
+          "table": "production_result_events",
+          "size": {
+            "rows": 3678,
+            "averageRowBytes": 247.5432300163132,
+            "tableBytes": 974848,
+            "indexBytes": 2842624,
+            "totalBytes": 3817472
+          }
+        },
+        {
+          "table": "balance_result_details",
+          "size": {
+            "rows": 0,
+            "averageRowBytes": 0,
+            "tableBytes": 0,
+            "indexBytes": 8192,
+            "totalBytes": 8192
+          }
+        },
+        {
+          "table": "serial_latest_results",
+          "size": {
+            "rows": 3410,
+            "averageRowBytes": 103.97800586510265,
+            "tableBytes": 409600,
+            "indexBytes": 737280,
+            "totalBytes": 1146880
+          }
+        },
+        {
+          "table": "work_order_group_serials",
+          "size": {
+            "rows": 3411,
+            "averageRowBytes": 88.0319554382879,
+            "tableBytes": 352256,
+            "indexBytes": 638976,
+            "totalBytes": 991232
+          }
+        }
+      ]
+    }
+  ],
+  "estimates": [
+    {
+      "process": 1,
+      "events": 916.1540789014314,
+      "detail": 156.34679390201327,
+      "latest": 300.1528263227673,
+      "group": 248.81089550439918,
+      "newSerialBytes": 1621.4645946306111,
+      "observedBytes": 1602.554637495636
+    },
+    {
+      "process": 2,
+      "events": 1037.920609026645,
+      "detail": 0,
+      "latest": 336.3284457478006,
+      "group": 290.59865142187044,
+      "newSerialBytes": 1664.847706196316,
+      "observedBytes": 1619.2452419793367
+    }
+  ],
+  "planningAssumptionBytesPerResult": 2000,
+  "exclusions": [
+    "WAL, backups and application logs",
+    "Independent heartbeat/status growth",
+    "Extra grouping rows for new WOs, machines, processes and hourly buckets",
+    "MVCC churn and operational headroom"
+  ],
+  "retentionNote": "Configured 7 days after WO/process completion, not 7 days after each result. Summaries and other historical records remain."
+}

@@ -50,8 +50,6 @@ public static class AuthEndpoints
             username = RotorMonitor.Api.Extensions.UserIdentity.Actor(user),
             canEditMachineLocation = RotorMonitor.Api.Extensions.PermissionClaims.HasPermission(user,
                 RotorMonitor.Api.Extensions.PermissionCatalog.EditMachineLocation),
-            canCloseWorkOrderProcess = RotorMonitor.Api.Extensions.PermissionClaims.HasPermission(user,
-                RotorMonitor.Api.Extensions.PermissionCatalog.CloseWorkOrderProcess),
             roles = RotorMonitor.Api.Extensions.AdminAccess.GetRoles(user),
             permissions = RotorMonitor.Api.Extensions.PermissionClaims.GetPermissions(user)
         })).WithTags("Authentication");

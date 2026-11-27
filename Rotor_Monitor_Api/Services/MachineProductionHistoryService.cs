@@ -5,9 +5,7 @@ using RotorMonitor.Api.Domain;
 
 namespace RotorMonitor.Api.Services;
 
-public sealed class MachineProductionHistoryService(
-    RotorMonitorDbContext db,
-    TimeProvider timeProvider)
+public sealed class MachineProductionHistoryService(RotorMonitorDbContext db)
 {
     public async Task TrackAsync(
         string machineId,
@@ -18,23 +16,28 @@ public sealed class MachineProductionHistoryService(
         CancellationToken cancellationToken,
         string processType = ProductionProcesses.ActiveBalance)
     {
+        var references = await (from machine in db.Machines
+            from order in db.WorkOrders
+            where machine.MachineId == machineId && order.WorkOrderNumber == workOrder
+            select new { MachineRefId = machine.Id, WorkOrderRefId = order.Id })
+            .SingleAsync(cancellationToken);
         var run = await db.MachineProductionRuns.SingleOrDefaultAsync(
-            x => x.MachineId == machineId && x.ProcessType == processType && x.EndedAt == null, cancellationToken);
+            x => x.MachineRefId == references.MachineRefId &&
+                x.ProcessType == processType && x.EndedAt == null, cancellationToken);
         var historical = run is not null && (resultAt < run.StartedAt ||
-            (run.WorkOrder != workOrder && resultAt <= run.LastResultAt));
+            (run.WorkOrderRefId != references.WorkOrderRefId && resultAt <= run.LastResultAt));
         if (historical)
         {
             // Buffered events belong to their historical run, never close the live run.
-            run = await db.MachineProductionRuns.Where(x => x.MachineId == machineId &&
-                    x.ProcessType == processType && x.WorkOrder == workOrder && x.EndedAt != null &&
+            run = await db.MachineProductionRuns.Where(x => x.MachineRefId == references.MachineRefId &&
+                    x.ProcessType == processType && x.WorkOrderRefId == references.WorkOrderRefId && x.EndedAt != null &&
                     x.StartedAt <= resultAt && x.EndedAt >= resultAt)
                 .OrderByDescending(x => x.StartedAt).ThenByDescending(x => x.Id)
                 .FirstOrDefaultAsync(cancellationToken);
         }
-        if (run is not null && run.WorkOrder != workOrder)
+        if (run is not null && run.WorkOrderRefId != references.WorkOrderRefId)
         {
             run.EndedAt = resultAt;
-            run.UpdatedAt = timeProvider.GetUtcNow();
             run = null;
         }
 
@@ -42,24 +45,21 @@ public sealed class MachineProductionHistoryService(
         {
             run = new MachineProductionRun
             {
-                MachineId = machineId,
+                MachineRefId = references.MachineRefId,
                 ProcessType = processType,
-                WorkOrder = workOrder,
+                WorkOrderRefId = references.WorkOrderRefId,
                 StartedAt = resultAt,
                 EndedAt = historical ? resultAt : null,
-                LastResultAt = resultAt,
-                UpdatedAt = timeProvider.GetUtcNow()
+                LastResultAt = resultAt
             };
             db.MachineProductionRuns.Add(run);
             await db.SaveChangesAsync(cancellationToken);
         }
 
         run.LastResultAt = resultAt > run.LastResultAt ? resultAt : run.LastResultAt;
-        if (resultAt >= run.LastResultAt)
-            run.CurrentOperatorId = Clean(operatorId) ?? run.CurrentOperatorId;
         run.PassAttempts += result == "PASS" ? 1 : 0;
         run.FailAttempts += result == "FAIL" ? 1 : 0;
-        run.UpdatedAt = timeProvider.GetUtcNow();
+        run.TestFailAttempts += result == "NG" ? 1 : 0;
 
         var cleanOperatorId = Clean(operatorId);
         if (cleanOperatorId is not null)
@@ -93,7 +93,10 @@ public sealed class MachineProductionHistoryService(
     public async Task<object> GetAsync(string machineId, ProductionRunQueryParameters parameters,
         CancellationToken cancellationToken)
     {
-        var query = db.MachineProductionRuns.AsNoTracking().Where(x => x.MachineId == machineId);
+        var query = db.MachineProductionRuns.AsNoTracking()
+            .Include(x => x.Machine)
+            .Include(x => x.WorkOrderRecord)
+            .Where(x => x.Machine!.MachineId == machineId);
         if (parameters.ProcessType is not null)
             query = query.Where(x => x.ProcessType == ProductionProcesses.Normalize(parameters.ProcessType));
         var total = await query.CountAsync(cancellationToken);
@@ -104,11 +107,6 @@ public sealed class MachineProductionHistoryService(
         var operators = await db.MachineProductionRunOperators.AsNoTracking()
             .Where(x => runIds.Contains(x.MachineProductionRunId))
             .OrderBy(x => x.FirstSeenAt).ToListAsync(cancellationToken);
-        var workOrders = runs.Select(x => x.WorkOrder).Distinct().ToArray();
-        var models = await db.WorkOrders.AsNoTracking()
-            .Where(x => workOrders.Contains(x.WorkOrderNumber))
-            .ToDictionaryAsync(x => x.WorkOrderNumber, x => x.Model, cancellationToken);
-
         return new
         {
             page = parameters.Page,
@@ -118,16 +116,17 @@ public sealed class MachineProductionHistoryService(
             items = runs.Select(run => new
             {
                 run.Id,
-                run.MachineId,
-                run.WorkOrder,
-                model = models.GetValueOrDefault(run.WorkOrder),
+                machineId = run.Machine!.MachineId,
+                workOrder = run.WorkOrderRecord!.WorkOrderNumber,
+                model = run.WorkOrderRecord.Model,
                 run.StartedAt,
                 run.EndedAt,
                 run.LastResultAt,
                 status = run.EndedAt is null ? "RUNNING" : "COMPLETED",
                 run.PassAttempts,
                 run.FailAttempts,
-                totalAttempts = run.PassAttempts + run.FailAttempts,
+                run.TestFailAttempts,
+                totalAttempts = run.PassAttempts + run.FailAttempts + run.TestFailAttempts,
                 operators = operators.Where(x => x.MachineProductionRunId == run.Id).Select(x => new
                 {
                     x.OperatorId,

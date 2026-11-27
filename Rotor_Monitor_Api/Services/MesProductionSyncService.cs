@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using RotorMonitor.Api.Data;
@@ -39,15 +39,15 @@ public sealed class MesProductionSyncService(
     {
         var now = timeProvider.GetUtcNow();
         var due = requestedWorkOrder == null ? now.AddMinutes(-Math.Max(1, options.Value.ProductionSyncMinutes)) : now.AddSeconds(-30);
-        var workOrders = await db.WorkOrderGroups.Where(g => g.GroupName != "" &&
-                (requestedWorkOrder == null || g.WorkOrder == requestedWorkOrder) &&
+        var workOrders = await db.WorkOrderGroups.Include(x => x.WorkOrderRecord).Where(g => g.GroupName != "" &&
+                (requestedWorkOrder == null || g.WorkOrderRecord!.WorkOrderNumber == requestedWorkOrder) &&
                 (g.MesAttemptedAt == null || g.MesAttemptedAt <= due) &&
-                db.WorkOrderProcessSummaries.Any(p => p.WorkOrder == g.WorkOrder &&
+                db.WorkOrderProcessSummaries.Include(x => x.WorkOrderRecord).Any(p => p.WorkOrderRecord!.WorkOrderNumber == g.WorkOrderRecord!.WorkOrderNumber &&
                     p.ProcessType == g.ProcessType && p.Status != "ARCHIVED"))
-            .GroupBy(g => g.WorkOrder).OrderBy(g => g.Min(x => x.MesAttemptedAt))
+            .GroupBy(g => g.WorkOrderRecord!.WorkOrderNumber).OrderBy(g => g.Min(x => x.MesAttemptedAt))
             .ThenBy(g => g.Key).Select(g => g.Key).Take(Math.Clamp(batchSize, 1, 100)).ToArrayAsync(token);
         if (workOrders.Length == 0) return 0;
-        var groups = await db.WorkOrderGroups.Where(g => workOrders.Contains(g.WorkOrder)).ToListAsync(token);
+        var groups = await db.WorkOrderGroups.Include(x => x.WorkOrderRecord).Where(g => workOrders.Contains(g.WorkOrderRecord!.WorkOrderNumber)).ToListAsync(token);
         string? failure = null;
         Dictionary<string, int>? rows = null;
         var session = await sessions.GetLatestActiveAsync(token);
@@ -77,7 +77,7 @@ public sealed class MesProductionSyncService(
             if (session != null) group.MesAttemptedAt = now;
             if (failure != null) group.MesSyncError = failure;
             else if (group.GroupName.Length == 0) group.MesSyncError = "Production result has no group name.";
-            else if (rows!.TryGetValue(RowKey(group.WorkOrder, group.GroupName), out var quantity))
+            else if (rows!.TryGetValue(RowKey(group.WorkOrderRecord!.WorkOrderNumber, group.GroupName), out var quantity))
             {
                 group.MesPassQty = quantity;
                 group.MesSyncedAt = timeProvider.GetUtcNow();
@@ -87,11 +87,11 @@ public sealed class MesProductionSyncService(
         }
         // Existing detail/overview consumers retain their latest-group snapshot contract.
         var latestGroups = await ReadLatestGroupsAsync(db,workOrders,token);
-        var summaries = await db.WorkOrderProcessSummaries.Where(x => workOrders.Contains(x.WorkOrder)).ToListAsync(token);
+        var summaries = await db.WorkOrderProcessSummaries.Include(x => x.WorkOrderRecord).Where(x => workOrders.Contains(x.WorkOrderRecord!.WorkOrderNumber)).ToListAsync(token);
         foreach (var summary in summaries)
         {
-            var latest = latestGroups.FirstOrDefault(x => x.WorkOrder == summary.WorkOrder && x.ProcessType == summary.ProcessType && x.OperationCode == summary.OperationCode);
-            var snapshot = groups.FirstOrDefault(x => x.WorkOrder == summary.WorkOrder && x.ProcessType == summary.ProcessType && x.GroupName == latest?.GroupName?.Trim().ToUpperInvariant());
+            var latest = latestGroups.FirstOrDefault(x => x.WorkOrder == summary.WorkOrderRecord!.WorkOrderNumber && x.ProcessType == summary.ProcessType && x.OperationCode == summary.OperationCode);
+            var snapshot = groups.FirstOrDefault(x => x.WorkOrderRecord!.WorkOrderNumber == summary.WorkOrderRecord!.WorkOrderNumber && x.ProcessType == summary.ProcessType && x.GroupName == latest?.GroupName?.Trim().ToUpperInvariant());
             if (snapshot == null) continue;
             summary.MesGroupName = snapshot.GroupName;
             summary.MesPassQty = snapshot.MesPassQty;
@@ -107,16 +107,16 @@ public sealed class MesProductionSyncService(
             var purgeAfter = completedAt.AddDays(retentionOptions?.Value.CompletedWorkOrderDays ?? 7);
             // Successful measurements from THIS sync only; stale/failed MES values
             // cannot start retention. Conditional updates preserve existing deadlines.
-            var changed = await db.WorkOrderProcessSummaries.Where(p => p.WorkOrder == wo && p.Status == "ACTIVE" &&
+            var changed = await db.WorkOrderProcessSummaries.Include(x => x.WorkOrderRecord).Where(p => p.WorkOrderRecord!.WorkOrderNumber == wo && p.Status == "ACTIVE" &&
                     p.MesSyncError == null && p.MesSyncedAt >= now && p.MesPassQty != null &&
-                    db.WorkOrders.Any(w => w.WorkOrderNumber == p.WorkOrder && w.TargetQty > 0 && p.MesPassQty >= w.TargetQty))
+                    db.WorkOrders.Any(w => w.WorkOrderNumber == p.WorkOrderRecord!.WorkOrderNumber && w.TargetQty > 0 && p.MesPassQty >= w.TargetQty))
                 .ExecuteUpdateAsync(s => s.SetProperty(p => p.Status, "COMPLETED")
                     .SetProperty(p => p.CompletedAt, completedAt).SetProperty(p => p.PurgeAfter, purgeAfter)
                     .SetProperty(p => p.CompletionSource, "MES_TARGET_QUANTITY")
                     .SetProperty(p => p.UpdatedAt, completedAt), token);
             if (changed > 0)
                 await db.WorkOrders.Where(w => w.WorkOrderNumber == wo && w.Status == "ACTIVE" &&
-                        db.WorkOrderProcessSummaries.Any(p => p.WorkOrder == wo && p.ProcessType == "ACTIVE_BALANCE" &&
+                        db.WorkOrderProcessSummaries.Include(x => x.WorkOrderRecord).Any(p => p.WorkOrderRecord!.WorkOrderNumber == wo && p.ProcessType == "ACTIVE_BALANCE" &&
                             p.CompletionSource == "MES_TARGET_QUANTITY" && p.CompletedAt == completedAt))
                     .ExecuteUpdateAsync(s => s.SetProperty(w => w.Status, "COMPLETED")
                         .SetProperty(w => w.CompletedAt, completedAt).SetProperty(w => w.PurgeAfter, purgeAfter)
@@ -130,13 +130,17 @@ public sealed class MesProductionSyncService(
     public sealed record LatestGroup(string WorkOrder,string ProcessType,string OperationCode,string GroupName);
     public static Task<List<LatestGroup>> ReadLatestGroupsAsync(RotorMonitorDbContext db,string[] workOrders,CancellationToken token)=>
         db.Database.SqlQuery<LatestGroup>($"""
-            SELECT p."WorkOrder",p."ProcessType",p."OperationCode",e."GroupName"
-            FROM work_order_process_summaries p CROSS JOIN LATERAL (
+            SELECT w."WorkOrderNumber" AS "WorkOrder",
+                CASE p."ProcessType" WHEN 1 THEN 'ACTIVE_BALANCE' WHEN 2 THEN 'AUTO_INSERT_MAGNET_RUBBER' END AS "ProcessType",
+                p."OperationCode",e."GroupName"
+            FROM work_order_process_summaries p
+            JOIN work_orders w ON w."Id"=p."WorkOrderRefId"
+            CROSS JOIN LATERAL (
                 SELECT r."GroupName" FROM production_result_events r
-                WHERE r."WorkOrder"=p."WorkOrder" AND r."ProcessType"=p."ProcessType" AND r."OperationCode"=p."OperationCode"
-                    AND r."Disposition"='PRODUCTION' AND r."GroupName" IS NOT NULL
+                WHERE r."WorkOrderRefId"=p."WorkOrderRefId" AND r."ProcessType"=p."ProcessType" AND r."OperationCode"=p."OperationCode"
+                    AND r."Disposition"=1 AND r."GroupName" IS NOT NULL
                 ORDER BY r."ResultAt" DESC,r."Id" DESC LIMIT 1
-            ) e WHERE p."WorkOrder"=ANY({workOrders})
+            ) e WHERE w."WorkOrderNumber"=ANY({workOrders})
             """).ToListAsync(token);
 
     internal static Dictionary<string, int> Parse(JsonElement root)

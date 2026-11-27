@@ -8,10 +8,6 @@ Register `rotor.machines.location.edit` in the central system and assign it only
 to `Admin` and `Rotor_Admin`. The handoff manifest is `permission-catalog.json`;
 it is not automatically synchronized with the central system.
 
-Register `rotor.workorders.process.close` for the same reviewed roles. It allows
-an operator to manually complete one Balance or Insert process and start its
-retention countdown. Each manual completion records the actor and required note.
-
 Both admin roles also have access without an explicit permission claim, like
 CameraGateway's admin override. Other authenticated users retain existing access
 to ordinary pages. They cannot edit location without an explicit central grant.

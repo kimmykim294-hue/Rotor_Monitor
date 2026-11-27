@@ -23,45 +23,64 @@ public sealed class MachineActivityTimelineService(
         workOrder = workOrder.Trim();
         operatorId = Clean(operatorId);
 
-        var state = await db.MachineProcessStates.SingleOrDefaultAsync(
-            x => x.MachineId == machineId && x.ProcessType == processType, cancellationToken);
+        var refs = await (from machine in db.Machines
+            from order in db.WorkOrders
+            where machine.MachineId == machineId && order.WorkOrderNumber == workOrder
+            select new { MachineRefId = machine.Id, WorkOrderRefId = order.Id })
+            .SingleAsync(cancellationToken);
+        var state = await db.MachineProcessStates.AsNoTracking()
+            .Where(x => x.MachineRefId == refs.MachineRefId && x.ProcessType == processType)
+            .Select(x => new
+            {
+                x.LastProductionSentAt,
+                CurrentWorkOrder = x.CurrentWorkOrderRecord == null
+                    ? null
+                    : x.CurrentWorkOrderRecord.WorkOrderNumber,
+                x.CurrentWorkOrderRefId,
+                x.CurrentOperatorId
+            })
+            .SingleOrDefaultAsync(cancellationToken);
         if (state?.LastProductionSentAt is { } latestSentAt && serverReceivedAt <= latestSentAt)
             return;
         var previousWorkOrder = Clean(state?.CurrentWorkOrder);
         var previousOperatorId = Clean(state?.CurrentOperatorId);
         var now = timeProvider.GetUtcNow();
+        var previousWorkOrderRefId = state?.CurrentWorkOrderRefId;
+        var sourceEventRefId = await db.ProductionResultEvents.Where(x => x.EventId == sourceResultEventId)
+            .Select(x => (long?)x.Id).SingleAsync(cancellationToken);
 
         if (previousWorkOrder is null)
         {
-            Add("WORK_ORDER_STARTED", previousWorkOrder, previousOperatorId);
+            Add("WORK_ORDER_STARTED", previousOperatorId);
         }
         else if (!StringComparer.OrdinalIgnoreCase.Equals(previousWorkOrder, workOrder))
         {
-            Add("WORK_ORDER_CHANGED", previousWorkOrder, previousOperatorId);
+            Add("WORK_ORDER_CHANGED", previousOperatorId);
         }
 
         if (operatorId is not null && previousOperatorId is null)
         {
-            Add("OPERATOR_STARTED", previousWorkOrder, previousOperatorId);
+            Add("OPERATOR_STARTED", previousOperatorId);
         }
         else if (operatorId is not null &&
                  !StringComparer.OrdinalIgnoreCase.Equals(previousOperatorId, operatorId))
         {
-            Add("OPERATOR_CHANGED", previousWorkOrder, previousOperatorId);
+            Add("OPERATOR_CHANGED", previousOperatorId);
         }
 
-        void Add(string eventType, string? oldWorkOrder, string? oldOperatorId) =>
+        void Add(string eventType, string? oldOperatorId) =>
             db.MachineActivityEvents.Add(new MachineActivityEvent
             {
-                MachineId = machineId,
+                MachineRefId = refs.MachineRefId,
                 ProcessType = processType,
                 EventType = eventType,
                 OccurredAt = occurredAt,
-                WorkOrder = workOrder,
-                PreviousWorkOrder = oldWorkOrder,
+                WorkOrderRefId = refs.WorkOrderRefId,
+                PreviousWorkOrderRefId = previousWorkOrderRefId,
                 OperatorId = operatorId,
                 PreviousOperatorId = oldOperatorId,
                 SourceResultEventId = sourceResultEventId,
+                SourceResultEventRefId = sourceEventRefId,
                 CreatedAt = now
             });
     }
@@ -81,8 +100,12 @@ public sealed class MachineActivityTimelineService(
         CancellationToken cancellationToken)
     {
         machineId = machineId.Trim();
+        var machineRefId = await db.Machines.AsNoTracking()
+            .Where(x => x.MachineId == machineId)
+            .Select(x => (long?)x.Id)
+            .SingleOrDefaultAsync(cancellationToken);
         var query = db.MachineActivityEvents.AsNoTracking()
-            .Where(x => x.MachineId == machineId);
+            .Where(x => x.MachineRefId == machineRefId);
         if (parameters.ProcessType is not null)
             query = query.Where(x => x.ProcessType == ProductionProcesses.Normalize(parameters.ProcessType));
 
@@ -91,6 +114,21 @@ public sealed class MachineActivityTimelineService(
             .ThenByDescending(x => x.Id)
             .Skip((parameters.Page - 1) * parameters.PageSize)
             .Take(parameters.PageSize)
+            .Select(x => new
+            {
+                x.Id,
+                x.EventType,
+                x.OccurredAt,
+                WorkOrder = db.WorkOrders.Where(w => w.Id == x.WorkOrderRefId)
+                    .Select(w => w.WorkOrderNumber).Single(),
+                PreviousWorkOrder = x.PreviousWorkOrderRefId == null
+                    ? null
+                    : db.WorkOrders.Where(w => w.Id == x.PreviousWorkOrderRefId)
+                        .Select(w => w.WorkOrderNumber).Single(),
+                x.OperatorId,
+                x.PreviousOperatorId,
+                x.SourceResultEventId
+            })
             .ToListAsync(cancellationToken);
 
         return new
@@ -100,17 +138,7 @@ public sealed class MachineActivityTimelineService(
             pageSize = parameters.PageSize,
             total,
             totalPages = (int)Math.Ceiling(total / (double)parameters.PageSize),
-            items = rows.Select(x => new
-            {
-                x.Id,
-                x.EventType,
-                x.OccurredAt,
-                x.WorkOrder,
-                x.PreviousWorkOrder,
-                x.OperatorId,
-                x.PreviousOperatorId,
-                x.SourceResultEventId
-            })
+            items = rows
         };
     }
 

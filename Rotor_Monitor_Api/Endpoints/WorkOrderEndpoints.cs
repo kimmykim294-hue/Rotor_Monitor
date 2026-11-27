@@ -4,12 +4,6 @@ using RotorMonitor.Api.Services;
 using Microsoft.EntityFrameworkCore;
 using RotorMonitor.Api.Data;
 using RotorMonitor.Api.Domain;
-using RotorMonitor.Api.Extensions;
-using RotorMonitor.Api.Options;
-using RotorMonitor.Api.Realtime;
-using Microsoft.AspNetCore.SignalR;
-using Microsoft.Extensions.Options;
-using System.Security.Claims;
 
 namespace RotorMonitor.Api.Endpoints;
 
@@ -24,14 +18,14 @@ public static class WorkOrderEndpoints
             var currentPage = page ?? 1;
             if (currentPage < 1 || selected is not ("ALL" or "ACTIVE" or "WAITING" or "ARCHIVED"))
                 return Results.BadRequest(new { error = "Invalid status or page." });
-            var query = db.WorkOrderProcessSummaries.AsNoTracking();
+            var query = db.WorkOrderProcessSummaries.Include(x => x.WorkOrderRecord).AsNoTracking();
             if(processType is not null) {
                 if(!ProductionProcesses.All.Contains(processType))return Results.BadRequest(new{error="Unsupported process."});
                 query=query.Where(x=>x.ProcessType==processType);
             }
             await using var snapshot=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,cancellationToken);
             if (!string.IsNullOrWhiteSpace(search))
-                query = query.Where(x => x.WorkOrder.Contains(search.Trim()));
+                query = query.Where(x => x.WorkOrderRecord!.WorkOrderNumber.Contains(search.Trim()));
             var active = await query.CountAsync(x => x.Status == "ACTIVE", cancellationToken);
             var waiting = await query.CountAsync(x => x.Status == "COMPLETED", cancellationToken);
             var archived = await query.CountAsync(x => x.Status == "ARCHIVED", cancellationToken);
@@ -49,12 +43,12 @@ public static class WorkOrderEndpoints
                 .Skip((currentPage - 1) * pageSize).Take(pageSize)
                 .Select(x => new
                 {
-                    workOrder = x.WorkOrder,
-                    model = db.WorkOrders.Where(w => w.WorkOrderNumber == x.WorkOrder)
+                    workOrder = x.WorkOrderRecord!.WorkOrderNumber,
+                    model = db.WorkOrders.Where(w => w.WorkOrderNumber == x.WorkOrderRecord!.WorkOrderNumber)
                         .Select(w => w.Model).FirstOrDefault(),
                     actualQty = x.MesPassQty,
                     quantitySource = x.MesPassQty != null ? "MES" : "PENDING",
-                    targetQty = db.WorkOrders.Where(w => w.WorkOrderNumber == x.WorkOrder)
+                    targetQty = db.WorkOrders.Where(w => w.WorkOrderNumber == x.WorkOrderRecord!.WorkOrderNumber)
                         .Select(w => w.TargetQty).FirstOrDefault(),
                     x.ProcessType,
                     x.OperationCode,
@@ -67,100 +61,149 @@ public static class WorkOrderEndpoints
         }).WithTags("Work Orders").WithSummary("List all work orders and their retention status");
         group.MapPost("/work-orders", UpsertAsync)
             .WithTags("Work Orders").WithSummary("Create or update a WO and its target");
-        group.MapPost("/work-orders/{workOrder}/complete-process", CompleteProcessAsync)
-            .RequireAuthorization(PermissionCatalog.CloseWorkOrderProcess)
-            .WithTags("Work Orders").WithSummary("Manually complete one WO process and begin retention");
         group.MapGet("/work-orders/{workOrder}", GetByNumberAsync)
             .WithTags("Work Orders").WithSummary("Get a WO production summary");
-        group.MapGet("/work-orders/{workOrder}/summary", GetSummaryAsync)
-            .WithTags("Work Orders").WithSummary("Get detailed dashboard summary for a WO");
+        group.MapGet("/work-orders/{workOrder}/yield", GetYieldAsync)
+            .RequireRateLimiting("dashboard")
+            .WithTags("Work Orders").WithSummary("Get serial-based yield by production process");
         group.MapGet("/work-orders/{workOrder}/results", GetResultsAsync)
             .WithTags("Work Orders").WithSummary("Get paged result history for a WO");
         return group;
     }
 
-    private static async Task<IResult> CompleteProcessAsync(
-        string workOrder,
-        [FromBody] CompleteWorkOrderProcessRequest request,
-        ClaimsPrincipal user,
-        RotorMonitorDbContext db,
-        TimeProvider clock,
-        IOptions<RetentionOptions> retentionOptions,
-        IHubContext<DashboardHub> dashboardHub,
-        ILoggerFactory loggerFactory,
-        CancellationToken cancellationToken)
+    private static async Task<IResult> GetYieldAsync(
+        string workOrder, RotorMonitorDbContext db, CancellationToken cancellationToken)
     {
-        if (!ProductionProcesses.All.Contains(ProductionProcesses.Normalize(request.ProcessType)) ||
-            string.IsNullOrWhiteSpace(request.OperationCode))
-            return Results.BadRequest(new { error = "A valid processType and operationCode are required." });
-        var note = request.Note?.Trim();
-        if (string.IsNullOrWhiteSpace(note) || note.Length is < 8 or > 1000)
-            return Results.BadRequest(new { error = "A reason of 8–1000 characters is required." });
-        var actor = UserIdentity.Actor(user);
-        if (string.IsNullOrWhiteSpace(actor)) return Results.Forbid();
+        await using var snapshot = await db.Database.BeginTransactionAsync(
+            System.Data.IsolationLevel.RepeatableRead, cancellationToken);
+        var order = await db.WorkOrders.AsNoTracking()
+            .Where(x => x.WorkOrderNumber == workOrder)
+            .Select(x => new { x.Id, x.Model, x.TargetQty })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (order is null) return Results.NotFound();
 
-        var processType = ProductionProcesses.Normalize(request.ProcessType);
-        var operationCode = request.OperationCode.Trim();
-        var now = clock.GetUtcNow();
-        var purgeAfter = now.AddDays(retentionOptions.Value.CompletedWorkOrderDays);
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        await ProductionConcurrency.LockWorkOrderAsync(db, workOrder, cancellationToken);
-        var changed = await db.WorkOrderProcessSummaries.Where(x =>
-                x.WorkOrder == workOrder && x.ProcessType == processType &&
-                x.OperationCode == operationCode && x.Status == "ACTIVE" &&
-                x.UpdatedAt == request.ExpectedUpdatedAt)
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(x => x.Status, "COMPLETED")
-                .SetProperty(x => x.CompletedAt, now)
-                .SetProperty(x => x.PurgeAfter, purgeAfter)
-                .SetProperty(x => x.CompletionSource, "MANUAL")
-                .SetProperty(x => x.CompletedBy, actor)
-                .SetProperty(x => x.CompletionNote, note)
-                .SetProperty(x => x.UpdatedAt, now), cancellationToken);
-        if (changed == 0)
-        {
-            await transaction.RollbackAsync(cancellationToken);
-            return Results.Conflict(new { error = "This process changed or was already closed. Refresh before trying again." });
-        }
-        if (processType == ProductionProcesses.ActiveBalance)
-            await db.WorkOrders.Where(x => x.WorkOrderNumber == workOrder && x.Status == "ACTIVE")
-                .ExecuteUpdateAsync(setters => setters
-                    .SetProperty(x => x.Status, "COMPLETED")
-                    .SetProperty(x => x.CompletedAt, now)
-                    .SetProperty(x => x.PurgeAfter, purgeAfter)
-                    .SetProperty(x => x.UpdatedAt, now), cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        var summaries = await db.WorkOrderProcessSummaries.Include(x => x.WorkOrderRecord).AsNoTracking()
+            .Where(x => x.WorkOrderRecord!.WorkOrderNumber == workOrder &&
+                (x.CurrentPassQty > 0 || x.CurrentFailQty > 0 || x.CurrentTestFailQty > 0))
+            .Select(x => new { x.ProcessType, x.CurrentPassQty, x.CurrentFailQty, x.CurrentTestFailQty, x.Status,
+                x.FirstResultAt, x.LastResultAt })
+            .ToListAsync(cancellationToken);
+        var mesGroups = await db.WorkOrderGroups.Include(x => x.WorkOrderRecord).AsNoTracking()
+            .Where(x => x.WorkOrderRecord!.WorkOrderNumber == workOrder && x.GroupName != "")
+            .OrderBy(x => x.ProcessType).ThenBy(x => x.GroupName)
+            .Select(x => new WorkOrderYieldMesGroup(
+                x.ProcessType, x.GroupName, x.MesPassQty, x.MesSyncedAt, x.MesSyncError))
+            .ToListAsync(cancellationToken);
 
-        loggerFactory.CreateLogger("ManualWorkOrderCompletion").LogWarning(
-            "WO {WorkOrder} process {ProcessType}/{OperationCode} manually completed by {Actor}. Reason: {Reason}",
-            workOrder, processType, operationCode, actor, note);
-        try
+        var processes = new List<WorkOrderYieldProcess>();
+        foreach (var processType in ProductionProcesses.All)
         {
-            await dashboardHub.Clients.Group(DashboardHub.ProductionEventsGroup).SendAsync("WorkOrderCompleted", new
+            var operations = summaries.Where(x => x.ProcessType == processType).ToArray();
+            if (operations.Length == 0)
+                processes.Add(new(processType, "NO_DATA"));
+            else if (operations.Any(x => x.Status == "ARCHIVED"))
             {
-                workOrder,
-                processType,
-                operationCode,
-                completedAt = now,
-                purgeAfter,
-                completionSource = "MANUAL",
-                completedBy = actor
-            }, CancellationToken.None);
+                if (operations.Length == 1)
+                {
+                    var archived = await db.ProductionDailySummaries.AsNoTracking()
+                        .Where(x => x.WorkOrderRecord.WorkOrderNumber == workOrder && x.ProcessType == processType)
+                        .GroupBy(x => x.Machine.MachineId)
+                        .Select(g => new { MachineId = g.Key, PassQty = g.Sum(x => x.Output) })
+                        .ToListAsync(cancellationToken);
+                    var machines = await NameYieldMachinesAsync(db, workOrder, processType, archived.Select(x =>
+                        new WorkOrderYieldMachine(x.MachineId, x.PassQty)), cancellationToken);
+                    processes.Add(WorkOrderYieldProcess.FromCounts(processType,
+                        operations[0].CurrentPassQty, operations[0].CurrentFailQty,
+                        operations[0].CurrentTestFailQty, machines, "PASS_ONLY"));
+                    continue;
+                }
+                processes.Add(new(processType, "ARCHIVED_SERIAL_HISTORY"));
+            }
+            else
+            {
+                // Attempt numbers are operation-specific. Compare timestamps across
+                // the latest results of each operation, breaking ties by event ID.
+                var latest = db.SerialLatestResults.AsNoTracking()
+                    .Where(x => x.WorkOrderRefId == order.Id && x.ProcessType == processType);
+                var selected = operations.Length == 1 ? latest : latest.Where(x => !latest.Any(other =>
+                        other.SerialNumber == x.SerialNumber &&
+                        (other.ProductionResultEvent.ResultAt > x.ProductionResultEvent.ResultAt || (other.ProductionResultEvent.ResultAt == x.ProductionResultEvent.ResultAt &&
+                            other.ProductionResultEventId > x.ProductionResultEventId))));
+                var counts = await selected.GroupBy(x => x.ProductionResultEvent.Machine!.MachineId)
+                    .Select(g => new
+                    {
+                        MachineId = g.Key,
+                        PassQty = g.Count(x => x.ProductionResultEvent.Result == "PASS"),
+                        FailQty = g.Count(x => x.ProductionResultEvent.Result == "FAIL")
+                        ,TestFailQty = g.Count(x => x.ProductionResultEvent.Result == "NG")
+                    })
+                    .ToListAsync(cancellationToken);
+                var machines = await NameYieldMachinesAsync(db, workOrder, processType, counts.Select(x =>
+                    new WorkOrderYieldMachine(x.MachineId, x.PassQty, x.FailQty, x.TestFailQty,
+                        x.PassQty + x.FailQty + x.TestFailQty)),
+                    cancellationToken);
+                processes.Add(WorkOrderYieldProcess.FromCounts(processType,
+                    counts.Sum(x => x.PassQty), counts.Sum(x => x.FailQty), counts.Sum(x => x.TestFailQty),
+                    machines, "FULL"));
+            }
         }
-        catch { /* Completion is committed; clients can refresh manually. */ }
-        return Results.Ok(new { workOrder, processType, operationCode, status = "COMPLETED", completedAt = now, purgeAfter });
+        var timedProcesses = processes.Select(process => process with
+        {
+            StartedAt = summaries.Where(x => x.ProcessType == process.ProcessType)
+                .Min(x => x.FirstResultAt),
+            LatestOutputAt = summaries.Where(x => x.ProcessType == process.ProcessType)
+                .Max(x => x.LastResultAt),
+            MesGroups = mesGroups.Where(x => x.ProcessType == process.ProcessType).ToArray()
+        }).ToArray();
+        return Results.Ok(new { workOrder, order.Model, order.TargetQty, processes = timedProcesses });
     }
 
-    private static async Task<IResult> GetSummaryAsync(
-        string workOrder,
-        [FromQuery] string? processType,
-        DashboardQueryService service,
-        CancellationToken cancellationToken)
+    private static async Task<WorkOrderYieldMachine[]> NameYieldMachinesAsync(
+        RotorMonitorDbContext db, string workOrder, string processType,
+        IEnumerable<WorkOrderYieldMachine> counts, CancellationToken cancellationToken)
     {
-        var result = await service.GetWorkOrderSummaryAsync(workOrder, processType, cancellationToken);
-        return result is null
-            ? Results.Ok(new { found = false, workOrder, processType = ProductionProcesses.Normalize(processType), reason = "NO_PRODUCTION_DATA" })
-            : Results.Ok(result);
+        var rows = counts.ToArray();
+        var ids = rows.Select(x => x.MachineId).ToArray();
+        var names = await db.Machines.AsNoTracking().Where(x => ids.Contains(x.MachineId))
+            .ToDictionaryAsync(x => x.MachineId, x => x.MachineName, cancellationToken);
+        var groupRows = await db.WorkOrderGroupMachines.AsNoTracking()
+            .Where(x => x.WorkOrderRecord!.WorkOrderNumber == workOrder && x.ProcessType == processType &&
+                ids.Contains(x.Machine.MachineId))
+            .Select(x => new { MachineId = x.Machine.MachineId, x.GroupName }).ToListAsync(cancellationToken);
+        var groups = groupRows.ToLookup(x => x.MachineId, x => x.GroupName);
+        return rows.Select(x => x with
+            {
+                MachineName = names.GetValueOrDefault(x.MachineId),
+                GroupNames = groups[x.MachineId].Where(name => name != "")
+                    .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(name => name).ToArray()
+            })
+            .OrderByDescending(x => x.InputQty ?? x.PassQty)
+            .ThenBy(x => x.MachineName).ThenBy(x => x.MachineId).ToArray();
+    }
+
+    private sealed record WorkOrderYieldMachine(
+        string MachineId, int PassQty, int? FailQty = null, int? TestFailQty = null,
+        int? InputQty = null, string? MachineName = null, string[]? GroupNames = null);
+
+    private sealed record WorkOrderYieldMesGroup(
+        string ProcessType, string GroupName, int? MesPassQty, DateTimeOffset? MesSyncedAt,
+        string? MesSyncError);
+
+    private sealed record WorkOrderYieldProcess(string ProcessType, string State,
+        int? InputQty = null, int? PassQty = null, int? FailQty = null, int? TestFailQty = null,
+        decimal? YieldPercent = null,
+        WorkOrderYieldMachine[]? Machines = null, string? MachineData = null,
+        DateTimeOffset? StartedAt = null, DateTimeOffset? LatestOutputAt = null,
+        WorkOrderYieldMesGroup[]? MesGroups = null)
+    {
+        public static WorkOrderYieldProcess FromCounts(string processType, int passQty, int failQty, int testFailQty,
+            WorkOrderYieldMachine[] machines, string machineData)
+        {
+            var inputQty = passQty + failQty + testFailQty;
+            return inputQty == 0 ? new(processType, "NO_DATA")
+                : new(processType, "AVAILABLE", inputQty, passQty, failQty, testFailQty,
+                    passQty * 100m / inputQty, machines, machineData);
+        }
     }
 
     private static async Task<IResult> UpsertAsync([FromBody] UpsertWorkOrderRequest request,

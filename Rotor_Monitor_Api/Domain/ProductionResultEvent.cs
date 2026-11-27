@@ -8,16 +8,15 @@ public sealed class ProductionResultEvent
     public string ProcessType { get; set; } = ProductionProcesses.ActiveBalance;
     public string OperationCode { get; set; } = ProductionProcesses.ActiveBalance;
     public DateTimeOffset ResultAt { get; set; }
-    public DateTimeOffset SentAt { get; set; }
     public DateTimeOffset ReceivedAt { get; set; }
-    public string MachineId { get; set; } = "";
-    public string MachineName { get; set; } = "";
+    public long MachineRefId { get; set; }
+    public Machine? Machine { get; set; }
     public string? GroupName { get; set; }
     public string? LineName { get; set; }
     public string? StationName { get; set; }
     public string? OperatorId { get; set; }
-    public string? MacAddress { get; set; }
-    public string WorkOrder { get; set; } = "";
+    public long WorkOrderRefId { get; set; }
+    public WorkOrder? WorkOrderRecord { get; set; }
     public string SerialNumber { get; set; } = "";
     public int AttemptNo { get; set; }
     public string Result { get; set; } = "";

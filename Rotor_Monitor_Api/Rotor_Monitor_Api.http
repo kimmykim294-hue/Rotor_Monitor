@@ -92,8 +92,5 @@ GET {{host}}/machines/BAL-DS1/summary?from=2026-10-11T00:00:00Z&to=2026-10-12T00
 ### Filtered machine result history
 GET {{host}}/machines/BAL-DS1/results?page=1&pageSize=50&result=PASS&shift=DAY&serialNumber=5D77BCDCCED8C3D54E06302C4CC0A9EDB
 
-### WO dashboard summary
-GET {{host}}/work-orders/36226018852/summary
-
 ### Filtered WO result history
 GET {{host}}/work-orders/36226018852/results?page=1&pageSize=50&result=FAIL&machineId=BAL-DS1

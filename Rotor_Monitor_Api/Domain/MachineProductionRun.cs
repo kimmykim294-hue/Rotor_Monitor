@@ -3,16 +3,17 @@ namespace RotorMonitor.Api.Domain;
 public sealed class MachineProductionRun
 {
     public long Id { get; set; }
-    public string MachineId { get; set; } = "";
+    public long MachineRefId { get; set; }
+    public Machine? Machine { get; set; }
     public string ProcessType { get; set; } = ProductionProcesses.ActiveBalance;
-    public string WorkOrder { get; set; } = "";
+    public long WorkOrderRefId { get; set; }
+    public WorkOrder? WorkOrderRecord { get; set; }
     public DateTimeOffset StartedAt { get; set; }
     public DateTimeOffset? EndedAt { get; set; }
     public DateTimeOffset LastResultAt { get; set; }
-    public string? CurrentOperatorId { get; set; }
     public int PassAttempts { get; set; }
     public int FailAttempts { get; set; }
-    public DateTimeOffset UpdatedAt { get; set; }
+    public int TestFailAttempts { get; set; }
 }
 
 public sealed class MachineProductionRunOperator

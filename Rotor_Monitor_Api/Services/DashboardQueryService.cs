@@ -94,7 +94,7 @@ public sealed class DashboardQueryService(
         var (from, to) = ResolveRange(parameters);
         var parameter = TrendParameters.Single(x => x.Equals(parameters.Parameter.Trim(), StringComparison.OrdinalIgnoreCase));
         var source = db.ProductionResultEvents.AsNoTracking()
-            .Where(x => x.ProcessType == ProductionProcesses.Normalize(parameters.ProcessType) && x.Disposition == "PRODUCTION" && x.MachineId == machineId && x.ResultAt >= from && x.ResultAt <= to);
+            .Where(x => x.ProcessType == ProductionProcesses.Normalize(parameters.ProcessType) && x.Disposition == "PRODUCTION" && x.Machine!.MachineId == machineId && x.ResultAt >= from && x.ResultAt <= to);
         IQueryable<ParameterTrendSample> samples = parameter switch
         {
             "P1_mass" => source.Select(x => new ParameterTrendSample { ResultAt = x.ResultAt, Value = x.BalanceDetails!.P1Mass }),
@@ -184,15 +184,15 @@ public sealed class DashboardQueryService(
         // Preserve the existing status definitions while calculating every live bucket
         // from one consistent database snapshot instead of five sequential queries.
         var liveStatusCounts = await db.MachineStates.AsNoTracking()
-            .Where(x => processMachineIds.Contains(x.MachineId) && x.LastHeartbeatAt >= heartbeatCutoff)
+            .Where(x => processMachineIds.Contains(x.Machine.MachineId) && x.LastHeartbeatAt >= heartbeatCutoff)
             .GroupBy(_ => 1)
             .Select(group => new
             {
-                Online = group.Count(x => x.Status == "RUN" || x.Status == "RUNNING" || x.Status == "ONLINE"),
-                Alarm = group.Count(x => x.Status == "ERROR" || x.Status == "ALARM"),
+                Online = group.Count(x => x.Status == MachineStatus.Run),
+                Alarm = group.Count(x => x.Status == MachineStatus.Error),
                 Maintenance = group.Count(x => x.Status == "MAINTENANCE"),
-                Calculate = group.Count(x => x.Status == "CALCULATE" || x.Status == "CALCULAT"),
-                Idle = group.Count(x => x.Status == "STANDBY" || x.Status == "IDLE")
+                Calculate = group.Count(x => x.Status == MachineStatus.Calculate),
+                Idle = group.Count(x => x.Status == MachineStatus.Standby)
             }).SingleOrDefaultAsync(cancellationToken);
         var onlineMachines = liveStatusCounts?.Online ?? 0;
         var alarmMachines = liveStatusCounts?.Alarm ?? 0;
@@ -210,8 +210,8 @@ public sealed class DashboardQueryService(
             alarm = alarmMachines
         };
 
-        var activeWorkOrders = await (from process in db.WorkOrderProcessSummaries.AsNoTracking()
-                                      join order in db.WorkOrders.AsNoTracking() on process.WorkOrder equals order.WorkOrderNumber
+        var activeWorkOrders = await (from process in db.WorkOrderProcessSummaries.Include(x => x.WorkOrderRecord).AsNoTracking()
+                                      join order in db.WorkOrders.AsNoTracking() on process.WorkOrderRecord!.WorkOrderNumber equals order.WorkOrderNumber
                                       where process.ProcessType == processType && process.Status == "ACTIVE" &&
                                           (process.MesPassQty ?? process.CurrentPassQty) < order.TargetQty
                                       orderby process.LastResultAt descending, order.WorkOrderNumber
@@ -231,9 +231,9 @@ public sealed class DashboardQueryService(
             .ToListAsync(cancellationToken);
         var activeWorkOrderNumbers = activeWorkOrders.Select(x => x.workOrder).ToList();
         var activeMachineCounts = await db.MachineStates.AsNoTracking()
-            .Where(x => processMachineIds.Contains(x.MachineId) && x.CurrentWorkOrder != null &&
-                activeWorkOrderNumbers.Contains(x.CurrentWorkOrder))
-            .GroupBy(x => x.CurrentWorkOrder!)
+            .Where(x => processMachineIds.Contains(x.Machine.MachineId) && x.CurrentWorkOrderRecord != null &&
+                activeWorkOrderNumbers.Contains(x.CurrentWorkOrderRecord.WorkOrderNumber))
+            .GroupBy(x => x.CurrentWorkOrderRecord!.WorkOrderNumber)
             .Select(g => new { WorkOrder = g.Key, MachineCount = g.Count() })
             .ToDictionaryAsync(x => x.WorkOrder, x => x.MachineCount, cancellationToken);
         var runningWorkOrders = activeWorkOrders.Select(x => new
@@ -256,6 +256,7 @@ public sealed class DashboardQueryService(
             {
                 Pass = g.Sum(x => x.PassAttempts),
                 Fail = g.Sum(x => x.FailAttempts),
+                Ng = g.Sum(x => x.TestFailAttempts),
                 CycleTimeTotalSeconds = g.Sum(x => x.CycleTimeTotalSeconds),
                 CycleTimeSamples = g.Sum(x => x.CycleTimeSamples)
             }).SingleOrDefaultAsync(cancellationToken);
@@ -267,6 +268,7 @@ public sealed class DashboardQueryService(
             {
                 Pass = g.Sum(x => x.PassAttempts),
                 Fail = g.Sum(x => x.FailAttempts),
+                Ng = g.Sum(x => x.TestFailAttempts),
                 CycleTimeTotalSeconds = g.Sum(x => x.CycleTimeTotalSeconds),
                 CycleTimeSamples = g.Sum(x => x.CycleTimeSamples)
             }).SingleOrDefaultAsync(cancellationToken);
@@ -295,6 +297,7 @@ public sealed class DashboardQueryService(
                 g.Key.Hour,
                 Pass = g.Sum(x => x.PassAttempts),
                 Fail = g.Sum(x => x.FailAttempts)
+                ,Ng = g.Sum(x => x.TestFailAttempts)
             })
             .OrderBy(x => x.Year).ThenBy(x => x.Month).ThenBy(x => x.Day).ThenBy(x => x.Hour)
             .ToListAsync(cancellationToken);
@@ -315,6 +318,7 @@ public sealed class DashboardQueryService(
                 Hour = 0,
                 Pass = g.Sum(x => x.PassAttempts),
                 Fail = g.Sum(x => x.FailAttempts)
+                ,Ng = g.Sum(x => x.TestFailAttempts)
             }).ToListAsync(cancellationToken);
         var productionOutput = rawProductionOutput.Concat(archivedProductionOutput)
             .GroupBy(x => new { x.Year, x.Month, x.Day, x.Hour })
@@ -326,6 +330,7 @@ public sealed class DashboardQueryService(
                 g.Key.Hour,
                 Pass = g.Sum(x => x.Pass),
                 Fail = g.Sum(x => x.Fail)
+                ,Ng = g.Sum(x => x.Ng)
             })
             .OrderBy(x => x.Year).ThenBy(x => x.Month).ThenBy(x => x.Day).ThenBy(x => x.Hour)
             .ToList();
@@ -338,10 +343,10 @@ public sealed class DashboardQueryService(
             .Select(x => new
             {
                 x.EventId,
-                x.MachineId,
-                x.MachineName,
-                x.WorkOrder,
-                Model = db.WorkOrders.Where(workOrder => workOrder.WorkOrderNumber == x.WorkOrder)
+                MachineId = x.Machine!.MachineId,
+                MachineName = x.Machine!.MachineName,
+                WorkOrder = x.WorkOrderRecord!.WorkOrderNumber,
+                Model = db.WorkOrders.Where(workOrder => workOrder.WorkOrderNumber == x.WorkOrderRecord!.WorkOrderNumber)
                     .Select(workOrder => workOrder.Model).FirstOrDefault(),
                 x.SerialNumber,
                 x.Result,
@@ -379,6 +384,7 @@ public sealed class DashboardQueryService(
 
         var pass = (attemptMetrics?.Pass ?? 0) + (archivedMetrics?.Pass ?? 0);
         var fail = (attemptMetrics?.Fail ?? 0) + (archivedMetrics?.Fail ?? 0);
+        var ng = (attemptMetrics?.Ng ?? 0) + (archivedMetrics?.Ng ?? 0);
         var cycleSamples = archivedMetrics?.CycleTimeSamples ?? 0;
         var rawCycleSamples = attemptMetrics?.CycleTimeSamples ?? 0;
         var rawCycleTotal = attemptMetrics?.CycleTimeTotalSeconds ?? 0;
@@ -386,10 +392,10 @@ public sealed class DashboardQueryService(
         // now assigned elsewhere. Do not rank the five recent live-machine cards.
         var outputSources = db.ProductionHourlySummaries.AsNoTracking()
             .Where(x => x.ProcessType == processType && x.BucketStart >= from && x.BucketStart <= now)
-            .Select(x => new { x.MachineId, x.Output })
+            .Select(x => new { MachineId = x.Machine.MachineId, x.Output })
             .Concat(db.ProductionDailySummaries.AsNoTracking()
                 .Where(x => x.ProcessType == processType && x.ProductionDate >= fromPlantDate && x.ProductionDate <= toPlantDate)
-                .Select(x => new { x.MachineId, x.Output }));
+                .Select(x => new { MachineId = x.Machine.MachineId, x.Output }));
         var topMachineOutputs = await outputSources.GroupBy(x => x.MachineId)
             .Select(g => new { MachineId = g.Key, Output = g.Sum(x => x.Output) })
             .Where(x => x.Output > 0)
@@ -412,7 +418,8 @@ public sealed class DashboardQueryService(
                 output,
                 passAttempts = pass,
                 failAttempts = fail,
-                yieldPercent = pass + fail == 0 ? 0 : pass * 100m / (pass + fail),
+                testFailAttempts = ng,
+                yieldPercent = pass + fail + ng == 0 ? 0 : pass * 100m / (pass + fail + ng),
                 averageCycleTimeSeconds = rawCycleSamples + cycleSamples == 0 ? (decimal?)null :
                     (rawCycleTotal + (archivedMetrics?.CycleTimeTotalSeconds ?? 0)) /
                     (rawCycleSamples + cycleSamples)
@@ -437,7 +444,8 @@ public sealed class DashboardQueryService(
         var search = parameters.Search?.Trim();
         var query = db.Machines.AsNoTracking();
         var processType = ProductionProcesses.Normalize(parameters.ProcessType);
-        query = query.Where(x => x.ProcessType == processType || db.MachineProcessStates.Any(p => p.MachineId == x.MachineId && p.ProcessType == processType));
+        query = query.Where(x => x.ProcessType == processType ||
+            db.MachineProcessStates.Any(p => p.MachineRefId == x.Id && p.ProcessType == processType));
         if (!string.IsNullOrWhiteSpace(search))
         {
             var pattern = $"%{search}%";
@@ -446,14 +454,15 @@ public sealed class DashboardQueryService(
                 EF.Functions.ILike(machine.MachineName, pattern) ||
                 (machine.Location != null && EF.Functions.ILike(machine.Location, pattern)) ||
                 (machine.DeviceName != null && EF.Functions.ILike(machine.DeviceName, pattern)) ||
-                (machine.GroupName != null && EF.Functions.ILike(machine.GroupName, pattern)) ||
-                (machine.StationName != null && EF.Functions.ILike(machine.StationName, pattern)) ||
-                (machine.LineName != null && EF.Functions.ILike(machine.LineName, pattern)) ||
-                db.MachineProcessStates.Any(state => state.MachineId == machine.MachineId && state.ProcessType == processType &&
-                    state.CurrentWorkOrder != null &&
-                    (EF.Functions.ILike(state.CurrentWorkOrder, pattern) ||
-                     db.WorkOrders.Any(workOrder => workOrder.WorkOrderNumber == state.CurrentWorkOrder &&
-                         EF.Functions.ILike(workOrder.Model, pattern)))));
+                db.MachineProcessStates.Any(p => p.MachineRefId == machine.Id && p.ProcessType == processType &&
+                    ((p.GroupName != null && EF.Functions.ILike(p.GroupName, pattern)) ||
+                     (p.StationName != null && EF.Functions.ILike(p.StationName, pattern)) ||
+                     (p.LineName != null && EF.Functions.ILike(p.LineName, pattern)))) ||
+                db.MachineProcessStates.Any(state => state.MachineRefId == machine.Id &&
+                    state.ProcessType == processType && state.CurrentWorkOrderRefId != null &&
+                    state.CurrentWorkOrderRecord != null &&
+                    (EF.Functions.ILike(state.CurrentWorkOrderRecord.WorkOrderNumber, pattern) ||
+                     EF.Functions.ILike(state.CurrentWorkOrderRecord.Model, pattern))));
         }
 
         var allCount = await query.CountAsync(cancellationToken);
@@ -461,46 +470,46 @@ public sealed class DashboardQueryService(
         var activeQuery = query.Where(x => x.ProcessType == processType);
         var heartbeatCutoff = timeProvider.GetUtcNow().AddMinutes(-2);
         var onlineCount = await activeQuery.CountAsync(machine => db.MachineStates.Any(state =>
-            state.MachineId == machine.MachineId && state.LastHeartbeatAt >= heartbeatCutoff &&
-            (state.Status == "RUN" || state.Status == "RUNNING" || state.Status == "ONLINE")), cancellationToken);
+            state.MachineRefId == machine.Id && state.LastHeartbeatAt >= heartbeatCutoff &&
+            state.Status == MachineStatus.Run), cancellationToken);
         var alarmCount = await activeQuery.CountAsync(machine => db.MachineStates.Any(state =>
-            state.MachineId == machine.MachineId && state.LastHeartbeatAt >= heartbeatCutoff &&
-            (state.Status == "ERROR" || state.Status == "ALARM")), cancellationToken);
+            state.MachineRefId == machine.Id && state.LastHeartbeatAt >= heartbeatCutoff &&
+            state.Status == MachineStatus.Error), cancellationToken);
         var maintenanceCount = await activeQuery.CountAsync(machine => db.MachineStates.Any(state =>
-            state.MachineId == machine.MachineId && state.LastHeartbeatAt >= heartbeatCutoff &&
+            state.MachineRefId == machine.Id && state.LastHeartbeatAt >= heartbeatCutoff &&
             state.Status == "MAINTENANCE"), cancellationToken);
         var calculateCount = await activeQuery.CountAsync(machine => db.MachineStates.Any(state =>
-            state.MachineId == machine.MachineId && state.LastHeartbeatAt >= heartbeatCutoff &&
-            (state.Status == "CALCULATE" || state.Status == "CALCULAT")), cancellationToken);
+            state.MachineRefId == machine.Id && state.LastHeartbeatAt >= heartbeatCutoff &&
+            state.Status == MachineStatus.Calculate), cancellationToken);
         var idleCount = await activeQuery.CountAsync(machine => db.MachineStates.Any(state =>
-            state.MachineId == machine.MachineId && state.LastHeartbeatAt >= heartbeatCutoff &&
-            (state.Status == "STANDBY" || state.Status == "IDLE")), cancellationToken);
+            state.MachineRefId == machine.Id && state.LastHeartbeatAt >= heartbeatCutoff &&
+            state.Status == MachineStatus.Standby), cancellationToken);
         var offlineCount = Math.Max(0, allCount - movedCount - onlineCount - idleCount - maintenanceCount - calculateCount - alarmCount);
         if (parameters.Status == "MOVED") query = query.Where(x => x.ProcessType != processType);
         else if (!string.IsNullOrWhiteSpace(parameters.Status)) query = activeQuery;
 
         var normalizedStatus = MachineStatus.TryNormalize(parameters.Status, out var status) ? status : null;
         if (normalizedStatus == MachineStatus.Run)
-            query = query.Where(machine => db.MachineStates.Any(state => state.MachineId == machine.MachineId &&
+            query = query.Where(machine => db.MachineStates.Any(state => state.MachineRefId == machine.Id &&
                 state.LastHeartbeatAt >= heartbeatCutoff &&
-                (state.Status == "RUN" || state.Status == "RUNNING" || state.Status == "ONLINE")));
+                state.Status == MachineStatus.Run));
         else if (normalizedStatus == MachineStatus.Error)
-            query = query.Where(machine => db.MachineStates.Any(state => state.MachineId == machine.MachineId &&
+            query = query.Where(machine => db.MachineStates.Any(state => state.MachineRefId == machine.Id &&
                 state.LastHeartbeatAt >= heartbeatCutoff &&
-                (state.Status == "ERROR" || state.Status == "ALARM")));
+                state.Status == MachineStatus.Error));
         else if (normalizedStatus == MachineStatus.Maintenance)
-            query = query.Where(machine => db.MachineStates.Any(state => state.MachineId == machine.MachineId &&
+            query = query.Where(machine => db.MachineStates.Any(state => state.MachineRefId == machine.Id &&
                 state.LastHeartbeatAt >= heartbeatCutoff && state.Status == "MAINTENANCE"));
         else if (normalizedStatus == MachineStatus.Calculate)
-            query = query.Where(machine => db.MachineStates.Any(state => state.MachineId == machine.MachineId &&
-                state.LastHeartbeatAt >= heartbeatCutoff && (state.Status == "CALCULATE" || state.Status == "CALCULAT")));
+            query = query.Where(machine => db.MachineStates.Any(state => state.MachineRefId == machine.Id &&
+                state.LastHeartbeatAt >= heartbeatCutoff && state.Status == MachineStatus.Calculate));
         else if (normalizedStatus == MachineStatus.Standby)
-            query = query.Where(machine => db.MachineStates.Any(state => state.MachineId == machine.MachineId &&
+            query = query.Where(machine => db.MachineStates.Any(state => state.MachineRefId == machine.Id &&
                 state.LastHeartbeatAt >= heartbeatCutoff &&
-                (state.Status == "STANDBY" || state.Status == "IDLE")));
+                state.Status == MachineStatus.Standby));
         else if (normalizedStatus == MachineStatus.Offline)
-            query = query.Where(machine => !db.MachineStates.Any(state => state.MachineId == machine.MachineId) ||
-                db.MachineStates.Any(state => state.MachineId == machine.MachineId &&
+            query = query.Where(machine => !db.MachineStates.Any(state => state.MachineRefId == machine.Id) ||
+                db.MachineStates.Any(state => state.MachineRefId == machine.Id &&
                     (state.LastHeartbeatAt < heartbeatCutoff || state.Status == "OFFLINE")));
 
         var total = await query.CountAsync(cancellationToken);
@@ -533,23 +542,23 @@ public sealed class DashboardQueryService(
         // same time, while MachineState itself intentionally has no ProcessType.
         var scopedStates =
             from state in db.MachineStates.AsNoTracking()
-            join machine in db.Machines.AsNoTracking() on state.MachineId equals machine.MachineId
-            where machine.ProcessType == processType && state.CurrentWorkOrder != null
+            join machine in db.Machines.AsNoTracking() on state.MachineRefId equals machine.Id
+            where machine.ProcessType == processType && state.CurrentWorkOrderRefId != null
             select new { State = state, Machine = machine };
 
         if (!string.IsNullOrWhiteSpace(search))
         {
             var pattern = $"%{search}%";
             scopedStates = scopedStates.Where(item =>
-                EF.Functions.ILike(item.State.CurrentWorkOrder!, pattern) ||
+                EF.Functions.ILike(item.State.CurrentWorkOrderRecord!.WorkOrderNumber, pattern) ||
                 db.WorkOrders.Any(workOrder =>
-                    workOrder.WorkOrderNumber == item.State.CurrentWorkOrder &&
+                    workOrder.Id == item.State.CurrentWorkOrderRefId &&
                     EF.Functions.ILike(workOrder.Model, pattern)) ||
                 EF.Functions.ILike(item.Machine.MachineId, pattern) ||
                 EF.Functions.ILike(item.Machine.MachineName, pattern));
         }
 
-        var query = scopedStates.Select(item => item.State.CurrentWorkOrder!).Distinct();
+        var query = scopedStates.Select(item => item.State.CurrentWorkOrderRecord!.WorkOrderNumber).Distinct();
         var total = await query.CountAsync(cancellationToken);
         var totalPages = Math.Max(1, (int)Math.Ceiling(total / (double)parameters.PageSize));
         var workOrderNumbers = await query.OrderBy(number => number)
@@ -558,12 +567,12 @@ public sealed class DashboardQueryService(
             .ToListAsync(cancellationToken);
 
         var states = await scopedStates
-            .Where(item => workOrderNumbers.Contains(item.State.CurrentWorkOrder!))
+            .Where(item => workOrderNumbers.Contains(item.State.CurrentWorkOrderRecord!.WorkOrderNumber))
             .Select(item => new
             {
-                item.State.MachineId,
+                MachineId = item.Machine.MachineId,
                 item.Machine.MachineName,
-                item.State.CurrentWorkOrder,
+                CurrentWorkOrder = item.State.CurrentWorkOrderRecord!.WorkOrderNumber,
                 item.State.Status,
                 item.State.StatusMessage,
                 item.State.ProgramVersion,
@@ -643,7 +652,7 @@ public sealed class DashboardQueryService(
         if (!string.IsNullOrWhiteSpace(parameters.MachineId))
         {
             var machineId = parameters.MachineId.Trim();
-            query = query.Where(x => x.MachineId == machineId);
+            query = query.Where(x => x.Machine.MachineId == machineId);
         }
 
         var hourly = await query.GroupBy(x => new
@@ -662,13 +671,14 @@ public sealed class DashboardQueryService(
                 Pass = g.Sum(x => x.PassAttempts),
                 Output = g.Sum(x => x.Output),
                 Fail = g.Sum(x => x.FailAttempts)
+                ,Ng = g.Sum(x => x.TestFailAttempts)
             }).ToListAsync(cancellationToken);
         var fromDate = from.ToOffset(_plantOffset).Date;
         var toDate = to.ToOffset(_plantOffset).Date;
         var archived = await db.ProductionDailySummaries.AsNoTracking()
             .Where(x => x.ProductionDate >= fromDate && x.ProductionDate <= toDate &&
                 x.ProcessType == ProductionProcesses.Normalize(parameters.ProcessType) &&
-                (string.IsNullOrWhiteSpace(parameters.MachineId) || x.MachineId == parameters.MachineId.Trim()))
+                (string.IsNullOrWhiteSpace(parameters.MachineId) || x.Machine.MachineId == parameters.MachineId.Trim()))
             .GroupBy(x => new { x.ProductionDate.Year, x.ProductionDate.Month, x.ProductionDate.Day })
             .Select(g => new
             {
@@ -679,6 +689,7 @@ public sealed class DashboardQueryService(
                 Pass = g.Sum(x => x.PassAttempts),
                 Output = g.Sum(x => x.Output),
                 Fail = g.Sum(x => x.FailAttempts)
+                ,Ng = g.Sum(x => x.TestFailAttempts)
             }).ToListAsync(cancellationToken);
         var items = hourly.Concat(archived)
             .GroupBy(x => new { x.Year, x.Month, x.Day, Hour = bucket == "hour" ? x.Hour : 0 })
@@ -691,6 +702,7 @@ public sealed class DashboardQueryService(
                 Pass = g.Sum(x => x.Pass),
                 Output = g.Sum(x => x.Output),
                 Fail = g.Sum(x => x.Fail)
+                ,Ng = g.Sum(x => x.Ng)
             })
             .OrderBy(x => x.Year).ThenBy(x => x.Month).ThenBy(x => x.Day).ThenBy(x => x.Hour)
             .ToList();
@@ -708,13 +720,17 @@ public sealed class DashboardQueryService(
         var machine = await db.Machines.AsNoTracking()
             .SingleOrDefaultAsync(x => x.MachineId == machineId, cancellationToken);
         if (machine is null) return null;
-        var state = await db.MachineStates.AsNoTracking()
-            .SingleOrDefaultAsync(x => x.MachineId == machineId, cancellationToken);
+        var state = await db.MachineStates.AsNoTracking().Include(x => x.CurrentWorkOrderRecord)
+            .SingleOrDefaultAsync(x => x.MachineRefId == machine.Id, cancellationToken);
         var processType = parameters.ProcessType is null ? machine.ProcessType : ProductionProcesses.Normalize(parameters.ProcessType);
-        var profile = await db.MachineProcessStates.AsNoTracking().SingleOrDefaultAsync(
-            x => x.MachineId == machineId && x.ProcessType == processType, cancellationToken);
-        var hasCurrentProduction = processType == machine.ProcessType && state?.CurrentWorkOrder is not null;
-        var currentWorkOrder = hasCurrentProduction ? state!.CurrentWorkOrder : profile?.CurrentWorkOrder;
+        var profile = await db.MachineProcessStates.AsNoTracking()
+            .Include(x => x.CurrentWorkOrderRecord)
+            .SingleOrDefaultAsync(
+                x => x.MachineRefId == machine.Id && x.ProcessType == processType, cancellationToken);
+        var hasCurrentProduction = processType == machine.ProcessType && state?.CurrentWorkOrderRefId is not null;
+        var currentWorkOrder = hasCurrentProduction
+            ? state!.CurrentWorkOrderRecord?.WorkOrderNumber
+            : profile?.CurrentWorkOrderRecord?.WorkOrderNumber;
         var currentCycleTimes = await CurrentWorkOrderCycleTime.ReadAsync(db,
             new Dictionary<string,string?> { [machineId] = currentWorkOrder }, processType, cancellationToken);
         var (from, to) = ResolveRange(parameters);
@@ -727,24 +743,25 @@ public sealed class DashboardQueryService(
         } else {
         attempts = await db.ProductionResultEvents.AsNoTracking()
             .Where(x => x.ProcessType == processType && x.Disposition == "PRODUCTION" &&
-                x.MachineId == machineId && x.ResultAt >= from && x.ResultAt <= to)
+                x.Machine!.MachineId == machineId && x.ResultAt >= from && x.ResultAt <= to)
             .GroupBy(_ => 1)
             .Select(g => new MachinePeriodMetric
             {
                 Total = g.Count(),
                 Pass = g.Count(x => x.Result == "PASS"),
                 Fail = g.Count(x => x.Result == "FAIL"),
+                Ng = g.Count(x => x.Result == "NG"),
                 AverageCycleTimeSeconds = g.Average(x => x.CycleTimeSeconds),
                 AverageRpm = g.Average(x => x.BalanceDetails!.RpmRef),
                 LastResultAt = g.Max(x => x.ResultAt)
             }).SingleOrDefaultAsync(cancellationToken);
         output = await db.SerialLatestResults.AsNoTracking()
-            .CountAsync(x => x.ProcessType == processType && x.MachineId == machineId && x.Result == "PASS" &&
-                x.ResultAt >= from && x.ResultAt <= to, cancellationToken);
+            .CountAsync(x => x.ProcessType == processType && x.ProductionResultEvent.Machine!.MachineId == machineId && x.ProductionResultEvent.Result == "PASS" &&
+                x.ProductionResultEvent.ResultAt >= from && x.ProductionResultEvent.ResultAt <= to, cancellationToken);
         }
         var latestResult = currentWorkOrder is null ? null :
             await db.ProductionResultEvents.AsNoTracking()
-                .Where(x => x.ProcessType == processType && x.Disposition == "PRODUCTION" && x.MachineId == machineId && x.WorkOrder == currentWorkOrder)
+                .Where(x => x.ProcessType == processType && x.Disposition == "PRODUCTION" && x.Machine!.MachineId == machineId && x.WorkOrderRecord!.WorkOrderNumber == currentWorkOrder)
                 .OrderByDescending(x => x.ResultAt).ThenByDescending(x => x.Id)
                 .Select(x => new { x.PartNo, x.PartName, x.SerialNumber, x.ResultAt, x.OperationCode })
                 .FirstOrDefaultAsync(cancellationToken);
@@ -752,8 +769,8 @@ public sealed class DashboardQueryService(
             await db.WorkOrders.AsNoTracking().SingleOrDefaultAsync(
                 x => x.WorkOrderNumber == currentWorkOrder, cancellationToken);
         var processSummary = currentWorkOrder is null ? null :
-            await db.WorkOrderProcessSummaries.AsNoTracking()
-                .Where(x => x.WorkOrder == currentWorkOrder && x.ProcessType == processType &&
+            await db.WorkOrderProcessSummaries.Include(x => x.WorkOrderRecord).AsNoTracking()
+                .Where(x => x.WorkOrderRecord!.WorkOrderNumber == currentWorkOrder && x.ProcessType == processType &&
                     (latestResult == null || x.OperationCode == latestResult.OperationCode))
                 .OrderByDescending(x => x.LastResultAt)
                 .FirstOrDefaultAsync(cancellationToken);
@@ -781,6 +798,7 @@ public sealed class DashboardQueryService(
         };
         var pass = attempts?.Pass ?? 0;
         var fail = attempts?.Fail ?? 0;
+        var ng = attempts?.Ng ?? 0;
         var offlineBefore = timeProvider.GetUtcNow().AddMinutes(-2);
         return new
         {
@@ -795,9 +813,9 @@ public sealed class DashboardQueryService(
                 currentProcessType = machine.ProcessType,
                 hasCurrentProduction,
                 machine.ProcessChangedAt,
-                groupName = hasCurrentProduction ? machine.GroupName : profile?.GroupName,
-                lineName = hasCurrentProduction ? machine.LineName : profile?.LineName,
-                stationName = hasCurrentProduction ? machine.StationName : profile?.StationName,
+                groupName = profile?.GroupName,
+                lineName = profile?.LineName,
+                stationName = profile?.StationName,
                 machine.MacAddress,
                 machine.Location,
                 status = EffectiveStatus(state?.Status, state?.LastHeartbeatAt, offlineBefore),
@@ -814,7 +832,8 @@ public sealed class DashboardQueryService(
                 totalAttempts = attempts?.Total ?? 0,
                 passAttempts = pass,
                 failAttempts = fail,
-                yieldPercent = pass + fail == 0 ? 0 : pass * 100m / (pass + fail),
+                testFailAttempts = ng,
+                yieldPercent = pass + fail + ng == 0 ? 0 : pass * 100m / (pass + fail + ng),
                 attempts?.AverageCycleTimeSeconds,
                 attempts?.AverageRpm,
                 attempts?.LastResultAt
@@ -851,103 +870,13 @@ public sealed class DashboardQueryService(
         return new { summary, productionOutput };
     }
 
-    public async Task<object?> GetWorkOrderSummaryAsync(
-        string workOrderNumber,
-        string? requestedProcessType,
-        CancellationToken cancellationToken)
-    {
-        await using var snapshot = db.Database.CurrentTransaction is null
-            ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken) : null;
-        var processType = ProductionProcesses.Normalize(requestedProcessType);
-        var workOrder = await db.WorkOrders.AsNoTracking()
-            .SingleOrDefaultAsync(x => x.WorkOrderNumber == workOrderNumber, cancellationToken);
-        if (workOrder is null) return null;
-        var liveMachineIds = db.ProductionResultEvents.AsNoTracking()
-            .Where(x => x.ProcessType == processType && x.Disposition == "PRODUCTION" &&
-                x.WorkOrder == workOrderNumber).Select(x => x.MachineId);
-        var archivedMachineIds = db.ProductionDailySummaries.AsNoTracking()
-            .Where(x => x.ProcessType == processType && x.WorkOrder == workOrderNumber).Select(x => x.MachineId);
-        var machineIds = await liveMachineIds.Union(archivedMachineIds)
-            .OrderBy(x => x).ToListAsync(cancellationToken);
-        var machineNames = await db.Machines.AsNoTracking()
-            .Where(x => machineIds.Contains(x.MachineId))
-            .ToDictionaryAsync(x => x.MachineId, x => x.MachineName, cancellationToken);
-        var liveOutputs = await db.SerialLatestResults.AsNoTracking()
-            .Where(x => x.WorkOrder == workOrderNumber && x.ProcessType == processType && x.Result == "PASS")
-            .GroupBy(x => x.MachineId)
-            .Select(g => new { MachineId = g.Key, Output = g.Count() })
-            .ToDictionaryAsync(x => x.MachineId, x => x.Output, cancellationToken);
-        var archivedOutputs = await db.ProductionDailySummaries.AsNoTracking()
-            .Where(x => x.WorkOrder == workOrderNumber && x.ProcessType == processType)
-            .GroupBy(x => x.MachineId)
-            .Select(g => new { MachineId = g.Key, Output = g.Sum(x => x.Output) })
-            .ToDictionaryAsync(x => x.MachineId, x => x.Output, cancellationToken);
-        var shifts = await db.ProductionResultEvents.AsNoTracking()
-            .Where(x => x.ProcessType == processType && x.WorkOrder == workOrderNumber &&
-                x.Disposition == "PRODUCTION")
-            .GroupBy(x => x.Shift)
-            .Select(x => new
-            {
-                shift = x.Key,
-                attempts = x.Count(),
-                passAttempts = x.Count(result => result.Result == "PASS"),
-                failAttempts = x.Count(result => result.Result == "FAIL")
-            }).OrderBy(x => x.shift).ToListAsync(cancellationToken);
-        var process = await db.WorkOrderProcessSummaries.AsNoTracking().Where(x =>
-            x.WorkOrder == workOrderNumber && x.ProcessType == processType)
-            .OrderByDescending(x => x.LastResultAt).FirstOrDefaultAsync(cancellationToken);
-        if (process is null) return null;
-        var attemptTotal = process.PassAttemptQty + process.FailAttemptQty;
-        return new
-        {
-            workOrder = workOrder.WorkOrderNumber,
-            workOrder.Model,
-            workOrder.TargetQty,
-            actualQty = process.MesPassQty ?? process.CurrentPassQty,
-            localActualQty = process.CurrentPassQty,
-            remainingQty = Math.Max(workOrder.TargetQty - (process.MesPassQty ?? process.CurrentPassQty), 0),
-            progressPercent = workOrder.TargetQty == 0 ? 0 : (process.MesPassQty ?? process.CurrentPassQty) * 100m / workOrder.TargetQty,
-            process.MesGroupName,
-            process.MesPassQty,
-            process.MesSyncedAt,
-            process.MesSyncError,
-            process.CurrentPassQty,
-            process.CurrentFailQty,
-            process.PassAttemptQty,
-            process.FailAttemptQty,
-            yieldPercent = attemptTotal == 0 ? 0 : process.PassAttemptQty * 100m / attemptTotal,
-            process.Status,
-            process.ProcessType,
-            process.OperationCode,
-            process.FirstResultAt,
-            process.LastResultAt,
-            process.CompletedAt,
-            process.PurgeAfter,
-            process.CompletionSource,
-            process.CompletedBy,
-            process.CompletionNote,
-            process.UpdatedAt,
-            durationSeconds = process.FirstResultAt is null || process.LastResultAt is null
-                ? (double?)null
-                : (process.LastResultAt.Value - process.FirstResultAt.Value).TotalSeconds,
-            machines = machineIds,
-            machineDetails = machineIds.Select(id => new
-            {
-                machineId = id,
-                machineName = machineNames.GetValueOrDefault(id),
-                output = liveOutputs.GetValueOrDefault(id) + archivedOutputs.GetValueOrDefault(id)
-            }).ToList(),
-            shifts
-        };
-    }
-
     private async Task<List<OverviewMachineRow>> GetOverviewMachineRowsAsync(
         DateTimeOffset offlineBefore,
         string processType,
         CancellationToken cancellationToken)
     {
         var machines = await (from machine in db.Machines.AsNoTracking()
-                              join state in db.MachineStates.AsNoTracking() on machine.MachineId equals state.MachineId
+                              join state in db.MachineStates.AsNoTracking() on machine.Id equals state.MachineRefId
                               where machine.ProcessType == processType
                               orderby state.LastHeartbeatAt descending, machine.MachineId
                               select new { machine.MachineId, machine.MachineName })
@@ -955,13 +884,13 @@ public sealed class DashboardQueryService(
             .ToListAsync(cancellationToken);
         var machineIds = machines.Select(x => x.MachineId).ToList();
         var states = await db.MachineStates.AsNoTracking()
-            .Where(x => machineIds.Contains(x.MachineId))
+            .Where(x => machineIds.Contains(x.Machine.MachineId))
             .Select(x => new
             {
-                x.MachineId,
+                MachineId = x.Machine.MachineId,
                 x.Status,
                 x.StatusMessage,
-                x.CurrentWorkOrder,
+                CurrentWorkOrder = x.CurrentWorkOrderRecord == null ? null : x.CurrentWorkOrderRecord.WorkOrderNumber,
                 x.LastHeartbeatAt
             }).ToDictionaryAsync(x => x.MachineId, cancellationToken);
         return machines.Select(machine =>
@@ -989,26 +918,29 @@ public sealed class DashboardQueryService(
         string processType,bool summary)
     {
         var machines = await db.Machines.AsNoTracking().Where(x => machineIds.Contains(x.MachineId)).OrderBy(x => x.MachineId)
-            .Select(x => new { x.MachineId, x.MachineName, x.DeviceName, x.Location, x.ProcessType })
+            .Select(x => new { x.Id, x.MachineId, x.MachineName, x.DeviceName, x.Location, x.ProcessType })
             .ToListAsync(cancellationToken);
         var states = await db.MachineStates.AsNoTracking()
-            .Where(x => machineIds.Contains(x.MachineId))
-            .Select(x => new { x.MachineId, x.Status, x.StatusMessage, x.LastHeartbeatAt })
+            .Where(x => machineIds.Contains(x.Machine.MachineId))
+            .Select(x => new { MachineId = x.Machine.MachineId, x.Status, x.StatusMessage, x.LastHeartbeatAt })
             .ToDictionaryAsync(x => x.MachineId, cancellationToken);
-        var profiles = await db.MachineProcessStates.AsNoTracking()
-            .Where(x => machineIds.Contains(x.MachineId) && x.ProcessType == processType)
-            .Select(x => new { x.MachineId, x.CurrentWorkOrder })
+        var profiles = await (from profile in db.MachineProcessStates.AsNoTracking()
+            join machine in db.Machines.AsNoTracking() on profile.MachineRefId equals machine.Id
+            join order in db.WorkOrders.AsNoTracking() on profile.CurrentWorkOrderRefId equals order.Id into orders
+            from order in orders.DefaultIfEmpty()
+            where machineIds.Contains(machine.MachineId) && profile.ProcessType == processType
+            select new { machine.MachineId, CurrentWorkOrder = order == null ? null : order.WorkOrderNumber })
             .ToDictionaryAsync(x => x.MachineId, cancellationToken);
         var currentOrders = profiles.Values.Select(x => x.CurrentWorkOrder).Where(x => x != null).Distinct().ToArray();
         var currentCycleTimes = await CurrentWorkOrderCycleTime.ReadAsync(db,
             machines.ToDictionary(x => x.MachineId, x => x.ProcessType == processType
                 ? profiles.GetValueOrDefault(x.MachineId)?.CurrentWorkOrder : null), processType, cancellationToken);
-        var orderSummaries = await db.WorkOrderProcessSummaries.AsNoTracking()
-            .Where(x => currentOrders.Contains(x.WorkOrder) && x.ProcessType == processType)
+        var orderSummaries = await db.WorkOrderProcessSummaries.Include(x => x.WorkOrderRecord).AsNoTracking()
+            .Where(x => currentOrders.Contains(x.WorkOrderRecord!.WorkOrderNumber) && x.ProcessType == processType)
             .OrderByDescending(x => x.LastResultAt)
-            .Select(x => new WorkOrderProcessSummary { WorkOrder=x.WorkOrder,
+            .Select(x => new WorkOrderProcessSummary { WorkOrderRecord=x.WorkOrderRecord,
                 CurrentPassQty=x.CurrentPassQty, MesPassQty=x.MesPassQty,
-                MesSyncedAt=x.MesSyncedAt, MesSyncError=x.MesSyncError == null ? null : "failed" })
+                MesSyncedAt=x.MesSyncedAt, MesSyncError=x.MesSyncError })
             .ToListAsync(cancellationToken);
         var orderTargets = await db.WorkOrders.AsNoTracking()
             .Where(x => currentOrders.Contains(x.WorkOrderNumber))
@@ -1020,8 +952,8 @@ public sealed class DashboardQueryService(
             outputs=metrics.ToDictionary(item=>item.Key,item=>item.Value.Output);
         } else {
         metrics = await db.ProductionResultEvents.AsNoTracking()
-            .Where(x => x.ProcessType == processType && x.Disposition == "PRODUCTION" && machineIds.Contains(x.MachineId) && x.ResultAt >= from && x.ResultAt <= to)
-            .GroupBy(x => x.MachineId)
+            .Where(x => x.ProcessType == processType && x.Disposition == "PRODUCTION" && machineIds.Contains(x.Machine!.MachineId) && x.ResultAt >= from && x.ResultAt <= to)
+            .GroupBy(x => x.Machine!.MachineId)
             .Select(g => new MachinePeriodMetric
             {
                 MachineId = g.Key,
@@ -1029,8 +961,8 @@ public sealed class DashboardQueryService(
                 AverageRpm = processType == ProductionProcesses.ActiveBalance ? null : g.Average(x => x.BalanceDetails!.RpmRef)
             }).ToDictionaryAsync(x => x.MachineId, cancellationToken);
         outputs = await db.SerialLatestResults.AsNoTracking()
-            .Where(x => x.ProcessType == processType && machineIds.Contains(x.MachineId) && x.Result == "PASS" && x.ResultAt >= from && x.ResultAt <= to)
-            .GroupBy(x => x.MachineId)
+            .Where(x => x.ProcessType == processType && machineIds.Contains(x.ProductionResultEvent.Machine!.MachineId) && x.ProductionResultEvent.Result == "PASS" && x.ProductionResultEvent.ResultAt >= from && x.ProductionResultEvent.ResultAt <= to)
+            .GroupBy(x => x.ProductionResultEvent.Machine!.MachineId)
             .Select(g => new { MachineId = g.Key, Output = g.Count() })
             .ToDictionaryAsync(x => x.MachineId, x => x.Output, cancellationToken);
         }
@@ -1055,16 +987,17 @@ public sealed class DashboardQueryService(
                 machine.Location,
                 machine.ProcessType,
                 profile?.CurrentWorkOrder is string wo && machine.ProcessType == processType
-                    ? CreateMachineWorkOrder(wo, orderSummaries.FirstOrDefault(x => x.WorkOrder == wo), orderTargets.GetValueOrDefault(wo)) : null);
+                    ? CreateMachineWorkOrder(wo, orderSummaries.FirstOrDefault(x => x.WorkOrderRecord!.WorkOrderNumber == wo), orderTargets.GetValueOrDefault(wo)) : null);
         }).ToList();
     }
 
     private static MachineWorkOrder CreateMachineWorkOrder(string wo, WorkOrderProcessSummary? summary, int target) =>
         new(wo, summary?.MesPassQty ?? summary?.CurrentPassQty ?? 0, target,
-            summary?.MesPassQty != null ? "MES" : "Local PASS", summary?.MesSyncedAt, summary?.MesSyncError != null);
+            summary?.MesPassQty != null ? "MES" : "Local PASS", summary?.MesSyncedAt,
+            summary?.MesSyncError != null, summary?.MesSyncError);
 
     private sealed record MachineWorkOrder(string WorkOrder, int ActualQty, int TargetQty,
-        string Source, DateTimeOffset? MesSyncedAt, bool MesSyncFailed);
+        string Source, DateTimeOffset? MesSyncedAt, bool MesSyncFailed, string? MesSyncError);
 
     private (DateTimeOffset From, DateTimeOffset To) ResolveRange(DashboardRangeParameters parameters)
     {

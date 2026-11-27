@@ -115,7 +115,7 @@ export default function Machines({ system, systemKey, machineStates = {}, status
               <span>Current WO <b>{job?.workOrder || 'No active WO'}</b></span>
               {job && <><strong>{job.actualQty.toLocaleString()} / {job.targetQty.toLocaleString()} <small>pcs</small></strong>
                 <div className="compact-load"><span><i style={{ width: `${progress}%` }}/></span><small>{progress.toFixed(1)}%</small></div>
-                <MesSyncStatus source={job.source} syncedAt={job.mesSyncedAt} failed={job.mesSyncFailed} busy={syncing === job.workOrder} disabled={syncing !== null} message={syncMessage[job.workOrder]} onSync={event => syncNow(event, job.workOrder)}/>
+                <MesSyncStatus source={job.source} syncedAt={job.mesSyncedAt} failed={job.mesSyncFailed} error={job.mesSyncError} busy={syncing === job.workOrder} disabled={syncing !== null} message={syncMessage[job.workOrder]} onSync={event => syncNow(event, job.workOrder)}/>
               </>}
             </div>
           </article>

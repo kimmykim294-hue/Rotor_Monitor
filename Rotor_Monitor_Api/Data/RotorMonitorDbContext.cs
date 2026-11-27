@@ -18,7 +18,6 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
     public DbSet<MachineStatusEvent> MachineStatusEvents => Set<MachineStatusEvent>();
     public DbSet<ProductionDailySummary> ProductionDailySummaries => Set<ProductionDailySummary>();
     public DbSet<ProductionHourlySummary> ProductionHourlySummaries => Set<ProductionHourlySummary>();
-    public DbSet<WorkOrderShiftSummary> WorkOrderShiftSummaries => Set<WorkOrderShiftSummary>();
     public DbSet<MachineProductionRun> MachineProductionRuns => Set<MachineProductionRun>();
     public DbSet<MachineProductionRunOperator> MachineProductionRunOperators => Set<MachineProductionRunOperator>();
     public DbSet<MachineActivityEvent> MachineActivityEvents => Set<MachineActivityEvent>();
@@ -33,53 +32,66 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
         modelBuilder.Entity<MachineProcessState>(entity =>
         {
             entity.ToTable("machine_process_states");
-            entity.HasKey(x => new { x.MachineId, x.ProcessType });
+            entity.HasKey(x => new { x.MachineRefId, x.ProcessType });
+            entity.HasOne(x => x.Machine).WithMany().HasForeignKey(x => x.MachineRefId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.CurrentWorkOrderRecord).WithMany().HasForeignKey(x => x.CurrentWorkOrderRefId).OnDelete(DeleteBehavior.Restrict);
         });
         modelBuilder.Entity<MachineProcessChange>(entity =>
         {
             entity.ToTable("machine_process_changes");
-            entity.HasIndex(x => new { x.MachineId, x.ChangedAt });
+            entity.HasIndex(x => new { x.MachineRefId, x.ChangedAt });
+            entity.HasOne<Machine>().WithMany().HasForeignKey(x => x.MachineRefId).OnDelete(DeleteBehavior.Restrict);
         });
         modelBuilder.Entity<WorkOrderGroup>(entity =>
         {
             entity.ToTable("work_order_groups");
-            entity.HasKey(x => new { x.WorkOrder, x.ProcessType, x.GroupName });
+            entity.HasKey(x => new { x.WorkOrderRefId, x.ProcessType, x.GroupName });
             entity.HasIndex(x => x.MesAttemptedAt);
+            entity.HasOne(x => x.WorkOrderRecord).WithMany().HasForeignKey(x => x.WorkOrderRefId).OnDelete(DeleteBehavior.Restrict);
         });
         modelBuilder.Entity<WorkOrderGroupMachine>(entity =>
         {
             entity.ToTable("work_order_group_machines");
-            entity.HasKey(x => new { x.WorkOrder, x.ProcessType, x.GroupName, x.MachineId });
+            entity.HasKey(x => new { x.WorkOrderRefId, x.ProcessType, x.GroupName, x.MachineRefId });
+            entity.HasIndex(x => new { x.WorkOrderRefId, x.MachineRefId, x.ProcessType });
+            entity.HasOne(x => x.WorkOrderRecord).WithMany().HasForeignKey(x => x.WorkOrderRefId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.Machine).WithMany().HasForeignKey(x => x.MachineRefId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ProductionResultEvent>().WithMany().HasForeignKey(x => x.LastEventRefId).OnDelete(DeleteBehavior.SetNull);
         });
         modelBuilder.Entity<MachineStatusEvent>(entity =>
         {
             entity.ToTable("machine_status_events");
-            entity.Property(x => x.Status).HasMaxLength(20).HasDefaultValue(MachineStatus.Calculate);
-            entity.Property(x => x.MachineId).HasMaxLength(100);
+            entity.Property(x => x.Status).HasConversion<MachineStatusValueConverter>().HasDefaultValue(MachineStatus.Calculate);
             entity.Property(x => x.Message).HasMaxLength(1000);
-            entity.HasIndex(x => new { x.MachineId, x.Status, x.OccurredAt }).IsUnique();
+            entity.HasIndex(x => new { x.MachineRefId, x.Status, x.OccurredAt }).IsUnique();
+            entity.HasOne<Machine>().WithMany().HasForeignKey(x => x.MachineRefId).OnDelete(DeleteBehavior.Restrict);
         });
         modelBuilder.Entity<ProductionResultEvent>(entity =>
         {
             entity.ToTable("production_result_events");
             entity.HasIndex(x => x.EventId).IsUnique();
-            entity.HasIndex(x => new { x.MachineId, x.SourceLogId }).IsUnique()
+            entity.HasIndex(x => new { x.MachineRefId, x.SourceLogId }).IsUnique()
                 .HasFilter("\"SourceLogId\" IS NOT NULL");
-            entity.HasIndex(x => new { x.ProcessType, x.OperationCode, x.WorkOrder, x.SerialNumber, x.AttemptNo }).IsUnique();
+            entity.HasIndex(x => new { x.MachineRefId, x.ResultAt, x.Id });
+            entity.HasIndex(x => new { x.WorkOrderRefId, x.ProcessType, x.ResultAt, x.Id });
+            entity.HasIndex(x => new { x.ProcessType, x.OperationCode, x.WorkOrderRefId, x.SerialNumber, x.AttemptNo }).IsUnique();
             entity.HasIndex(x => new { x.ProcessType, x.ResultAt });
-            entity.HasIndex(x => new { x.WorkOrder, x.ResultAt });
-            entity.HasIndex(x => new { x.MachineId, x.ResultAt });
-            entity.HasIndex(x => new { x.WorkOrder, x.ProcessType, x.ResultAt, x.Id });
-            entity.HasIndex(x => new { x.MachineId, x.ResultAt, x.Id });
+            entity.HasIndex(x => new { x.WorkOrderRefId, x.ResultAt });
             entity.HasIndex(x => x.ResultAt);
             entity.HasIndex(x => new { x.Result, x.ResultAt });
             entity.HasIndex(x => new { x.Shift, x.ResultAt });
             entity.HasIndex(x => x.SerialNumber);
             entity.HasIndex(x => new { x.Disposition, x.ReceivedAt });
-            entity.Property(x => x.Disposition).HasMaxLength(40).HasDefaultValue("PRODUCTION");
+            entity.Property(x => x.Disposition).HasConversion<ResultDispositionValueConverter>().HasDefaultValue("PRODUCTION");
+            entity.Property(x => x.Result).HasConversion<ProductionResultValueConverter>();
+            entity.Property(x => x.Shift).HasConversion<ProductionShiftValueConverter>();
             entity.Property(x => x.PartNo).HasMaxLength(100);
             entity.Property(x => x.PartName).HasMaxLength(300);
             entity.Property(x => x.JigIdsJson).HasColumnType("jsonb");
+            entity.HasOne(x => x.Machine).WithMany().HasForeignKey(x => x.MachineRefId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.WorkOrderRecord).WithMany().HasForeignKey(x => x.WorkOrderRefId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<BalanceResultDetail>(entity =>
@@ -107,8 +119,12 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
         modelBuilder.Entity<SerialLatestResult>(entity =>
         {
             entity.ToTable("serial_latest_results");
-            entity.HasIndex(x => new { x.ProcessType, x.OperationCode, x.WorkOrder, x.SerialNumber }).IsUnique();
-            entity.HasIndex(x => new { x.MachineId, x.ResultAt });
+            entity.HasIndex(x => new { x.ProcessType, x.OperationCode, x.WorkOrderRefId, x.SerialNumber }).IsUnique();
+            entity.HasIndex(x => new { x.WorkOrderRefId, x.ProcessType, x.OperationCode });
+            entity.HasOne(x => x.WorkOrderRecord).WithMany().HasForeignKey(x => x.WorkOrderRefId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.ProductionResultEvent).WithMany()
+                .HasForeignKey(x => x.ProductionResultEventId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<WorkOrder>(entity =>
@@ -116,6 +132,7 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
             entity.ToTable("work_orders");
             entity.HasIndex(x => x.WorkOrderNumber).IsUnique();
             entity.HasIndex(x => new { x.Status, x.PurgeAfter });
+            entity.Property(x => x.Status).HasConversion<WorkOrderStatusValueConverter>();
         });
 
         modelBuilder.Entity<MesSessionLease>(entity =>
@@ -131,8 +148,12 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
         modelBuilder.Entity<MachineState>(entity =>
         {
             entity.ToTable("machine_states");
-            entity.HasIndex(x => x.MachineId).IsUnique();
-            entity.HasIndex(x => new { x.CurrentWorkOrder, x.MachineId });
+            entity.HasKey(x => x.MachineRefId);
+
+            entity.Property(x => x.Status).HasConversion<MachineStatusValueConverter>();
+            entity.HasIndex(x => new { x.CurrentWorkOrderRefId, x.MachineRefId });
+            entity.HasOne(x => x.Machine).WithMany().HasForeignKey(x => x.MachineRefId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.CurrentWorkOrderRecord).WithMany().HasForeignKey(x => x.CurrentWorkOrderRefId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<Machine>(entity =>
@@ -140,40 +161,43 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
             entity.ToTable("machines");
             entity.Property(x => x.DeviceName).HasMaxLength(100);
             entity.Property(x => x.Location).HasMaxLength(300);
+            entity.Property(x => x.RegistrationSource).HasConversion<RegistrationSourceValueConverter>();
             entity.Property(x => x.ProcessType).HasMaxLength(50).HasDefaultValue(ProductionProcesses.ActiveBalance);
             entity.HasIndex(x => x.MachineId).IsUnique();
             entity.HasIndex(x => new { x.ProcessType, x.MachineId });
-            entity.HasIndex(x => new { x.IsActive, x.GroupName, x.LineName });
+            entity.HasIndex(x => new { x.IsActive, x.ProcessType });
         });
 
         modelBuilder.Entity<ProductionDailySummary>(entity =>
         {
             entity.ToTable("production_daily_summaries");
             entity.Property(x => x.ProductionDate).HasColumnType("date");
-            entity.HasIndex(x => new { x.ProductionDate, x.MachineId, x.WorkOrder, x.ProcessType, x.OperationCode }).IsUnique();
+            entity.HasIndex(x => new { x.ProductionDate, x.MachineRefId, x.WorkOrderRefId, x.ProcessType, x.OperationCode }).IsUnique();
             entity.HasIndex(x => x.ProductionDate);
+            entity.HasIndex(x => new { x.MachineRefId, x.WorkOrderRefId, x.ProductionDate });
+            entity.HasOne(x => x.Machine).WithMany().HasForeignKey(x => x.MachineRefId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.WorkOrderRecord).WithMany().HasForeignKey(x => x.WorkOrderRefId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<ProductionHourlySummary>(entity =>
         {
             entity.ToTable("production_hourly_summaries");
-            entity.HasIndex(x => new { x.BucketStart, x.MachineId, x.WorkOrder, x.ProcessType, x.OperationCode }).IsUnique();
+            entity.HasIndex(x => new { x.BucketStart, x.MachineRefId, x.WorkOrderRefId, x.ProcessType, x.OperationCode }).IsUnique();
             entity.HasIndex(x => x.BucketStart);
-            entity.HasIndex(x => new { x.MachineId, x.BucketStart });
-        });
-
-        modelBuilder.Entity<WorkOrderShiftSummary>(entity =>
-        {
-            entity.ToTable("work_order_shift_summaries");
-            entity.HasIndex(x => new { x.WorkOrder, x.Shift }).IsUnique();
-            entity.HasIndex(x => x.WorkOrder);
+            entity.HasIndex(x => new { x.MachineRefId, x.BucketStart });
+            entity.HasIndex(x => new { x.MachineRefId, x.WorkOrderRefId, x.BucketStart });
+            entity.HasOne(x => x.Machine).WithMany().HasForeignKey(x => x.MachineRefId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.WorkOrderRecord).WithMany().HasForeignKey(x => x.WorkOrderRefId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<MachineProductionRun>(entity =>
         {
             entity.ToTable("machine_production_runs");
-            entity.HasIndex(x => new { x.MachineId, x.StartedAt });
-            entity.HasIndex(x => new { x.MachineId, x.EndedAt });
+            entity.HasIndex(x => new { x.MachineRefId, x.ProcessType, x.StartedAt });
+            entity.HasIndex(x => new { x.MachineRefId, x.ProcessType, x.EndedAt });
+            entity.HasIndex(x => new { x.MachineRefId, x.WorkOrderRefId, x.ProcessType, x.StartedAt });
+            entity.HasOne(x => x.Machine).WithMany().HasForeignKey(x => x.MachineRefId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.WorkOrderRecord).WithMany().HasForeignKey(x => x.WorkOrderRefId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<MachineProductionRunOperator>(entity =>
@@ -187,26 +211,37 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
         modelBuilder.Entity<MachineActivityEvent>(entity =>
         {
             entity.ToTable("machine_activity_events");
+            entity.Property(x => x.EventType).HasConversion<ActivityEventTypeValueConverter>();
             entity.HasIndex(x => new { x.SourceResultEventId, x.EventType }).IsUnique();
-            entity.HasIndex(x => new { x.MachineId, x.OccurredAt, x.Id });
+            entity.HasIndex(x => new { x.MachineRefId, x.OccurredAt, x.Id });
+            entity.HasOne<Machine>().WithMany().HasForeignKey(x => x.MachineRefId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<WorkOrder>().WithMany().HasForeignKey(x => x.WorkOrderRefId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<WorkOrder>().WithMany().HasForeignKey(x => x.PreviousWorkOrderRefId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ProductionResultEvent>().WithMany().HasForeignKey(x => x.SourceResultEventRefId).OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<WorkOrderProductionScope>(entity =>
         {
             entity.ToTable("work_order_production_scopes");
-            entity.HasIndex(x => new { x.WorkOrder, x.GroupName, x.StationName, x.LineName, x.MachineId }).IsUnique();
-            entity.HasIndex(x => new { x.WorkOrder, x.FirstResultAt, x.LastResultAt });
+            entity.HasIndex(x => new { x.WorkOrderRefId, x.GroupName, x.StationName, x.LineName, x.MachineRefId }).IsUnique();
+            entity.HasIndex(x => new { x.WorkOrderRefId, x.FirstResultAt, x.LastResultAt });
+            entity.HasIndex(x => new { x.WorkOrderRefId, x.MachineRefId, x.FirstResultAt, x.LastResultAt });
+            entity.HasOne(x => x.WorkOrderRecord).WithMany().HasForeignKey(x => x.WorkOrderRefId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.Machine).WithMany().HasForeignKey(x => x.MachineRefId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<WorkOrderProcessSummary>(entity =>
         {
             entity.ToTable("work_order_process_summaries");
-            entity.Property(x => x.CompletionSource).HasMaxLength(40);
+            entity.Property(x => x.CompletionSource).HasConversion<CompletionSourceValueConverter>();
             entity.Property(x => x.CompletedBy).HasMaxLength(200);
             entity.Property(x => x.CompletionNote).HasMaxLength(1000);
             entity.Property(x => x.MesGroupName).HasMaxLength(100);
             entity.Property(x => x.MesSyncError).HasMaxLength(1000);
-            entity.HasIndex(x => new { x.WorkOrder, x.ProcessType, x.OperationCode }).IsUnique();
+            entity.Property(x => x.Status).HasConversion<WorkOrderStatusValueConverter>();
+            entity.HasIndex(x => new { x.WorkOrderRefId, x.ProcessType, x.OperationCode }).IsUnique();
+            entity.HasOne(x => x.WorkOrderRecord).WithMany().HasForeignKey(x => x.WorkOrderRefId)
+                .OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(x => new { x.Status, x.PurgeAfter });
             entity.HasIndex(x => new { x.ProcessType, x.LastResultAt });
         });
@@ -220,11 +255,17 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
             entity.Property(x => x.ActiveKey).HasMaxLength(350);
             entity.Property(x => x.MachineId).HasMaxLength(100);
             entity.Property(x => x.WorkOrder).HasMaxLength(100);
-            entity.Property(x => x.Category).HasMaxLength(40);
-            entity.Property(x => x.Status).HasMaxLength(20);
+            entity.Property(x => x.Category).HasConversion<IssueCategoryValueConverter>();
+            entity.Property(x => x.Status).HasConversion<IssueStatusValueConverter>();
             entity.Property(x => x.LastSerialNumber).HasMaxLength(200);
             entity.Property(x => x.LastFailureCode).HasMaxLength(200);
             entity.Property(x => x.LastFailureMessage).HasMaxLength(4000);
+            entity.HasIndex(x => new { x.MachineRefId, x.WorkOrderRefId, x.LastSeenAt });
+            entity.HasOne<Machine>().WithMany().HasForeignKey(x => x.MachineRefId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<WorkOrder>().WithMany().HasForeignKey(x => x.WorkOrderRefId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<WorkOrder>().WithMany().HasForeignKey(x => x.CorrectionWorkOrderRefId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ProductionResultEvent>().WithMany().HasForeignKey(x => x.LastEventRefId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<ProductionResultEvent>().WithMany().HasForeignKey(x => x.CorrectionEventRefId).OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<ProductionIssueAction>(entity =>
@@ -233,10 +274,32 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
             entity.HasIndex(x => new { x.ProductionIssueId, x.At });
             entity.HasOne<ProductionIssue>().WithMany().HasForeignKey(x => x.ProductionIssueId)
                 .OnDelete(DeleteBehavior.Cascade);
-            entity.Property(x => x.Action).HasMaxLength(40);
+            entity.Property(x => x.Action).HasConversion<IssueActionValueConverter>();
             entity.Property(x => x.Actor).HasMaxLength(150);
             entity.Property(x => x.WorkOrder).HasMaxLength(100);
             entity.Property(x => x.Note).HasMaxLength(1000);
+            entity.HasOne<WorkOrder>().WithMany().HasForeignKey(x => x.WorkOrderRefId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ProductionResultEvent>().WithMany().HasForeignKey(x => x.EventRefId).OnDelete(DeleteBehavior.SetNull);
         });
+
+        // ProcessType is a stable two-value dimension. Keep strings in the domain/API while
+        // storing a compact, indexed smallint consistently in every relational projection.
+        foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+        {
+            var processType = entityType.FindProperty("ProcessType");
+            if (processType?.ClrType == typeof(string))
+                processType.SetValueConverter(new ProductionProcessValueConverter());
+
+            var previousProcessType = entityType.FindProperty("PreviousProcessType");
+            if (previousProcessType?.ClrType == typeof(string))
+                previousProcessType.SetValueConverter(new ProductionProcessValueConverter());
+
+            foreach (var property in entityType.GetProperties().Where(property =>
+                         property.ClrType == typeof(decimal) || property.ClrType == typeof(decimal?)))
+            {
+                property.SetPrecision(18);
+                property.SetScale(6);
+            }
+        }
     }
 }

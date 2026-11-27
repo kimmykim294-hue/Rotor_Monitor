@@ -10,7 +10,7 @@ public sealed class MachineRegistrationService(
     TimeProvider timeProvider)
 {
 
-    public Task<string> RegisterFromResultAsync(
+    public Task<MachineRegistration> RegisterFromResultAsync(
         MachinePayload payload,
         string processType,
         DateTimeOffset seenAt,
@@ -29,7 +29,7 @@ public sealed class MachineRegistrationService(
             seenAt,
             cancellationToken, resultAt);
 
-    public Task<string> RegisterFromHeartbeatAsync(
+    public Task<MachineRegistration> RegisterFromHeartbeatAsync(
         string machineId,
         string macAddress,
         string? deviceName,
@@ -61,11 +61,17 @@ public sealed class MachineRegistrationService(
         string processType = ProductionProcesses.ActiveBalance)
     {
         machineId = machineId.Trim();
+        var references = await (from machineRow in db.Machines
+            from orderRow in db.WorkOrders
+            where machineRow.MachineId == machineId && orderRow.WorkOrderNumber == workOrder
+            select new { MachineRefId = machineRow.Id, WorkOrderRefId = orderRow.Id })
+            .SingleAsync(cancellationToken);
         var profile = await db.MachineProcessStates.SingleAsync(
-            x => x.MachineId == machineId && x.ProcessType == processType, cancellationToken);
+            x => x.MachineRefId == references.MachineRefId && x.ProcessType == processType, cancellationToken);
         if (profile.LastProductionSentAt is null || serverReceivedAt > profile.LastProductionSentAt)
         {
-            profile.CurrentWorkOrder = workOrder.Trim();
+            if (profile.MachineRefId == 0) profile.MachineRefId = references.MachineRefId;
+            profile.CurrentWorkOrderRefId = references.WorkOrderRefId;
             profile.ProgramVersion = Clean(programVersion) ?? profile.ProgramVersion;
             profile.CurrentOperatorId = Clean(operatorId) ?? profile.CurrentOperatorId;
             profile.LastProductionSentAt = serverReceivedAt;
@@ -75,12 +81,12 @@ public sealed class MachineRegistrationService(
         // Buffered data still belongs to its process, but cannot restore an old live job.
         if (machine.ProcessType != processType || resultAt < machine.ProcessChangedAt) return;
         var state = await db.MachineStates.SingleOrDefaultAsync(
-            x => x.MachineId == machineId, cancellationToken);
+            x => x.MachineRefId == references.MachineRefId, cancellationToken);
         if (state is null)
         {
             state = new MachineState
             {
-                MachineId = machineId,
+                MachineRefId = references.MachineRefId,
                 Status = MachineStatus.Run,
                 LastHeartbeatAt = resultAt
             };
@@ -90,14 +96,15 @@ public sealed class MachineRegistrationService(
         // Server ingress time follows delivery order even when buffered results carry
         // an older ResultAt. An older/equal delivery must not rewind current work.
         if (state.LastProductionSentAt is not null && serverReceivedAt <= state.LastProductionSentAt) return;
-        state.CurrentWorkOrder = workOrder.Trim();
+        if (state.MachineRefId == 0) state.MachineRefId = references.MachineRefId;
+        state.CurrentWorkOrderRefId = references.WorkOrderRefId;
         state.ProgramVersion = Clean(programVersion) ?? state.ProgramVersion;
         state.CurrentOperatorId = Clean(operatorId) ?? state.CurrentOperatorId;
         state.LastProductionSentAt = serverReceivedAt;
         state.UpdatedAt = timeProvider.GetUtcNow();
     }
 
-    private async Task<string> RegisterAsync(
+    private async Task<MachineRegistration> RegisterAsync(
         string machineId,
         string machineName,
         string? groupName,
@@ -140,9 +147,6 @@ public sealed class MachineRegistrationService(
                 MachineName = MachineDisplayName.Resolve(null, machineName, machineId),
                 DeviceName = Clean(deviceName),
                 ProcessType = processType,
-                GroupName = Clean(groupName),
-                LineName = Clean(lineName),
-                StationName = Clean(stationName),
                 MacAddress = normalizedMacAddress,
                 RegistrationSource = source,
                 FirstSeenAt = seenAt,
@@ -162,16 +166,15 @@ public sealed class MachineRegistrationService(
                 {
                     db.MachineProcessChanges.Add(new MachineProcessChange
                     {
-                        MachineId = machineId,
+                        MachineRefId = machine.Id,
                         PreviousProcessType = machine.ProcessType,
                         ProcessType = processType,
                         ChangedAt = seenAt
                     });
                     machine.ProcessType = processType;
                     machine.ProcessChangedAt = seenAt;
-                    machine.GroupName = machine.LineName = machine.StationName = null;
-                    await db.MachineStates.Where(x => x.MachineId == machineId)
-                        .ExecuteUpdateAsync(s => s.SetProperty(x => x.CurrentWorkOrder, (string?)null)
+                    await db.MachineStates.Where(x => x.MachineRefId == machine.Id)
+                        .ExecuteUpdateAsync(s => s.SetProperty(x => x.CurrentWorkOrderRefId, (long?)null)
                             .SetProperty(x => x.CurrentOperatorId, (string?)null)
                             .SetProperty(x => x.ProgramVersion, (string?)null)
                             .SetProperty(x => x.Status, MachineStatus.Standby)
@@ -182,9 +185,6 @@ public sealed class MachineRegistrationService(
                 (machine.ProcessChangedAt is null || resultAt >= machine.ProcessChangedAt) && seenAt >= machine.LastSeenAt)
             {
                 machine.MachineName = MachineDisplayName.Resolve(machine.MachineName, machineName, machineId);
-                machine.GroupName = Clean(groupName) ?? machine.GroupName;
-                machine.LineName = Clean(lineName) ?? machine.LineName;
-                machine.StationName = Clean(stationName) ?? machine.StationName;
                 machine.MacAddress = normalizedMacAddress ?? machine.MacAddress;
                 if (machine.RegistrationSource == "HEARTBEAT")
                     machine.RegistrationSource = source;
@@ -198,12 +198,13 @@ public sealed class MachineRegistrationService(
         if (source == "HEARTBEAT" && (machine.LastProcessHeartbeatAt is null || seenAt > machine.LastProcessHeartbeatAt))
             machine.LastProcessHeartbeatAt = seenAt;
         var profile = await db.MachineProcessStates.SingleOrDefaultAsync(
-            x => x.MachineId == machineId && x.ProcessType == processType, cancellationToken);
+            x => x.MachineRefId == machine.Id && x.ProcessType == processType, cancellationToken);
         if (profile is null)
         {
-            profile = new MachineProcessState { MachineId = machineId, ProcessType = processType };
+            profile = new MachineProcessState { Machine = machine, MachineRefId = machine.Id, ProcessType = processType };
             db.MachineProcessStates.Add(profile);
         }
+        else if (profile.MachineRefId == 0) profile.MachineRefId = machine.Id;
         if (source == "PRODUCTION_RESULT" && (profile.LastProductionSentAt is null || seenAt > profile.LastProductionSentAt))
         {
             profile.GroupName = Clean(groupName) ?? profile.GroupName;
@@ -212,7 +213,7 @@ public sealed class MachineRegistrationService(
         }
         await db.SaveChangesAsync(cancellationToken);
         if (transaction is not null) await transaction.CommitAsync(cancellationToken);
-        return machine.MachineId;
+        return new MachineRegistration(machine.Id, machine.MachineId);
     }
 
     private static string? Clean(string? value) =>
@@ -226,3 +227,5 @@ public sealed class MachineRegistrationService(
         return normalized.Length == 12 ? normalized : null;
     }
 }
+
+public readonly record struct MachineRegistration(long Id, string MachineId);

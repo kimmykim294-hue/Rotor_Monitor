@@ -35,7 +35,7 @@ public sealed class WorkOrderGroupBackfillWorker(IServiceScopeFactory scopes,
                     if (ids.Length > 0)
                         await db.Database.ExecuteSqlInterpolatedAsync($"""
                             SELECT project_work_order_group(e) FROM production_result_events e
-                            WHERE e."Id" = ANY({ids}) ORDER BY e."WorkOrder", e."Id"
+                            WHERE e."Id" = ANY({ids}) ORDER BY e."WorkOrderRefId", e."Id"
                             """, stoppingToken);
                     var next = ids.Length == 0 ? state[0].TargetId : ids[^1];
                     await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE work_order_group_backfill SET \"LastId\" = {next} WHERE \"Id\" = 1", stoppingToken);

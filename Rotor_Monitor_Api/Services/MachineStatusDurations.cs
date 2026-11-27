@@ -30,21 +30,23 @@ public static class MachineStatusDurations
     {
         var from = new DateTimeOffset(now.ToOffset(TimeSpan.FromHours(7)).Date, TimeSpan.FromHours(7))
             .AddDays(1 - days).ToUniversalTime();
+        var processCode = ProductionProcessValueConverter.ToCode(process);
         var rows = await db.Database.SqlQuery<PageRow>($"""
             WITH selected AS MATERIALIZED (
-                SELECT m.* FROM machines m LEFT JOIN machine_states st ON st."MachineId"=m."MachineId"
-                WHERE m."ProcessType"={process}
+                SELECT m.* FROM machines m LEFT JOIN machine_states st ON st."MachineRefId"=m."Id"
+                WHERE m."ProcessType"={processCode}
                 ORDER BY CASE WHEN {view}='name' THEN m."MachineName" END,
                     CASE WHEN {view}='latest' THEN st."LastHeartbeatAt" END DESC NULLS LAST,m."MachineId"
                 LIMIT CASE WHEN {view} IN ('name','latest') THEN 5 ELSE 2147483647 END
                 OFFSET CASE WHEN {view} IN ('name','latest') THEN {(page-1)*5} ELSE 0 END
             ), process_events AS (
-                SELECT c.* FROM machine_process_changes c
+                SELECT c.*, m."MachineId" FROM machine_process_changes c
+                JOIN selected m ON m."Id"=c."MachineRefId"
                 WHERE c."ChangedAt">={from} AND c."ChangedAt"<{now}
-                    AND c."MachineId" IN (SELECT "MachineId" FROM selected)
+                    AND c."MachineRefId" IN (SELECT "Id" FROM selected)
                 UNION ALL
-                SELECT c.* FROM selected m CROSS JOIN LATERAL (
-                    SELECT h.* FROM machine_process_changes h WHERE h."MachineId"=m."MachineId" AND h."ChangedAt"<{from}
+                SELECT c.*, m."MachineId" FROM selected m CROSS JOIN LATERAL (
+                    SELECT h.* FROM machine_process_changes h WHERE h."MachineRefId"=m."Id" AND h."ChangedAt"<{from}
                     ORDER BY h."ChangedAt" DESC,h."Id" DESC LIMIT 1
                 ) c
             ), process_periods AS (
@@ -53,30 +55,30 @@ public static class MachineStatusDurations
                 FROM process_events
             ), durations AS (
                 SELECT m."MachineId", m."MachineName" AS "Name", st."LastHeartbeatAt",
-                    COALESCE(SUM(EXTRACT(EPOCH FROM (LEAST(s."EndAt", {now}) - GREATEST(s."StartAt", {from})))) FILTER (WHERE s."Status" = 'RUN'),0)::float8 AS "Online",
-                    COALESCE(SUM(EXTRACT(EPOCH FROM (LEAST(s."EndAt", {now}) - GREATEST(s."StartAt", {from})))) FILTER (WHERE s."Status" = 'STANDBY'),0)::float8 AS "Idle",
-                    COALESCE(SUM(EXTRACT(EPOCH FROM (LEAST(s."EndAt", {now}) - GREATEST(s."StartAt", {from})))) FILTER (WHERE s."Status" = 'ERROR'),0)::float8 AS "Alarm",
-                    COALESCE(SUM(EXTRACT(EPOCH FROM (LEAST(s."EndAt", {now}) - GREATEST(s."StartAt", {from})))) FILTER (WHERE s."Status" = 'MAINTENANCE'),0)::float8 AS "Maintenance",
-                    COALESCE(SUM(EXTRACT(EPOCH FROM (LEAST(s."EndAt", {now}) - GREATEST(s."StartAt", {from})))) FILTER (WHERE s."Status" = 'CALCULATE'),0)::float8 AS "Calculate",
-                    COALESCE(SUM(EXTRACT(EPOCH FROM (LEAST(s."EndAt", {now}) - GREATEST(s."StartAt", {from})))) FILTER (WHERE s."Status" = 'OFFLINE'),0)::float8 AS "ExplicitOffline",
+                    COALESCE(SUM(EXTRACT(EPOCH FROM (LEAST(s."EndAt", {now}) - GREATEST(s."StartAt", {from})))) FILTER (WHERE s."Status" = 1),0)::float8 AS "Online",
+                    COALESCE(SUM(EXTRACT(EPOCH FROM (LEAST(s."EndAt", {now}) - GREATEST(s."StartAt", {from})))) FILTER (WHERE s."Status" = 3),0)::float8 AS "Idle",
+                    COALESCE(SUM(EXTRACT(EPOCH FROM (LEAST(s."EndAt", {now}) - GREATEST(s."StartAt", {from})))) FILTER (WHERE s."Status" = 6),0)::float8 AS "Alarm",
+                    COALESCE(SUM(EXTRACT(EPOCH FROM (LEAST(s."EndAt", {now}) - GREATEST(s."StartAt", {from})))) FILTER (WHERE s."Status" = 4),0)::float8 AS "Maintenance",
+                    COALESCE(SUM(EXTRACT(EPOCH FROM (LEAST(s."EndAt", {now}) - GREATEST(s."StartAt", {from})))) FILTER (WHERE s."Status" = 5),0)::float8 AS "Calculate",
+                    COALESCE(SUM(EXTRACT(EPOCH FROM (LEAST(s."EndAt", {now}) - GREATEST(s."StartAt", {from})))) FILTER (WHERE s."Status" = 2),0)::float8 AS "ExplicitOffline",
                     COALESCE(GREATEST(0,EXTRACT(EPOCH FROM ({now} - GREATEST({from},
-                        COALESCE((SELECT MIN(h."StartAt") FROM machine_status_spans h WHERE h."MachineId"=m."MachineId" AND h."ProcessType"={process}), {now}))))),0)::float8 AS "Known"
-                FROM selected m LEFT JOIN machine_states st ON st."MachineId"=m."MachineId"
-                LEFT JOIN machine_status_spans s ON s."MachineId"=m."MachineId" AND s."ProcessType"={process}
+                        COALESCE((SELECT MIN(h."StartAt") FROM machine_status_spans h WHERE h."MachineRefId"=m."Id" AND h."ProcessType"={processCode}), {now}))))),0)::float8 AS "Known"
+                FROM selected m LEFT JOIN machine_states st ON st."MachineRefId"=m."Id"
+                LEFT JOIN machine_status_spans s ON s."MachineRefId"=m."Id" AND s."ProcessType"={processCode}
                     AND s."StartAt" < {now} AND s."EndAt" > {from}
-                WHERE m."ProcessType"={process}
-                GROUP BY m."MachineId",m."MachineName",st."LastHeartbeatAt"
+                WHERE m."ProcessType"={processCode}
+                GROUP BY m."Id",m."MachineId",m."MachineName",st."LastHeartbeatAt"
             )
             , measured AS (
                 SELECT d.*, COALESCE((SELECT SUM(GREATEST(0, EXTRACT(EPOCH FROM
                     (LEAST(p."Until",{now}) - GREATEST(p."ChangedAt", {now} - d."Known" * INTERVAL '1 second')))))
-                    FROM process_periods p WHERE p."MachineId"=d."MachineId" AND p."ProcessType"<>{process}),0)::float8 AS "Away"
+                    FROM process_periods p WHERE p."MachineId"=d."MachineId" AND p."ProcessType"<>{processCode}),0)::float8 AS "Away"
                 FROM durations d
             ), scoped AS (
                 SELECT "MachineId","Name","LastHeartbeatAt","Online","Idle","Alarm","Maintenance","Calculate","ExplicitOffline",
                     GREATEST(0,"Known"-"Away") AS "Known", "Away" FROM measured
             )
-            SELECT *, (SELECT COUNT(*) FROM machines WHERE "ProcessType"={process}) AS "Total" FROM scoped
+            SELECT *, (SELECT COUNT(*) FROM machines WHERE "ProcessType"={processCode}) AS "Total" FROM scoped
             ORDER BY
                 CASE WHEN {view}='name' THEN "Name" END ASC,
                 CASE WHEN {view}='latest' THEN "LastHeartbeatAt" END DESC NULLS LAST,
@@ -96,24 +98,28 @@ public static class MachineStatusDurations
                 }, availability = r.Known > 0 ? (double?)(r.Online/r.Known) : null
             }) };
     }
-    public sealed record DurationRow(string MachineId, string Status, double Seconds);
+    public sealed record DurationRow(string MachineId, short StatusCode, double Seconds);
 
     // Called under the heartbeat's per-machine advisory lock and transaction.
     public static async Task TrackAsync(RotorMonitorDbContext db, string machineId, string process,
         string status, DateTimeOffset now, CancellationToken ct)
     {
+        var statusCode = MachineStatusValueConverter.ToCode(status);
+        var processCode = ProductionProcessValueConverter.ToCode(process);
+        var machineRefId = await db.Machines.Where(x => x.MachineId == machineId)
+            .Select(x => x.Id).SingleAsync(ct);
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             UPDATE machine_status_spans SET "EndAt" = {now}
-            WHERE "MachineId" = {machineId} AND "EndAt" > {now}
-              AND ("ProcessType" <> {process} OR "Status" <> {status});
-            INSERT INTO machine_status_spans ("MachineId", "ProcessType", "Status", "StartAt", "EndAt")
-            SELECT {machineId}, {process}, {status}, {now}, {now.AddMinutes(2)}
+            WHERE "MachineRefId" = {machineRefId} AND "EndAt" > {now}
+              AND ("ProcessType" <> {processCode} OR "Status" <> {statusCode});
+            INSERT INTO machine_status_spans ("MachineRefId", "ProcessType", "Status", "StartAt", "EndAt")
+            SELECT {machineRefId}, {processCode}, {statusCode}, {now}, {now.AddMinutes(2)}
             WHERE NOT EXISTS (SELECT 1 FROM machine_status_spans
-                WHERE "MachineId" = {machineId} AND "ProcessType" = {process}
-                  AND "Status" = {status} AND "EndAt" >= {now});
+                WHERE "MachineRefId" = {machineRefId} AND "ProcessType" = {processCode}
+                  AND "Status" = {statusCode} AND "EndAt" >= {now});
             UPDATE machine_status_spans SET "EndAt" = {now.AddMinutes(2)}
-            WHERE "MachineId" = {machineId} AND "ProcessType" = {process}
-              AND "Status" = {status} AND "EndAt" >= {now};
+            WHERE "MachineRefId" = {machineRefId} AND "ProcessType" = {processCode}
+              AND "Status" = {statusCode} AND "EndAt" >= {now};
             """, ct);
     }
 
@@ -121,21 +127,24 @@ public static class MachineStatusDurations
         DateTimeOffset from, DateTimeOffset to, CancellationToken ct)
     {
         // Only status spans are read; production results never participate.
+        var processCode = ProductionProcessValueConverter.ToCode(process);
         var rows = await db.Database.SqlQuery<DurationRow>($"""
-            SELECT "MachineId", "Status",
-                SUM(EXTRACT(EPOCH FROM (LEAST("EndAt", {to}) - GREATEST("StartAt", {from}))))::double precision AS "Seconds"
-            FROM machine_status_spans
-            WHERE "ProcessType" = {process} AND "StartAt" < {to} AND "EndAt" > {from}
-            GROUP BY "MachineId", "Status"
+            SELECT m."MachineId", s."Status" AS "StatusCode",
+                SUM(EXTRACT(EPOCH FROM (LEAST(s."EndAt", {to}) - GREATEST(s."StartAt", {from}))))::double precision AS "Seconds"
+            FROM machine_status_spans s JOIN machines m ON m."Id" = s."MachineRefId"
+            WHERE s."ProcessType" = {processCode} AND s."StartAt" < {to} AND s."EndAt" > {from}
+            GROUP BY m."MachineId", s."Status"
             """).ToListAsync(ct);
         var starts = await db.Database.SqlQuery<TrackingStart>($"""
-            SELECT "MachineId", MIN("StartAt") AS "StartedAt" FROM machine_status_spans
-            WHERE "ProcessType" = {process} GROUP BY "MachineId"
+            SELECT m."MachineId", MIN(s."StartAt") AS "StartedAt"
+            FROM machine_status_spans s JOIN machines m ON m."Id" = s."MachineRefId"
+            WHERE s."ProcessType" = {processCode} GROUP BY m."MachineId"
             """).ToListAsync(ct);
         return new { from, to, items = starts.Select(start => new
         {
             machineId = start.MachineId,
-            durations = rows.Where(r => r.MachineId == start.MachineId).ToList(),
+            durations = rows.Where(r => r.MachineId == start.MachineId)
+                .Select(r => new { status = MachineStatusValueConverter.FromCode(r.StatusCode), seconds = r.Seconds }).ToList(),
             knownSeconds = Math.Max(0, (to - (start.StartedAt > from ? start.StartedAt : from)).TotalSeconds)
         }) };
     }

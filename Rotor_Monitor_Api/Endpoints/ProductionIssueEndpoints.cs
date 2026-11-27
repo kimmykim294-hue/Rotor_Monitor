@@ -98,12 +98,16 @@ public static class ProductionIssueEndpoints
         if (issue.WorkOrder == workOrder)
             return Results.BadRequest(new { error = "Corrected WO must differ from the rejected WO." });
         var confirmed = await db.ProductionResultEvents.AsNoTracking().AnyAsync(x =>
-            x.MachineId == issue.MachineId && x.WorkOrder == workOrder &&
+            x.Machine!.MachineId == issue.MachineId && x.WorkOrderRecord!.WorkOrderNumber == workOrder &&
             (issue.ProcessType==null || x.ProcessType==issue.ProcessType) &&
             x.Disposition == "PRODUCTION" && x.ResultAt > issue.LastResultAt,
             cancellationToken);
         if (!confirmed)
             return Results.Conflict(new { error = "No accepted result from this machine under the corrected WO was found after the rejection." });
+        var correctedWorkOrderRefId = await db.WorkOrders.Where(x => x.WorkOrderNumber == workOrder)
+            .Select(x => (long?)x.Id).SingleOrDefaultAsync(cancellationToken);
+        if (correctedWorkOrderRefId is null)
+            return Results.Conflict(new { error = "Corrected work order is not registered." });
         var now = clock.GetUtcNow();
         var changed = await db.ProductionIssues
             .Where(x => x.Id == id && x.ActiveKey != null && x.LastSeenAt == issue.LastSeenAt)
@@ -111,6 +115,7 @@ public static class ProductionIssueEndpoints
                 .SetProperty(x => x.Status, "RESOLVED")
                 .SetProperty(x => x.ActiveKey, (string?)null)
                 .SetProperty(x => x.CorrectionWorkOrder, workOrder)
+                .SetProperty(x => x.CorrectionWorkOrderRefId, correctedWorkOrderRefId)
                 .SetProperty(x => x.ResolvedAt, now)
                 .SetProperty(x => x.ResolvedBy, actor)
                 .SetProperty(x => x.ResolutionNote, note), cancellationToken);
@@ -122,6 +127,7 @@ public static class ProductionIssueEndpoints
             Action = "MANUALLY_RESOLVED",
             Actor = actor,
             WorkOrder = workOrder,
+            WorkOrderRefId = correctedWorkOrderRefId,
             Note = note
         });
         await db.SaveChangesAsync(cancellationToken);

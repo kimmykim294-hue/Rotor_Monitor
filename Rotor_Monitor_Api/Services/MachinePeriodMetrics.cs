@@ -8,6 +8,7 @@ public sealed class MachinePeriodMetric {
     public int Total {get;init;}
     public int Pass {get;init;}
     public int Fail {get;init;}
+    public int Ng {get;init;}
     public int Output {get;init;}
     public decimal? AverageCycleTimeSeconds {get;init;}
     public decimal? AverageRpm {get;init;}
@@ -20,13 +21,16 @@ public static class MachinePeriodMetrics {
         string[] ids,string process,DateTimeOffset from,DateTimeOffset to,TimeSpan offset,CancellationToken ct) {
         var first=DateOnly.FromDateTime(from.ToOffset(offset).Date);
         var last=DateOnly.FromDateTime(to.ToOffset(offset).Date);
+        var processCode=ProductionProcessValueConverter.ToCode(process);
         var rows=await db.Database.SqlQuery<MachineCardMetric>($"""
             WITH source AS (
-                SELECT "MachineId","Output","CycleTimeTotalSeconds","CycleTimeSamples","RpmTotal","RpmSamples"
-                FROM production_hourly_summaries WHERE "MachineId"=ANY({ids}) AND "ProcessType"={process} AND "BucketStart">={from} AND "BucketStart"<={to}
+                SELECT m."MachineId",h."Output",h."CycleTimeTotalSeconds",h."CycleTimeSamples",h."RpmTotal",h."RpmSamples"
+                FROM production_hourly_summaries h JOIN machines m ON m."Id"=h."MachineRefId"
+                WHERE m."MachineId"=ANY({ids}) AND h."ProcessType"={processCode} AND h."BucketStart">={from} AND h."BucketStart"<={to}
                 UNION ALL
-                SELECT "MachineId","Output","CycleTimeTotalSeconds","CycleTimeSamples","RpmTotal","RpmSamples"
-                FROM production_daily_summaries WHERE "MachineId"=ANY({ids}) AND "ProcessType"={process} AND "ProductionDate">={first} AND "ProductionDate"<={last}
+                SELECT m."MachineId",d."Output",d."CycleTimeTotalSeconds",d."CycleTimeSamples",d."RpmTotal",d."RpmSamples"
+                FROM production_daily_summaries d JOIN machines m ON m."Id"=d."MachineRefId"
+                WHERE m."MachineId"=ANY({ids}) AND d."ProcessType"={processCode} AND d."ProductionDate">={first} AND d."ProductionDate"<={last}
             )
             SELECT "MachineId",SUM("Output")::int AS "Output",
                 SUM("CycleTimeTotalSeconds")/NULLIF(SUM("CycleTimeSamples"),0) AS "AverageCycleTimeSeconds",
@@ -53,20 +57,25 @@ public static class MachinePeriodMetrics {
         string[] ids,string process,DateTimeOffset from,DateTimeOffset to,TimeSpan offset,CancellationToken ct) {
         var first=DateOnly.FromDateTime(from.ToOffset(offset).Date);
         var last=DateOnly.FromDateTime(to.ToOffset(offset).Date);
+        var processCode=ProductionProcessValueConverter.ToCode(process);
         var rows=await db.Database.SqlQuery<MachinePeriodMetric>($"""
             WITH source AS (
-                SELECT "MachineId","PassAttempts","FailAttempts","Output","CycleTimeTotalSeconds","CycleTimeSamples","RpmTotal","RpmSamples"
-                FROM production_hourly_summaries WHERE "MachineId"=ANY({ids}) AND "ProcessType"={process} AND "BucketStart">={from} AND "BucketStart"<={to}
+                SELECT m."MachineId",h."PassAttempts",h."FailAttempts",h."TestFailAttempts",h."Output",h."CycleTimeTotalSeconds",h."CycleTimeSamples",h."RpmTotal",h."RpmSamples"
+                FROM production_hourly_summaries h JOIN machines m ON m."Id"=h."MachineRefId"
+                WHERE m."MachineId"=ANY({ids}) AND h."ProcessType"={processCode} AND h."BucketStart">={from} AND h."BucketStart"<={to}
                 UNION ALL
-                SELECT "MachineId","PassAttempts","FailAttempts","Output","CycleTimeTotalSeconds","CycleTimeSamples","RpmTotal","RpmSamples"
-                FROM production_daily_summaries WHERE "MachineId"=ANY({ids}) AND "ProcessType"={process} AND "ProductionDate">={first} AND "ProductionDate"<={last}
+                SELECT m."MachineId",d."PassAttempts",d."FailAttempts",d."TestFailAttempts",d."Output",d."CycleTimeTotalSeconds",d."CycleTimeSamples",d."RpmTotal",d."RpmSamples"
+                FROM production_daily_summaries d JOIN machines m ON m."Id"=d."MachineRefId"
+                WHERE m."MachineId"=ANY({ids}) AND d."ProcessType"={processCode} AND d."ProductionDate">={first} AND d."ProductionDate"<={last}
             )
-            SELECT s."MachineId",SUM("PassAttempts"+"FailAttempts")::int AS "Total",
-                SUM("PassAttempts")::int AS "Pass",SUM("FailAttempts")::int AS "Fail",SUM("Output")::int AS "Output",
+            SELECT s."MachineId",SUM("PassAttempts"+"FailAttempts"+"TestFailAttempts")::int AS "Total",
+                SUM("PassAttempts")::int AS "Pass",SUM("FailAttempts")::int AS "Fail",
+                SUM("TestFailAttempts")::int AS "Ng",SUM("Output")::int AS "Output",
                 SUM("CycleTimeTotalSeconds")/NULLIF(SUM("CycleTimeSamples"),0) AS "AverageCycleTimeSeconds",
                 SUM("RpmTotal")/NULLIF(SUM("RpmSamples"),0) AS "AverageRpm",
-                (SELECT e."ResultAt" FROM production_result_events e WHERE e."MachineId"=s."MachineId" AND e."ProcessType"={process}
-                    AND e."Disposition"='PRODUCTION' AND e."ResultAt">={from} AND e."ResultAt"<={to}
+                (SELECT e."ResultAt" FROM production_result_events e
+                 WHERE e."MachineRefId"=(SELECT m."Id" FROM machines m WHERE m."MachineId"=s."MachineId") AND e."ProcessType"={processCode}
+                    AND e."Disposition"=1 AND e."ResultAt">={from} AND e."ResultAt"<={to}
                     ORDER BY e."ResultAt" DESC,e."Id" DESC LIMIT 1) AS "LastResultAt"
             FROM source s GROUP BY s."MachineId"
             """).ToListAsync(ct);

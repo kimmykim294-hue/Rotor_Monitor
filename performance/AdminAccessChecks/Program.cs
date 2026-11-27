@@ -30,11 +30,3 @@ foreach (var type in new[] { "permission", "permissions", "scope", "scp" })
 Check(!PermissionClaims.HasPermission(new ClaimsPrincipal(new ClaimsIdentity([new Claim("role", "User")], "Bearer")), PermissionCatalog.EditMachineLocation), "Ordinary user without grant denied");
 Check(!PermissionClaims.HasPermission(new ClaimsPrincipal(new ClaimsIdentity([new Claim("permissions", "rotor.machines.location.edit")])), PermissionCatalog.EditMachineLocation), "Anonymous permission denied");
 Check(!PermissionClaims.HasPermission(new ClaimsPrincipal(new ClaimsIdentity([new Claim("permissions", "camera_gateway.cameras.manage")], "Bearer")), PermissionCatalog.EditMachineLocation), "Camera permission does not grant Rotor access");
-foreach (var claimType in new[] { "unique_name", "sub", ClaimTypes.Name, ClaimTypes.NameIdentifier })
-{
-    var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Role, "Admin"), new Claim(claimType, "operator-1")], "Bearer", "unique_name", "role"));
-    Check(PermissionClaims.HasPermission(principal, PermissionCatalog.CloseWorkOrderProcess) && UserIdentity.Actor(principal) == "operator-1",
-        $"Admin close permission and audit identity supported via {claimType}");
-}
-Check(UserIdentity.Actor(new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", "operator-1")]))) == null,
-    "Anonymous identity cannot supply a completion actor");

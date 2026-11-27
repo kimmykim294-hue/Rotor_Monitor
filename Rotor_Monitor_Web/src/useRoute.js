@@ -26,7 +26,7 @@ export function parseRoute(path) {
   path=path.split('?')[0]
   const retention=/^\/(balance|magnet)\/retention\/?$/.exec(path)
   if(retention)return {systemKey:retention[1],page:'retention',id:null}
-  const pageMatch = /^\/(balance|magnet)\/(overview|machines|query-wo|trace|issues)\/?$/.exec(path)
+  const pageMatch = /^\/(balance|magnet)\/(overview|machines|wo-yield|trace|issues)\/?$/.exec(path)
   const machineMatch = /^\/(balance|magnet)\/machine\/([^/]+)\/?$/.exec(path)
   const machineHistoryMatch = /^\/(balance|magnet)\/machine\/([^/]+)\/production-history\/?$/.exec(path)
   const machineResultsMatch = /^\/(balance|magnet)\/machine\/([^/]+)\/results\/?$/.exec(path)

@@ -4,21 +4,31 @@ import { formatDateTime, rotorApi } from '../api/rotorApi.js'
 import { useApiResource } from '../hooks/useApiResource.js'
 
 const PAGE_SIZE = 20
-const bangkokInput = value => {
-  if (!value) return ''
-  const parts = new Intl.DateTimeFormat('sv-SE', { year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23', timeZone:'Asia/Bangkok' })
-    .formatToParts(new Date(value)).reduce((all, item) => ({ ...all, [item.type]:item.value }), {})
-  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`
+const windowLabel = (from, to) => {
+  const day = new Intl.DateTimeFormat('en-GB', { day:'2-digit', month:'short', year:'numeric', timeZone:'Asia/Bangkok' }).format(new Date(from))
+  const time = value => new Intl.DateTimeFormat('en-GB', { hour:'2-digit', minute:'2-digit', hourCycle:'h23', timeZone:'Asia/Bangkok' }).format(new Date(value))
+  return `${day} · ${time(from)}–${time(to)}`
 }
-const toIso = value => value ? new Date(`${value.length === 16 ? `${value}:00` : value}+07:00`).toISOString() : null
-const plusMinutes = (value, minutes) => new Date(new Date(value).getTime() + minutes * 60000).toISOString()
-const clamp = (value, min, max) => new Date(Math.min(max.getTime(), Math.max(min.getTime(), new Date(value).getTime()))).toISOString()
+const productionWindows = (scope, maximumWindowMinutes) => {
+  if (!scope?.firstResultAt || !scope?.lastResultAt) return []
+  const first = new Date(scope.firstResultAt).getTime(), last = new Date(scope.lastResultAt).getTime()
+  if (!Number.isFinite(first) || !Number.isFinite(last) || last < first) return []
+  const windowMs = Math.min(60, Math.max(1, maximumWindowMinutes || 60)) * 60000
+  let cursor = Math.floor(first / windowMs) * windowMs
+  const windows = []
+  while (cursor <= last) {
+    const from = Math.max(cursor, first), to = Math.min(cursor + windowMs, last)
+    if (to > from) windows.push({ from:new Date(from).toISOString(), to:new Date(to).toISOString() })
+    cursor += windowMs
+  }
+  return windows
+}
 
 export default function MesArchivePanel({workOrder}) {return <MesArchiveContent key={workOrder} workOrder={workOrder}/>}
 function MesArchiveContent({ workOrder }) {
   const [open,setOpen]=useState(false)
   const [scopeIndex,setScopeIndexState]=useState(0)
-  const [from,setFrom]=useState(''),[to,setTo]=useState(''),[search,setSearch]=useState('')
+  const [windowIndex,setWindowIndex]=useState(0),[search,setSearch]=useState('')
   const [page,setPage]=useState(1),[submitted,setSubmitted]=useState(null)
   const scopeResource=useApiResource(async options=>{
     if(!open)return null
@@ -28,16 +38,17 @@ function MesArchiveContent({ workOrder }) {
   },[workOrder,open])
   const scope=scopeResource.data
   const selected=scope?.scopes?.[scopeIndex]
-  const defaultFrom=selected?bangkokInput(selected.firstResultAt):''
-  const defaultTo=selected?bangkokInput(clamp(plusMinutes(selected.firstResultAt,scope.maximumWindowMinutes),new Date(selected.firstResultAt),new Date(selected.lastResultAt))):''
-  const payload=selected?{groupName:selected.groupName,lineName:selected.lineName,from:toIso(from||defaultFrom),to:toIso(to||defaultTo),page,pageSize:PAGE_SIZE,search:search.trim()||null}:null
+  const windows=productionWindows(selected,scope?.maximumWindowMinutes)
+  const selectedWindow=windows[Math.min(windowIndex,Math.max(0,windows.length-1))]
+  const payload=selected&&selectedWindow?{groupName:selected.groupName,lineName:selected.lineName,from:selectedWindow.from,to:selectedWindow.to,page,pageSize:PAGE_SIZE,search:search.trim()||null}:null
   const searchResource=useApiResource(options=>submitted?rotorApi.mesArchiveSearch(workOrder,submitted.payload,options):Promise.resolve(null),[workOrder,submitted],0,45000)
   const result=searchResource.data
   const scopeLoading=open&&scopeResource.loading
   const loading=submitted!==null&&searchResource.loading
   const error=scopeResource.error||searchResource.error
   const loadScope=()=>{setOpen(true);if(open&&!scope)scopeResource.reload()}
-  const setScopeIndex=index=>{setScopeIndexState(index);setFrom('');setTo('');setPage(1);setSubmitted(null)}
+  const setScopeIndex=index=>{setScopeIndexState(index);setWindowIndex(0);setPage(1);setSubmitted(null)}
+  const selectWindow=index=>{setWindowIndex(index);setPage(1);setSubmitted(null)}
   const execute=(nextPage=page)=>{
     if(!payload)return
     setPage(nextPage)
@@ -53,9 +64,8 @@ function MesArchiveContent({ workOrder }) {
       {selected && <>
         <div className="mes-period-note"><strong>Available production period</strong><span>{formatDateTime(selected.firstResultAt)} – {formatDateTime(selected.lastResultAt)}</span><small>Each request is limited to {scope.maximumWindowMinutes} minutes.</small></div>
         <form className="mes-search-form" onSubmit={event=>{event.preventDefault();execute(1)}}>
-          <label>Production scope<select value={scopeIndex} onChange={event=>setScopeIndex(Number(event.target.value))}>{scope.scopes.map((item,index)=><option value={index} key={item.id}>{item.groupName} / {item.stationName||'—'} / {item.lineName} · {item.machineId}</option>)}</select></label>
-          <label>From<input type="datetime-local" value={from||defaultFrom} min={defaultFrom} max={bangkokInput(selected.lastResultAt)} onChange={event=>{setFrom(event.target.value);setSubmitted(null)}} required/></label>
-          <label>To<input type="datetime-local" value={to||defaultTo} min={from||defaultFrom} max={bangkokInput(selected.lastResultAt)} onChange={event=>{setTo(event.target.value);setSubmitted(null)}} required/></label>
+          <label>Production scope<select value={scopeIndex} onChange={event=>setScopeIndex(Number(event.target.value))}>{scope.scopes.map((item,index)=><option value={index} key={item.id}>{item.groupName} / {item.stationName||'—'} / {item.lineName} · {item.machineName||item.machineId}</option>)}</select></label>
+          <label>Production time<select value={windowIndex} onChange={event=>selectWindow(Number(event.target.value))}>{windows.map((item,index)=><option value={index} key={item.from}>{windowLabel(item.from,item.to)}</option>)}</select></label>
           <label>Search serial / log / operator<input value={search} onChange={event=>{setSearch(event.target.value);setSubmitted(null)}} placeholder="Optional"/></label>
           <button disabled={loading}>{loading?'Loading...':'Search MES'}</button>
         </form>

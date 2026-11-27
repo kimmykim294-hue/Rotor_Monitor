@@ -9,5 +9,7 @@ public sealed class ProductionIssueAction
     public string Actor { get; set; } = "";
     public string? Note { get; set; }
     public Guid? EventId { get; set; }
+    public long? EventRefId { get; set; }
     public string? WorkOrder { get; set; }
+    public long? WorkOrderRefId { get; set; }
 }

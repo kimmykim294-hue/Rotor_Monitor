@@ -47,7 +47,9 @@ public sealed class ProductionIssueWorker(IServiceScopeFactory scopeFactory, Tim
                             Action = "AUTO_RESOLVED",
                             Actor = "SYSTEM",
                             EventId = issue.CorrectionEventId,
+                            EventRefId = issue.CorrectionEventRefId,
                             WorkOrder = issue.CorrectionWorkOrder,
+                            WorkOrderRefId = issue.CorrectionWorkOrderRefId,
                             Note = issue.ResolutionNote
                         });
                         await db.SaveChangesAsync(stoppingToken);

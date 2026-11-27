@@ -46,7 +46,7 @@ public sealed class MesArchiveService(
         var wo = await db.WorkOrders.AsNoTracking().SingleOrDefaultAsync(x => x.WorkOrderNumber == workOrder, cancellationToken);
         if (wo is null) return null;
         var scopes = await db.WorkOrderProductionScopes.AsNoTracking()
-            .Where(x => x.WorkOrder == workOrder)
+            .Where(x => x.WorkOrderRecord!.WorkOrderNumber == workOrder)
             .OrderBy(x => x.FirstResultAt)
             .Select(x => new
             {
@@ -54,7 +54,9 @@ public sealed class MesArchiveService(
                 x.GroupName,
                 x.StationName,
                 x.LineName,
-                x.MachineId,
+                MachineId = x.Machine.MachineId,
+                MachineName = db.Machines.Where(machine => machine.MachineId == x.Machine.MachineId)
+                    .Select(machine => machine.MachineName).FirstOrDefault(),
                 x.FirstResultAt,
                 x.LastResultAt,
                 x.ResultCount
@@ -80,7 +82,7 @@ public sealed class MesArchiveService(
 
         ValidateSearch(request);
         var scopes = await db.WorkOrderProductionScopes.AsNoTracking().Where(x =>
-            x.WorkOrder == workOrder && x.GroupName == request.GroupName && x.LineName == request.LineName)
+            x.WorkOrderRecord!.WorkOrderNumber == workOrder && x.GroupName == request.GroupName && x.LineName == request.LineName)
             .ToListAsync(cancellationToken);
         if (scopes.Count == 0)
             throw new MesArchiveException("The selected group, line, or time range is outside this work order's recorded production scope.", StatusCodes.Status400BadRequest);

@@ -16,9 +16,6 @@ public sealed class Machine
     public DateTimeOffset? LastAlarmAt { get; set; }
     public long MaintenanceCount { get; set; }
     public DateTimeOffset? LastMaintenanceAt { get; set; }
-    public string? GroupName { get; set; }
-    public string? LineName { get; set; }
-    public string? StationName { get; set; }
     public string? MacAddress { get; set; }
     public bool IsActive { get; set; } = true;
     public string RegistrationSource { get; set; } = "BALANCE_RESULT";

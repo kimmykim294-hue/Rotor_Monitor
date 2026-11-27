@@ -28,55 +28,68 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .HasColumnType("bigint");
 
                     b.Property<decimal?>("P1Mass")
-                        .HasColumnType("numeric")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)")
                         .HasColumnName("P1_mass");
 
                     b.Property<decimal?>("P1Phase")
-                        .HasColumnType("numeric")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)")
                         .HasColumnName("P1_Phase");
 
                     b.Property<decimal?>("P2Mass")
-                        .HasColumnType("numeric")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)")
                         .HasColumnName("P2_mass");
 
                     b.Property<decimal?>("P2Phase")
-                        .HasColumnType("numeric")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)")
                         .HasColumnName("P2_Phase");
 
                     b.Property<decimal?>("RpmMax")
-                        .HasColumnType("numeric")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)")
                         .HasColumnName("RPM_Max");
 
                     b.Property<decimal?>("RpmMin")
-                        .HasColumnType("numeric")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)")
                         .HasColumnName("RPM_Min");
 
                     b.Property<decimal?>("RpmRef")
-                        .HasColumnType("numeric")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)")
                         .HasColumnName("RPM_Ref");
 
                     b.Property<decimal?>("StMass")
-                        .HasColumnType("numeric")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)")
                         .HasColumnName("ST_mass");
 
                     b.Property<decimal?>("StPhase")
-                        .HasColumnType("numeric")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)")
                         .HasColumnName("ST_Phase");
 
                     b.Property<decimal?>("Vib1")
-                        .HasColumnType("numeric")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)")
                         .HasColumnName("Vib1");
 
                     b.Property<decimal?>("Vib2")
-                        .HasColumnType("numeric")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)")
                         .HasColumnName("Vib2");
 
                     b.Property<decimal?>("VibP1")
-                        .HasColumnType("numeric")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)")
                         .HasColumnName("Vib_p1");
 
                     b.Property<decimal?>("VibP2")
-                        .HasColumnType("numeric")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)")
                         .HasColumnName("Vib_p2");
 
                     b.HasKey("ProductionResultEventId");
@@ -108,9 +121,6 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<DateTimeOffset>("FirstSeenAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("GroupName")
-                        .HasColumnType("text");
-
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean");
 
@@ -128,9 +138,6 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     b.Property<DateTimeOffset>("LastSeenAt")
                         .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("LineName")
-                        .HasColumnType("text");
 
                     b.Property<string>("Location")
                         .HasMaxLength(300)
@@ -153,19 +160,14 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<DateTimeOffset?>("ProcessChangedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("ProcessType")
-                        .IsRequired()
+                    b.Property<short>("ProcessType")
                         .ValueGeneratedOnAdd()
                         .HasMaxLength(50)
-                        .HasColumnType("character varying(50)")
-                        .HasDefaultValue("ACTIVE_BALANCE");
+                        .HasColumnType("smallint")
+                        .HasDefaultValue((short)1);
 
-                    b.Property<string>("RegistrationSource")
-                        .IsRequired()
-                        .HasColumnType("text");
-
-                    b.Property<string>("StationName")
-                        .HasColumnType("text");
+                    b.Property<short>("RegistrationSource")
+                        .HasColumnType("smallint");
 
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
@@ -175,9 +177,9 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.HasIndex("MachineId")
                         .IsUnique();
 
-                    b.HasIndex("ProcessType", "MachineId");
+                    b.HasIndex("IsActive", "ProcessType");
 
-                    b.HasIndex("IsActive", "GroupName", "LineName");
+                    b.HasIndex("ProcessType", "MachineId");
 
                     b.ToTable("machines", (string)null);
                 });
@@ -193,13 +195,11 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("EventType")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<short>("EventType")
+                        .HasColumnType("smallint");
 
-                    b.Property<string>("MachineId")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<long>("MachineRefId")
+                        .HasColumnType("bigint");
 
                     b.Property<DateTimeOffset>("OccurredAt")
                         .HasColumnType("timestamp with time zone");
@@ -210,25 +210,33 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<string>("PreviousOperatorId")
                         .HasColumnType("text");
 
-                    b.Property<string>("PreviousWorkOrder")
-                        .HasColumnType("text");
+                    b.Property<long?>("PreviousWorkOrderRefId")
+                        .HasColumnType("bigint");
 
-                    b.Property<string>("ProcessType")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<short>("ProcessType")
+                        .HasColumnType("smallint");
 
                     b.Property<Guid?>("SourceResultEventId")
                         .HasColumnType("uuid");
 
-                    b.Property<string>("WorkOrder")
-                        .HasColumnType("text");
+                    b.Property<long?>("SourceResultEventRefId")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("WorkOrderRefId")
+                        .HasColumnType("bigint");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("PreviousWorkOrderRefId");
+
+                    b.HasIndex("SourceResultEventRefId");
+
+                    b.HasIndex("WorkOrderRefId");
 
                     b.HasIndex("SourceResultEventId", "EventType")
                         .IsUnique();
 
-                    b.HasIndex("MachineId", "OccurredAt", "Id");
+                    b.HasIndex("MachineRefId", "OccurredAt", "Id");
 
                     b.ToTable("machine_activity_events", (string)null);
                 });
@@ -244,32 +252,29 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<DateTimeOffset>("ChangedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("MachineId")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<long>("MachineRefId")
+                        .HasColumnType("bigint");
 
-                    b.Property<string>("PreviousProcessType")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<short>("PreviousProcessType")
+                        .HasColumnType("smallint");
 
-                    b.Property<string>("ProcessType")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<short>("ProcessType")
+                        .HasColumnType("smallint");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("MachineId", "ChangedAt");
+                    b.HasIndex("MachineRefId", "ChangedAt");
 
                     b.ToTable("machine_process_changes", (string)null);
                 });
 
             modelBuilder.Entity("RotorMonitor.Api.Domain.MachineProcessState", b =>
                 {
-                    b.Property<string>("MachineId")
-                        .HasColumnType("text");
+                    b.Property<long>("MachineRefId")
+                        .HasColumnType("bigint");
 
-                    b.Property<string>("ProcessType")
-                        .HasColumnType("text");
+                    b.Property<short>("ProcessType")
+                        .HasColumnType("smallint");
 
                     b.Property<long>("AlarmCount")
                         .HasColumnType("bigint");
@@ -280,8 +285,8 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<string>("CurrentOperatorId")
                         .HasColumnType("text");
 
-                    b.Property<string>("CurrentWorkOrder")
-                        .HasColumnType("text");
+                    b.Property<long?>("CurrentWorkOrderRefId")
+                        .HasColumnType("bigint");
 
                     b.Property<string>("GroupName")
                         .HasColumnType("text");
@@ -313,7 +318,9 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<string>("StationName")
                         .HasColumnType("text");
 
-                    b.HasKey("MachineId", "ProcessType");
+                    b.HasKey("MachineRefId", "ProcessType");
+
+                    b.HasIndex("CurrentWorkOrderRefId");
 
                     b.ToTable("machine_process_states", (string)null);
                 });
@@ -326,9 +333,6 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
-                    b.Property<string>("CurrentOperatorId")
-                        .HasColumnType("text");
-
                     b.Property<DateTimeOffset?>("EndedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -338,32 +342,33 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<DateTimeOffset>("LastResultAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("MachineId")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<long>("MachineRefId")
+                        .HasColumnType("bigint");
 
                     b.Property<int>("PassAttempts")
                         .HasColumnType("integer");
 
-                    b.Property<string>("ProcessType")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<short>("ProcessType")
+                        .HasColumnType("smallint");
 
                     b.Property<DateTimeOffset>("StartedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<DateTimeOffset>("UpdatedAt")
-                        .HasColumnType("timestamp with time zone");
+                    b.Property<int>("TestFailAttempts")
+                        .HasColumnType("integer");
 
-                    b.Property<string>("WorkOrder")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<long>("WorkOrderRefId")
+                        .HasColumnType("bigint");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("MachineId", "EndedAt");
+                    b.HasIndex("WorkOrderRefId");
 
-                    b.HasIndex("MachineId", "StartedAt");
+                    b.HasIndex("MachineRefId", "ProcessType", "EndedAt");
+
+                    b.HasIndex("MachineRefId", "ProcessType", "StartedAt");
+
+                    b.HasIndex("MachineRefId", "WorkOrderRefId", "ProcessType", "StartedAt");
 
                     b.ToTable("machine_production_runs", (string)null);
                 });
@@ -402,17 +407,14 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
             modelBuilder.Entity("RotorMonitor.Api.Domain.MachineState", b =>
                 {
-                    b.Property<long>("Id")
-                        .ValueGeneratedOnAdd()
+                    b.Property<long>("MachineRefId")
                         .HasColumnType("bigint");
-
-                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
                     b.Property<string>("CurrentOperatorId")
                         .HasColumnType("text");
 
-                    b.Property<string>("CurrentWorkOrder")
-                        .HasColumnType("text");
+                    b.Property<long?>("CurrentWorkOrderRefId")
+                        .HasColumnType("bigint");
 
                     b.Property<DateTimeOffset>("LastHeartbeatAt")
                         .HasColumnType("timestamp with time zone");
@@ -420,16 +422,11 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<DateTimeOffset?>("LastProductionSentAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("MachineId")
-                        .IsRequired()
-                        .HasColumnType("text");
-
                     b.Property<string>("ProgramVersion")
                         .HasColumnType("text");
 
-                    b.Property<string>("Status")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<short>("Status")
+                        .HasColumnType("smallint");
 
                     b.Property<string>("StatusMessage")
                         .HasColumnType("text");
@@ -437,12 +434,9 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.HasKey("Id");
+                    b.HasKey("MachineRefId");
 
-                    b.HasIndex("MachineId")
-                        .IsUnique();
-
-                    b.HasIndex("CurrentWorkOrder", "MachineId");
+                    b.HasIndex("CurrentWorkOrderRefId", "MachineRefId");
 
                     b.ToTable("machine_states", (string)null);
                 });
@@ -455,10 +449,8 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
-                    b.Property<string>("MachineId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                    b.Property<long>("MachineRefId")
+                        .HasColumnType("bigint");
 
                     b.Property<string>("Message")
                         .HasMaxLength(1000)
@@ -467,23 +459,20 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<DateTimeOffset>("OccurredAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("ProcessType")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<short>("ProcessType")
+                        .HasColumnType("smallint");
 
                     b.Property<DateTimeOffset>("ReceivedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("Status")
-                        .IsRequired()
+                    b.Property<short>("Status")
                         .ValueGeneratedOnAdd()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)")
-                        .HasDefaultValue("CALCULATE");
+                        .HasColumnType("smallint")
+                        .HasDefaultValue((short)5);
 
                     b.HasKey("Id");
 
-                    b.HasIndex("MachineId", "Status", "OccurredAt")
+                    b.HasIndex("MachineRefId", "Status", "OccurredAt")
                         .IsUnique();
 
                     b.ToTable("machine_status_events", (string)null);
@@ -550,14 +539,14 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .HasColumnType("integer");
 
                     b.Property<decimal>("CycleTimeTotalSeconds")
-                        .HasColumnType("numeric");
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)");
 
                     b.Property<int>("FailAttempts")
                         .HasColumnType("integer");
 
-                    b.Property<string>("MachineId")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<long>("MachineRefId")
+                        .HasColumnType("bigint");
 
                     b.Property<string>("OperationCode")
                         .IsRequired()
@@ -569,9 +558,8 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<int>("PassAttempts")
                         .HasColumnType("integer");
 
-                    b.Property<string>("ProcessType")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<short>("ProcessType")
+                        .HasColumnType("smallint");
 
                     b.Property<DateTime>("ProductionDate")
                         .HasColumnType("date");
@@ -580,20 +568,27 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .HasColumnType("integer");
 
                     b.Property<decimal>("RpmTotal")
-                        .HasColumnType("numeric");
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)");
+
+                    b.Property<int>("TestFailAttempts")
+                        .HasColumnType("integer");
 
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("WorkOrder")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<long>("WorkOrderRefId")
+                        .HasColumnType("bigint");
 
                     b.HasKey("Id");
 
                     b.HasIndex("ProductionDate");
 
-                    b.HasIndex("ProductionDate", "MachineId", "WorkOrder", "ProcessType", "OperationCode")
+                    b.HasIndex("WorkOrderRefId");
+
+                    b.HasIndex("MachineRefId", "WorkOrderRefId", "ProductionDate");
+
+                    b.HasIndex("ProductionDate", "MachineRefId", "WorkOrderRefId", "ProcessType", "OperationCode")
                         .IsUnique();
 
                     b.ToTable("production_daily_summaries", (string)null);
@@ -614,14 +609,14 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .HasColumnType("integer");
 
                     b.Property<decimal>("CycleTimeTotalSeconds")
-                        .HasColumnType("numeric");
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)");
 
                     b.Property<int>("FailAttempts")
                         .HasColumnType("integer");
 
-                    b.Property<string>("MachineId")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<long>("MachineRefId")
+                        .HasColumnType("bigint");
 
                     b.Property<string>("OperationCode")
                         .IsRequired()
@@ -633,30 +628,36 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<int>("PassAttempts")
                         .HasColumnType("integer");
 
-                    b.Property<string>("ProcessType")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<short>("ProcessType")
+                        .HasColumnType("smallint");
 
                     b.Property<int>("RpmSamples")
                         .HasColumnType("integer");
 
                     b.Property<decimal>("RpmTotal")
-                        .HasColumnType("numeric");
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)");
+
+                    b.Property<int>("TestFailAttempts")
+                        .HasColumnType("integer");
 
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("WorkOrder")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<long>("WorkOrderRefId")
+                        .HasColumnType("bigint");
 
                     b.HasKey("Id");
 
                     b.HasIndex("BucketStart");
 
-                    b.HasIndex("MachineId", "BucketStart");
+                    b.HasIndex("WorkOrderRefId");
 
-                    b.HasIndex("BucketStart", "MachineId", "WorkOrder", "ProcessType", "OperationCode")
+                    b.HasIndex("MachineRefId", "BucketStart");
+
+                    b.HasIndex("MachineRefId", "WorkOrderRefId", "BucketStart");
+
+                    b.HasIndex("BucketStart", "MachineRefId", "WorkOrderRefId", "ProcessType", "OperationCode")
                         .IsUnique();
 
                     b.ToTable("production_hourly_summaries", (string)null);
@@ -680,16 +681,14 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .HasMaxLength(350)
                         .HasColumnType("character varying(350)");
 
-                    b.Property<string>("Category")
-                        .IsRequired()
-                        .HasMaxLength(40)
-                        .HasColumnType("character varying(40)");
-
-                    b.Property<string>("ProcessType")
-                        .HasColumnType("text");
+                    b.Property<short>("Category")
+                        .HasColumnType("smallint");
 
                     b.Property<Guid?>("CorrectionEventId")
                         .HasColumnType("uuid");
+
+                    b.Property<long?>("CorrectionEventRefId")
+                        .HasColumnType("bigint");
 
                     b.Property<DateTimeOffset?>("CorrectionResultAt")
                         .HasColumnType("timestamp with time zone");
@@ -700,11 +699,17 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<string>("CorrectionWorkOrder")
                         .HasColumnType("text");
 
+                    b.Property<long?>("CorrectionWorkOrderRefId")
+                        .HasColumnType("bigint");
+
                     b.Property<DateTimeOffset>("FirstSeenAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("LastEventId")
                         .HasColumnType("uuid");
+
+                    b.Property<long?>("LastEventRefId")
+                        .HasColumnType("bigint");
 
                     b.Property<string>("LastFailureCode")
                         .HasMaxLength(200)
@@ -730,8 +735,14 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<long>("MachineRefId")
+                        .HasColumnType("bigint");
+
                     b.Property<int>("OccurrenceCount")
                         .HasColumnType("integer");
+
+                    b.Property<short?>("ProcessType")
+                        .HasColumnType("smallint");
 
                     b.Property<int>("ReopenedCount")
                         .HasColumnType("integer");
@@ -745,10 +756,8 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<string>("ResolvedBy")
                         .HasColumnType("text");
 
-                    b.Property<string>("Status")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
+                    b.Property<short>("Status")
+                        .HasColumnType("smallint");
 
                     b.Property<DateTimeOffset?>("VerificationStartedAt")
                         .HasColumnType("timestamp with time zone");
@@ -758,14 +767,27 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<long>("WorkOrderRefId")
+                        .HasColumnType("bigint");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ActiveKey")
                         .IsUnique();
 
+                    b.HasIndex("CorrectionEventRefId");
+
+                    b.HasIndex("CorrectionWorkOrderRefId");
+
+                    b.HasIndex("LastEventRefId");
+
+                    b.HasIndex("WorkOrderRefId");
+
                     b.HasIndex("MachineId", "LastSeenAt");
 
                     b.HasIndex("Status", "LastSeenAt");
+
+                    b.HasIndex("MachineRefId", "WorkOrderRefId", "LastSeenAt");
 
                     b.ToTable("production_issues", (string)null);
                 });
@@ -778,10 +800,8 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
-                    b.Property<string>("Action")
-                        .IsRequired()
-                        .HasMaxLength(40)
-                        .HasColumnType("character varying(40)");
+                    b.Property<short>("Action")
+                        .HasColumnType("smallint");
 
                     b.Property<string>("Actor")
                         .IsRequired()
@@ -794,6 +814,9 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<Guid?>("EventId")
                         .HasColumnType("uuid");
 
+                    b.Property<long?>("EventRefId")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("Note")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
@@ -805,7 +828,14 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<long?>("WorkOrderRefId")
+                        .HasColumnType("bigint");
+
                     b.HasKey("Id");
+
+                    b.HasIndex("EventRefId");
+
+                    b.HasIndex("WorkOrderRefId");
 
                     b.HasIndex("ProductionIssueId", "At");
 
@@ -824,14 +854,13 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .HasColumnType("integer");
 
                     b.Property<decimal?>("CycleTimeSeconds")
-                        .HasColumnType("numeric");
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)");
 
-                    b.Property<string>("Disposition")
-                        .IsRequired()
+                    b.Property<short>("Disposition")
                         .ValueGeneratedOnAdd()
-                        .HasMaxLength(40)
-                        .HasColumnType("character varying(40)")
-                        .HasDefaultValue("PRODUCTION");
+                        .HasColumnType("smallint")
+                        .HasDefaultValue((short)1);
 
                     b.Property<Guid>("EventId")
                         .HasColumnType("uuid");
@@ -867,16 +896,8 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<string>("LogDataFilePath")
                         .HasColumnType("text");
 
-                    b.Property<string>("MacAddress")
-                        .HasColumnType("text");
-
-                    b.Property<string>("MachineId")
-                        .IsRequired()
-                        .HasColumnType("text");
-
-                    b.Property<string>("MachineName")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<long>("MachineRefId")
+                        .HasColumnType("bigint");
 
                     b.Property<string>("OperationCode")
                         .IsRequired()
@@ -896,16 +917,14 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<string>("PointInspection")
                         .HasColumnType("text");
 
-                    b.Property<string>("ProcessType")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<short>("ProcessType")
+                        .HasColumnType("smallint");
 
                     b.Property<DateTimeOffset>("ReceivedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("Result")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<short>("Result")
+                        .HasColumnType("smallint");
 
                     b.Property<DateTimeOffset>("ResultAt")
                         .HasColumnType("timestamp with time zone");
@@ -913,16 +932,12 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<int>("SchemaVersion")
                         .HasColumnType("integer");
 
-                    b.Property<DateTimeOffset>("SentAt")
-                        .HasColumnType("timestamp with time zone");
-
                     b.Property<string>("SerialNumber")
                         .IsRequired()
                         .HasColumnType("text");
 
-                    b.Property<string>("Shift")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<short>("Shift")
+                        .HasColumnType("smallint");
 
                     b.Property<string>("SourceLogId")
                         .HasColumnType("text");
@@ -939,9 +954,8 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<string>("TestItemFilePath")
                         .HasColumnType("text");
 
-                    b.Property<string>("WorkOrder")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<long>("WorkOrderRefId")
+                        .HasColumnType("bigint");
 
                     b.HasKey("Id");
 
@@ -954,9 +968,7 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     b.HasIndex("Disposition", "ReceivedAt");
 
-                    b.HasIndex("MachineId", "ResultAt");
-
-                    b.HasIndex("MachineId", "SourceLogId")
+                    b.HasIndex("MachineRefId", "SourceLogId")
                         .IsUnique()
                         .HasFilter("\"SourceLogId\" IS NOT NULL");
 
@@ -966,13 +978,13 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     b.HasIndex("Shift", "ResultAt");
 
-                    b.HasIndex("WorkOrder", "ResultAt");
+                    b.HasIndex("WorkOrderRefId", "ResultAt");
 
-                    b.HasIndex("MachineId", "ResultAt", "Id");
+                    b.HasIndex("MachineRefId", "ResultAt", "Id");
 
-                    b.HasIndex("WorkOrder", "ProcessType", "ResultAt", "Id");
+                    b.HasIndex("WorkOrderRefId", "ProcessType", "ResultAt", "Id");
 
-                    b.HasIndex("ProcessType", "OperationCode", "WorkOrder", "SerialNumber", "AttemptNo")
+                    b.HasIndex("ProcessType", "OperationCode", "WorkOrderRefId", "SerialNumber", "AttemptNo")
                         .IsUnique();
 
                     b.ToTable("production_result_events", (string)null);
@@ -986,44 +998,30 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
-                    b.Property<int>("AttemptNo")
-                        .HasColumnType("integer");
-
-                    b.Property<string>("MachineId")
-                        .IsRequired()
-                        .HasColumnType("text");
-
                     b.Property<string>("OperationCode")
                         .IsRequired()
                         .HasColumnType("text");
 
-                    b.Property<string>("ProcessType")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<short>("ProcessType")
+                        .HasColumnType("smallint");
 
                     b.Property<long>("ProductionResultEventId")
                         .HasColumnType("bigint");
-
-                    b.Property<string>("Result")
-                        .IsRequired()
-                        .HasColumnType("text");
-
-                    b.Property<DateTimeOffset>("ResultAt")
-                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("SerialNumber")
                         .IsRequired()
                         .HasColumnType("text");
 
-                    b.Property<string>("WorkOrder")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<long>("WorkOrderRefId")
+                        .HasColumnType("bigint");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("MachineId", "ResultAt");
+                    b.HasIndex("ProductionResultEventId");
 
-                    b.HasIndex("ProcessType", "OperationCode", "WorkOrder", "SerialNumber")
+                    b.HasIndex("WorkOrderRefId", "ProcessType", "OperationCode");
+
+                    b.HasIndex("ProcessType", "OperationCode", "WorkOrderRefId", "SerialNumber")
                         .IsUnique();
 
                     b.ToTable("serial_latest_results", (string)null);
@@ -1037,23 +1035,11 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
-                    b.Property<int>("ActualQty")
-                        .HasColumnType("integer");
-
                     b.Property<DateTimeOffset?>("CompletedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
-
-                    b.Property<int>("CurrentFailQty")
-                        .HasColumnType("integer");
-
-                    b.Property<int>("CurrentPassQty")
-                        .HasColumnType("integer");
-
-                    b.Property<int>("FailAttemptQty")
-                        .HasColumnType("integer");
 
                     b.Property<DateTimeOffset?>("FirstResultAt")
                         .HasColumnType("timestamp with time zone");
@@ -1065,15 +1051,11 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
-                    b.Property<int>("PassAttemptQty")
-                        .HasColumnType("integer");
-
                     b.Property<DateTimeOffset?>("PurgeAfter")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("Status")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<short>("Status")
+                        .HasColumnType("smallint");
 
                     b.Property<int>("TargetQty")
                         .HasColumnType("integer");
@@ -1097,11 +1079,11 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
             modelBuilder.Entity("RotorMonitor.Api.Domain.WorkOrderGroup", b =>
                 {
-                    b.Property<string>("WorkOrder")
-                        .HasColumnType("text");
+                    b.Property<long>("WorkOrderRefId")
+                        .HasColumnType("bigint");
 
-                    b.Property<string>("ProcessType")
-                        .HasColumnType("text");
+                    b.Property<short>("ProcessType")
+                        .HasColumnType("smallint");
 
                     b.Property<string>("GroupName")
                         .HasColumnType("text");
@@ -1118,7 +1100,7 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<DateTimeOffset?>("MesSyncedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.HasKey("WorkOrder", "ProcessType", "GroupName");
+                    b.HasKey("WorkOrderRefId", "ProcessType", "GroupName");
 
                     b.HasIndex("MesAttemptedAt");
 
@@ -1127,29 +1109,34 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
             modelBuilder.Entity("RotorMonitor.Api.Domain.WorkOrderGroupMachine", b =>
                 {
-                    b.Property<string>("WorkOrder")
-                        .HasColumnType("text");
+                    b.Property<long>("WorkOrderRefId")
+                        .HasColumnType("bigint");
 
-                    b.Property<string>("ProcessType")
-                        .HasColumnType("text");
+                    b.Property<short>("ProcessType")
+                        .HasColumnType("smallint");
 
                     b.Property<string>("GroupName")
                         .HasColumnType("text");
 
-                    b.Property<string>("MachineId")
-                        .HasColumnType("text");
+                    b.Property<long>("MachineRefId")
+                        .HasColumnType("bigint");
 
                     b.Property<long>("LastEventId")
                         .HasColumnType("bigint");
 
-                    b.Property<string>("MachineName")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<long?>("LastEventRefId")
+                        .HasColumnType("bigint");
 
                     b.Property<int>("PassQty")
                         .HasColumnType("integer");
 
-                    b.HasKey("WorkOrder", "ProcessType", "GroupName", "MachineId");
+                    b.HasKey("WorkOrderRefId", "ProcessType", "GroupName", "MachineRefId");
+
+                    b.HasIndex("LastEventRefId");
+
+                    b.HasIndex("MachineRefId");
+
+                    b.HasIndex("WorkOrderRefId", "MachineRefId", "ProcessType");
 
                     b.ToTable("work_order_group_machines", (string)null);
                 });
@@ -1173,14 +1160,16 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
 
-                    b.Property<string>("CompletionSource")
-                        .HasMaxLength(40)
-                        .HasColumnType("character varying(40)");
+                    b.Property<short?>("CompletionSource")
+                        .HasColumnType("smallint");
 
                     b.Property<int>("CurrentFailQty")
                         .HasColumnType("integer");
 
                     b.Property<int>("CurrentPassQty")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("CurrentTestFailQty")
                         .HasColumnType("integer");
 
                     b.Property<int>("FailAttemptQty")
@@ -1213,23 +1202,23 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<int>("PassAttemptQty")
                         .HasColumnType("integer");
 
-                    b.Property<string>("ProcessType")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<short>("ProcessType")
+                        .HasColumnType("smallint");
 
                     b.Property<DateTimeOffset?>("PurgeAfter")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("Status")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<short>("Status")
+                        .HasColumnType("smallint");
+
+                    b.Property<int>("TestFailAttemptQty")
+                        .HasColumnType("integer");
 
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("WorkOrder")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<long>("WorkOrderRefId")
+                        .HasColumnType("bigint");
 
                     b.HasKey("Id");
 
@@ -1237,7 +1226,7 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     b.HasIndex("Status", "PurgeAfter");
 
-                    b.HasIndex("WorkOrder", "ProcessType", "OperationCode")
+                    b.HasIndex("WorkOrderRefId", "ProcessType", "OperationCode")
                         .IsUnique();
 
                     b.ToTable("work_order_process_summaries", (string)null);
@@ -1265,9 +1254,8 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
-                    b.Property<string>("MachineId")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<long>("MachineRefId")
+                        .HasColumnType("bigint");
 
                     b.Property<long>("ResultCount")
                         .HasColumnType("bigint");
@@ -1279,53 +1267,21 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("WorkOrder")
-                        .IsRequired()
-                        .HasColumnType("text");
+                    b.Property<long>("WorkOrderRefId")
+                        .HasColumnType("bigint");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("WorkOrder", "FirstResultAt", "LastResultAt");
+                    b.HasIndex("MachineRefId");
 
-                    b.HasIndex("WorkOrder", "GroupName", "StationName", "LineName", "MachineId")
+                    b.HasIndex("WorkOrderRefId", "FirstResultAt", "LastResultAt");
+
+                    b.HasIndex("WorkOrderRefId", "MachineRefId", "FirstResultAt", "LastResultAt");
+
+                    b.HasIndex("WorkOrderRefId", "GroupName", "StationName", "LineName", "MachineRefId")
                         .IsUnique();
 
                     b.ToTable("work_order_production_scopes", (string)null);
-                });
-
-            modelBuilder.Entity("RotorMonitor.Api.Domain.WorkOrderShiftSummary", b =>
-                {
-                    b.Property<long>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("bigint");
-
-                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
-
-                    b.Property<int>("FailAttempts")
-                        .HasColumnType("integer");
-
-                    b.Property<int>("PassAttempts")
-                        .HasColumnType("integer");
-
-                    b.Property<string>("Shift")
-                        .IsRequired()
-                        .HasColumnType("text");
-
-                    b.Property<DateTimeOffset>("UpdatedAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("WorkOrder")
-                        .IsRequired()
-                        .HasColumnType("text");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("WorkOrder");
-
-                    b.HasIndex("WorkOrder", "Shift")
-                        .IsUnique();
-
-                    b.ToTable("work_order_shift_summaries", (string)null);
                 });
 
             modelBuilder.Entity("RotorMonitor.Api.Domain.BalanceResultDetail", b =>
@@ -1339,6 +1295,77 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Navigation("ProductionResultEvent");
                 });
 
+            modelBuilder.Entity("RotorMonitor.Api.Domain.MachineActivityEvent", b =>
+                {
+                    b.HasOne("RotorMonitor.Api.Domain.Machine", null)
+                        .WithMany()
+                        .HasForeignKey("MachineRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RotorMonitor.Api.Domain.WorkOrder", null)
+                        .WithMany()
+                        .HasForeignKey("PreviousWorkOrderRefId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("RotorMonitor.Api.Domain.ProductionResultEvent", null)
+                        .WithMany()
+                        .HasForeignKey("SourceResultEventRefId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("RotorMonitor.Api.Domain.WorkOrder", null)
+                        .WithMany()
+                        .HasForeignKey("WorkOrderRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.MachineProcessChange", b =>
+                {
+                    b.HasOne("RotorMonitor.Api.Domain.Machine", null)
+                        .WithMany()
+                        .HasForeignKey("MachineRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.MachineProcessState", b =>
+                {
+                    b.HasOne("RotorMonitor.Api.Domain.WorkOrder", "CurrentWorkOrderRecord")
+                        .WithMany()
+                        .HasForeignKey("CurrentWorkOrderRefId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("RotorMonitor.Api.Domain.Machine", "Machine")
+                        .WithMany()
+                        .HasForeignKey("MachineRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("CurrentWorkOrderRecord");
+
+                    b.Navigation("Machine");
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.MachineProductionRun", b =>
+                {
+                    b.HasOne("RotorMonitor.Api.Domain.Machine", "Machine")
+                        .WithMany()
+                        .HasForeignKey("MachineRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RotorMonitor.Api.Domain.WorkOrder", "WorkOrderRecord")
+                        .WithMany()
+                        .HasForeignKey("WorkOrderRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Machine");
+
+                    b.Navigation("WorkOrderRecord");
+                });
+
             modelBuilder.Entity("RotorMonitor.Api.Domain.MachineProductionRunOperator", b =>
                 {
                     b.HasOne("RotorMonitor.Api.Domain.MachineProductionRun", null)
@@ -1348,13 +1375,221 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("RotorMonitor.Api.Domain.MachineState", b =>
+                {
+                    b.HasOne("RotorMonitor.Api.Domain.WorkOrder", "CurrentWorkOrderRecord")
+                        .WithMany()
+                        .HasForeignKey("CurrentWorkOrderRefId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("RotorMonitor.Api.Domain.Machine", "Machine")
+                        .WithMany()
+                        .HasForeignKey("MachineRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("CurrentWorkOrderRecord");
+
+                    b.Navigation("Machine");
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.MachineStatusEvent", b =>
+                {
+                    b.HasOne("RotorMonitor.Api.Domain.Machine", null)
+                        .WithMany()
+                        .HasForeignKey("MachineRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.ProductionDailySummary", b =>
+                {
+                    b.HasOne("RotorMonitor.Api.Domain.Machine", "Machine")
+                        .WithMany()
+                        .HasForeignKey("MachineRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RotorMonitor.Api.Domain.WorkOrder", "WorkOrderRecord")
+                        .WithMany()
+                        .HasForeignKey("WorkOrderRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Machine");
+
+                    b.Navigation("WorkOrderRecord");
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.ProductionHourlySummary", b =>
+                {
+                    b.HasOne("RotorMonitor.Api.Domain.Machine", "Machine")
+                        .WithMany()
+                        .HasForeignKey("MachineRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RotorMonitor.Api.Domain.WorkOrder", "WorkOrderRecord")
+                        .WithMany()
+                        .HasForeignKey("WorkOrderRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Machine");
+
+                    b.Navigation("WorkOrderRecord");
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.ProductionIssue", b =>
+                {
+                    b.HasOne("RotorMonitor.Api.Domain.ProductionResultEvent", null)
+                        .WithMany()
+                        .HasForeignKey("CorrectionEventRefId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("RotorMonitor.Api.Domain.WorkOrder", null)
+                        .WithMany()
+                        .HasForeignKey("CorrectionWorkOrderRefId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("RotorMonitor.Api.Domain.ProductionResultEvent", null)
+                        .WithMany()
+                        .HasForeignKey("LastEventRefId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("RotorMonitor.Api.Domain.Machine", null)
+                        .WithMany()
+                        .HasForeignKey("MachineRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RotorMonitor.Api.Domain.WorkOrder", null)
+                        .WithMany()
+                        .HasForeignKey("WorkOrderRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("RotorMonitor.Api.Domain.ProductionIssueAction", b =>
                 {
+                    b.HasOne("RotorMonitor.Api.Domain.ProductionResultEvent", null)
+                        .WithMany()
+                        .HasForeignKey("EventRefId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("RotorMonitor.Api.Domain.ProductionIssue", null)
                         .WithMany()
                         .HasForeignKey("ProductionIssueId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.HasOne("RotorMonitor.Api.Domain.WorkOrder", null)
+                        .WithMany()
+                        .HasForeignKey("WorkOrderRefId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.ProductionResultEvent", b =>
+                {
+                    b.HasOne("RotorMonitor.Api.Domain.Machine", "Machine")
+                        .WithMany()
+                        .HasForeignKey("MachineRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RotorMonitor.Api.Domain.WorkOrder", "WorkOrderRecord")
+                        .WithMany()
+                        .HasForeignKey("WorkOrderRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Machine");
+
+                    b.Navigation("WorkOrderRecord");
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.SerialLatestResult", b =>
+                {
+                    b.HasOne("RotorMonitor.Api.Domain.ProductionResultEvent", "ProductionResultEvent")
+                        .WithMany()
+                        .HasForeignKey("ProductionResultEventId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RotorMonitor.Api.Domain.WorkOrder", "WorkOrderRecord")
+                        .WithMany()
+                        .HasForeignKey("WorkOrderRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("ProductionResultEvent");
+
+                    b.Navigation("WorkOrderRecord");
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.WorkOrderGroup", b =>
+                {
+                    b.HasOne("RotorMonitor.Api.Domain.WorkOrder", "WorkOrderRecord")
+                        .WithMany()
+                        .HasForeignKey("WorkOrderRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("WorkOrderRecord");
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.WorkOrderGroupMachine", b =>
+                {
+                    b.HasOne("RotorMonitor.Api.Domain.ProductionResultEvent", null)
+                        .WithMany()
+                        .HasForeignKey("LastEventRefId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("RotorMonitor.Api.Domain.Machine", "Machine")
+                        .WithMany()
+                        .HasForeignKey("MachineRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RotorMonitor.Api.Domain.WorkOrder", "WorkOrderRecord")
+                        .WithMany()
+                        .HasForeignKey("WorkOrderRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Machine");
+
+                    b.Navigation("WorkOrderRecord");
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.WorkOrderProcessSummary", b =>
+                {
+                    b.HasOne("RotorMonitor.Api.Domain.WorkOrder", "WorkOrderRecord")
+                        .WithMany()
+                        .HasForeignKey("WorkOrderRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("WorkOrderRecord");
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.WorkOrderProductionScope", b =>
+                {
+                    b.HasOne("RotorMonitor.Api.Domain.Machine", "Machine")
+                        .WithMany()
+                        .HasForeignKey("MachineRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RotorMonitor.Api.Domain.WorkOrder", "WorkOrderRecord")
+                        .WithMany()
+                        .HasForeignKey("WorkOrderRefId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Machine");
+
+                    b.Navigation("WorkOrderRecord");
                 });
 
             modelBuilder.Entity("RotorMonitor.Api.Domain.ProductionResultEvent", b =>

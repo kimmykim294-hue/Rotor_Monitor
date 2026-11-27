@@ -20,11 +20,11 @@ header{background:#fff;border-color:#d4dfdb}
 .factory-title h1{font:700 30px/1.25 'Instrument Sans',sans-serif;margin:6px 0}
 .factory-title p{font-size:14px;color:#5c6e66;margin:0}
 .data-status-label{font-size:12px;font-weight:700;padding:7px 10px;background:#e0e8e4;border:1px solid #cad9d1;border-radius:5px;white-space:nowrap;color:#4e6458}
-.floor-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-bottom:20px}
-.floor-kpis article{background:white;border:1px solid #cddbd5;border-radius:9px;padding:21px;min-width:0}
+.floor-kpis{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:10px;margin-bottom:20px}
+.floor-kpis article{background:white;border:1px solid #cddbd5;border-radius:9px;padding:17px 18px;min-width:0}
 .floor-kpis article.primary{background:#204d3e;color:white;border-color:#204d3e}
-.floor-kpis article>span{font-size:15px;font-weight:600}
-.floor-kpis strong{display:block;font-size:clamp(28px,2.6vw,42px);line-height:1.2;letter-spacing:-1px;font-variant-numeric:tabular-nums;margin:12px 0;white-space:nowrap;max-width:100%}
+.floor-kpis article>span{font-size:14px;font-weight:600}
+.floor-kpis strong{display:block;font-size:clamp(27px,2.2vw,38px);line-height:1.2;letter-spacing:-1px;font-variant-numeric:tabular-nums;margin:10px 0;white-space:nowrap;max-width:100%}
 .floor-kpis strong small{font-size:clamp(12px,1vw,15px);font-weight:500;letter-spacing:0;margin-left:6px}
 .floor-kpis p{font-size:12px;color:#63766d;margin:0;line-height:1.5}
 .floor-kpis .primary p{color:#cbdfd4}
@@ -426,3 +426,47 @@ button:focus-visible{outline:3px solid #2d9374;outline-offset:3px}
 .record-identity .output.test-fail{color:#fff!important;background:#b97714!important;border-color:#e1aa54!important}
 .output.test.fail{color:#9a6516!important;background:#fff5df!important;border-color:#e4bd77!important}
 .wo-empty{min-height:340px;background:#fff;border:1px solid #cddbd5;border-radius:9px;display:flex;align-items:center;justify-content:center;flex-direction:column;color:#819188}.wo-empty h2{font-size:18px;color:#3d5549;margin:12px 0 5px}.wo-empty p{font-size:12px;margin:0}
+
+/* Desktop navigation rail: compact by default and expanded on pointer/keyboard focus. */
+@media(min-width:1051px){
+  .sidebar{width:80px;padding:28px 11px;overflow-x:hidden;box-shadow:5px 0 18px #10251e14;transition:width .22s ease,padding .22s ease}
+  .sidebar:hover,.sidebar:focus-within{width:280px;padding-inline:18px}
+  main{margin-left:80px;width:calc(100% - 80px);transition:margin-left .22s ease,width .22s ease}
+  .sidebar:hover+main,.sidebar:focus-within+main{margin-left:280px;width:calc(100% - 280px)}
+  .sidebar:not(:hover):not(:focus-within) .logo{padding-inline:0;justify-content:center}
+  .sidebar:not(:hover):not(:focus-within) .logo span,
+  .sidebar:not(:hover):not(:focus-within) .side-label,
+  .sidebar:not(:hover):not(:focus-within) .system-main span,
+  .sidebar:not(:hover):not(:focus-within) .system-main>.icon,
+  .sidebar:not(:hover):not(:focus-within) .system-submenu button span,
+  .sidebar:not(:hover):not(:focus-within) .system-submenu button em,
+  .sidebar:not(:hover):not(:focus-within) .sidebar-primary-link>strong,
+  .sidebar:not(:hover):not(:focus-within) .user span{display:none}
+  .sidebar:not(:hover):not(:focus-within) .system-main,
+  .sidebar:not(:hover):not(:focus-within) .system-submenu button,
+  .sidebar:not(:hover):not(:focus-within) .sidebar-primary-link,
+  .sidebar:not(:hover):not(:focus-within) .user{justify-content:center}
+  .sidebar:not(:hover):not(:focus-within) .system-main{padding-inline:0}
+  .sidebar:not(:hover):not(:focus-within) .system-group.open .system-main{background:transparent!important;border:0!important;box-shadow:none!important}
+  .sidebar:not(:hover):not(:focus-within) .system-main>b{width:38px;height:38px;flex-basis:38px;border-radius:50%}
+  .sidebar:not(:hover):not(:focus-within) .system-submenu{padding-inline:4px}
+  .sidebar:not(:hover):not(:focus-within) .system-submenu button:before,
+  .sidebar:not(:hover):not(:focus-within) .system-submenu button.active:after{display:none}
+  .sidebar:not(:hover):not(:focus-within) .sidebar-primary-link{width:44px;min-height:44px;margin-inline:auto;padding:0;border:0;border-radius:50%;background:transparent;box-shadow:none}
+  .sidebar:not(:hover):not(:focus-within) .sidebar-primary-link:hover,
+  .sidebar:not(:hover):not(:focus-within) .sidebar-primary-link.active{border:0;background:transparent;box-shadow:none}
+  .sidebar:not(:hover):not(:focus-within) .sidebar-primary-link>span{width:38px;height:38px;flex-basis:38px;border-radius:50%}
+  .sidebar:not(:hover):not(:focus-within) .sidebar-primary-link.active>span{background:#217867;color:#fff;box-shadow:0 3px 9px #071a1435}
+}
+
+.system-submenu button{min-height:44px;height:auto;border:1px solid transparent;transition:background .16s ease,border-color .16s ease,color .16s ease}.submenu-icon{width:29px;height:29px;flex:0 0 29px;display:grid;place-items:center;border-radius:8px;background:#213a33;color:#8fc3ae;font-style:normal;transition:background .16s ease,color .16s ease,transform .16s ease}.submenu-icon>.icon{width:20px;height:20px;color:currentColor!important;stroke-width:2.25}.system-submenu button:hover .submenu-icon{background:#31594b;color:#fff;transform:translateX(1px)}.system-submenu button.active{border-color:#4f8f77;background:linear-gradient(145deg,#236c54,#195340);color:#fff;box-shadow:0 5px 14px #071a1435}.system-submenu button.active .submenu-icon{background:#ffffff18;color:#fff!important;box-shadow:inset 0 0 0 1px #ffffff24}.system-submenu button.active .submenu-icon>.icon{color:#fff!important;filter:drop-shadow(0 1px 2px #08251a80)}
+@media(min-width:1051px){
+  .sidebar:not(:hover):not(:focus-within) .system-group.open{padding-bottom:6px;border-color:transparent;background:transparent}
+  .sidebar:not(:hover):not(:focus-within) .system-submenu{display:grid;justify-items:center;gap:5px;padding:6px 0 2px}
+  .sidebar:not(:hover):not(:focus-within) .system-submenu button{width:38px;min-height:38px;margin:0;padding:0;border:0;border-radius:50%;background:transparent;box-shadow:none}
+  .sidebar:not(:hover):not(:focus-within) .system-submenu .submenu-icon{width:34px;height:34px;flex-basis:34px;border-radius:50%;background:#213a33}
+  .sidebar:not(:hover):not(:focus-within) .system-submenu button:hover{background:transparent;border:0;box-shadow:none}
+  .sidebar:not(:hover):not(:focus-within) .system-submenu button:hover .submenu-icon{background:#31594b;transform:none}
+  .sidebar:not(:hover):not(:focus-within) .system-submenu button.active{background:transparent;border:0;box-shadow:none}
+  .sidebar:not(:hover):not(:focus-within) .system-submenu button.active .submenu-icon{background:#217867;box-shadow:0 3px 9px #071a1435}
+}

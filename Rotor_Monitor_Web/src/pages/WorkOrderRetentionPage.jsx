@@ -2,9 +2,9 @@ import { PageTitle } from '../components/Dashboard.jsx'
 import WorkOrderRetention from '../components/WorkOrderRetention.jsx'
 import { navigate } from '../useRoute.js'
 
-export default function WorkOrderRetentionPage({ system,systemKey }) {
+export default function WorkOrderRetentionPage({ system }) {
   return <>
-    <PageTitle system={system} title="WO Retention" sub="All work orders and their current retention status" showActions={false} back={() => navigate(`/${systemKey}/wo-yield`)}/>
-    <WorkOrderRetention processType={system.processType} onSelect={workOrder => navigate(`/${systemKey}/wo-yield?workOrder=${encodeURIComponent(workOrder)}`)}/>
+    <PageTitle system={system} title="WO Retention" sub="Balance and Insert work orders with their current retention status" showActions={false} back={() => navigate('/wo-yield')}/>
+    <WorkOrderRetention onSelect={workOrder => navigate(`/wo-yield?workOrder=${encodeURIComponent(workOrder)}`)}/>
   </>
 }

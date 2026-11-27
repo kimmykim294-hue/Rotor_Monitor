@@ -6,18 +6,20 @@ import { useState } from 'react'
 
 
 
-function UserAvatar({username,photo}){
+function UserAvatar({username,roles,photo}){
  const [failed,setFailed]=useState(false)
- return <div className="rotor-user-avatar" title={username}>{photo&&!failed?<img src={photo} alt={`${username} profile`} onError={()=>setFailed(true)}/>:username?.slice(0,2).toUpperCase()}</div>
+ const rotorRoles=(roles??[]).filter(role=>String(role).toLowerCase().startsWith('rotor_'))
+ const roleText=rotorRoles.length?rotorRoles.join(', '):'—'
+ return <div className="rotor-user-avatar" title={roleText}>{photo&&!failed?<img src={photo} alt={`${username} profile`} onError={()=>setFailed(true)}/>:username?.slice(0,2).toUpperCase()}</div>
 }
 
-function Sidebar({systemKey,changeSystem,page,setPage,machineCount,username,photo,onLogout}){
+function Sidebar({systemKey,changeSystem,page,setPage,machineCount,username,roles,photo,onLogout}){
  const submenus=[['overview','grid','Overview'],['machines','machine','Machines'],['issues','bell','Production Issues']]
- return <aside className="sidebar"><div className="logo"><div><Icon name="machine"/></div><span><strong>ROTOR</strong><small>TRACE HUB</small></span></div><p className="side-label">PRODUCTION SYSTEMS</p><div className="system-accordion">{Object.entries(systems).map(([k,s])=><section className={'system-group '+(systemKey===k?'open':'')} key={k}><button className="system-main" onClick={()=>changeSystem(k)} aria-expanded={systemKey===k}><b>{s.short}</b><span><strong>{s.name}</strong>{k===systemKey&&machineCount!=null&&<small>{machineCount} machines</small>}</span><Icon name="chev" size={16}/></button>{systemKey===k&&<nav className="system-submenu">{submenus.map(([subKey,icon,label])=><button key={subKey} className={page===subKey?'active':''} onClick={()=>setPage(subKey)}><Icon name={icon}/><span>{label}</span></button>)}</nav>}</section>)}</div>
+ return <aside className="sidebar"><div className="logo"><div><Icon name="machine"/></div><span><strong>ROTOR</strong><small>TRACE HUB</small></span></div><p className="side-label">PRODUCTION SYSTEMS</p><div className="system-accordion">{Object.entries(systems).map(([k,s])=><section className={'system-group '+(systemKey===k?'open':'')} key={k}><button className="system-main" onClick={()=>changeSystem(k)} aria-expanded={systemKey===k}><b>{s.short}</b><span><strong>{s.name}</strong>{k===systemKey&&machineCount!=null&&<small>{machineCount} machines</small>}</span><Icon name="chev" size={16}/></button>{systemKey===k&&<nav className="system-submenu">{submenus.map(([subKey,icon,label])=><button key={subKey} title={label} aria-label={label} className={page===subKey?'active':''} onClick={()=>setPage(subKey)}><i className="submenu-icon"><Icon name={icon} size={19}/></i><span>{label}</span></button>)}</nav>}</section>)}</div>
  <button type="button" className={`sidebar-primary-link ${page==='wo-yield'?'active':''}`} onClick={()=>setPage('wo-yield')}><span><Icon name="list" size={19}/></span><strong>WO Yield</strong></button>
- <div className="user"><UserAvatar key={photo} username={username} photo={photo}/><span><strong>{username}</strong><button type="button" className="logout-button" onClick={onLogout}>Sign out</button></span></div></aside>
+ <div className="user"><UserAvatar key={photo} username={username} roles={roles} photo={photo}/><span><strong>{username}</strong><button type="button" className="logout-button" onClick={onLogout}>Sign out</button></span></div></aside>
 }
-function Topbar({system,connected,username,photo}){return <header><div className="crumb"><span>Rotor Traceability</span><Icon name="chev" size={13}/><b>{system.name}</b></div><div className="head-actions"><span className={'live '+(connected===false?'disconnected':'')}><i/>{connected===false?'RECONNECTING':connected===null?'API':'LIVE'}</span><span className="date">{new Date().toLocaleString('en-GB',{timeZone:'Asia/Bangkok',dateStyle:'medium',timeStyle:'short'})}</span><UserAvatar key={photo} username={username} photo={photo}/></div></header>}
+function Topbar({system,connected,username,roles,photo}){return <header><div className="crumb"><span>Rotor Traceability</span><Icon name="chev" size={13}/><b>{system.name}</b></div><div className="head-actions"><span className={'live '+(connected===false?'disconnected':'')}><i/>{connected===false?'RECONNECTING':connected===null?'API':'LIVE'}</span><span className="date">{new Date().toLocaleString('en-GB',{timeZone:'Asia/Bangkok',dateStyle:'medium',timeStyle:'short'})}</span><UserAvatar key={photo} username={username} roles={roles} photo={photo}/></div></header>}
 
 function PageTitle({system,title,sub,back}){return <div className="page-title"><div>{back&&<button className="back" onClick={back}><Icon name="back" size={18}/></button>}<span><small>{system.name.toUpperCase()}</small><h1>{title}</h1><p>{sub}</p></span></div></div>}
 

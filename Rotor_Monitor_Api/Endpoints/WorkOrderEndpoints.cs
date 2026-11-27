@@ -114,7 +114,7 @@ public static class WorkOrderEndpoints
                         new WorkOrderYieldMachine(x.MachineId, x.PassQty)), cancellationToken);
                     processes.Add(WorkOrderYieldProcess.FromCounts(processType,
                         operations[0].CurrentPassQty, operations[0].CurrentFailQty,
-                        operations[0].CurrentTestFailQty, machines, "PASS_ONLY"));
+                        operations[0].CurrentTestFailQty, order.TargetQty, machines, "PASS_ONLY"));
                     continue;
                 }
                 processes.Add(new(processType, "ARCHIVED_SERIAL_HISTORY"));
@@ -144,7 +144,7 @@ public static class WorkOrderEndpoints
                     cancellationToken);
                 processes.Add(WorkOrderYieldProcess.FromCounts(processType,
                     counts.Sum(x => x.PassQty), counts.Sum(x => x.FailQty), counts.Sum(x => x.TestFailQty),
-                    machines, "FULL"));
+                    order.TargetQty, machines, "FULL"));
             }
         }
         var timedProcesses = processes.Select(process => process with
@@ -191,18 +191,20 @@ public static class WorkOrderEndpoints
 
     private sealed record WorkOrderYieldProcess(string ProcessType, string State,
         int? InputQty = null, int? PassQty = null, int? FailQty = null, int? TestFailQty = null,
-        decimal? YieldPercent = null,
+        decimal? YieldPercent = null, decimal? NgYieldPercent = null,
         WorkOrderYieldMachine[]? Machines = null, string? MachineData = null,
         DateTimeOffset? StartedAt = null, DateTimeOffset? LatestOutputAt = null,
         WorkOrderYieldMesGroup[]? MesGroups = null)
     {
         public static WorkOrderYieldProcess FromCounts(string processType, int passQty, int failQty, int testFailQty,
-            WorkOrderYieldMachine[] machines, string machineData)
+            int targetQty, WorkOrderYieldMachine[] machines, string machineData)
         {
             var inputQty = passQty + failQty + testFailQty;
             return inputQty == 0 ? new(processType, "NO_DATA")
                 : new(processType, "AVAILABLE", inputQty, passQty, failQty, testFailQty,
-                    passQty * 100m / inputQty, machines, machineData);
+                    passQty * 100m / inputQty,
+                    targetQty > 0 ? (inputQty - failQty) * 100m / targetQty : null,
+                    machines, machineData);
         }
     }
 

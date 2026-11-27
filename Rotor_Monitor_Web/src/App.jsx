@@ -33,10 +33,11 @@ export default function App() {
   const [session, setSession] = useState(() => auth.session())
   const [checking, setChecking] = useState(() => !!auth.token())
   const [fetchedPhoto, setFetchedPhoto] = useState('')
+  const [roles, setRoles] = useState([])
   const [authError,setAuthError]=useState('')
   const [authRetry,setAuthRetry]=useState(0)
   useEffect(() => {
-    const changed = () => { const next = auth.session(); setSession(next); setChecking(!!next?.token); setFetchedPhoto('') }
+    const changed = () => { const next = auth.session(); setSession(next); setChecking(!!next?.token); setFetchedPhoto(''); setRoles([]) }
     window.addEventListener('rotor:auth-changed', changed)
     return () => window.removeEventListener('rotor:auth-changed', changed)
   }, [])
@@ -47,7 +48,7 @@ export default function App() {
     const timeout=window.setTimeout(()=>controller.abort(),15000)
     rotorApi.me({signal:controller.signal}).then(profile => {
       if (!profile) throw new Error('Authentication endpoint unavailable')
-      if (active) { setChecking(false);setAuthError('') }
+      if (active) { setRoles(Array.isArray(profile.roles) ? profile.roles : []);setChecking(false);setAuthError('') }
     }).catch(error => {
       if(active) {
         if(error.status===401||error.status===403){auth.clear();setChecking(false)}
@@ -60,10 +61,10 @@ export default function App() {
     return () => { active = false;window.clearTimeout(timeout);controller.abort() }
   }, [session?.token, session?.thumbnailPhoto,authRetry])
   if (checking) return <div className="rotor-login-checking"><span className="rotor-login-mark" aria-hidden="true"><i/></span><p>{authError||'Checking session…'}</p>{authError&&<button onClick={()=>{setAuthError('');setAuthRetry(value=>value+1)}}>Retry</button>}</div>
-  return session?.token ? <DashboardApp username={session.username} photo={photoUrl(session.thumbnailPhoto || fetchedPhoto)} onLogout={() => rotorApi.logout().finally(() => auth.clear())}/> : <LoginPage/>
+  return session?.token ? <DashboardApp username={session.username} roles={roles} photo={photoUrl(session.thumbnailPhoto || fetchedPhoto)} onLogout={() => rotorApi.logout().finally(() => auth.clear())}/> : <LoginPage/>
 }
 
-function DashboardApp({ username, photo, onLogout }) {
+function DashboardApp({ username, roles, photo, onLogout }) {
   const path = useRoute()
   const route = parseRoute(path)
   useEffect(() => {
@@ -74,6 +75,9 @@ function DashboardApp({ username, photo, onLogout }) {
 
   const systemKey = route?.systemKey ?? 'balance'
   const system = systems[systemKey]
+  const globalWorkOrderPage = route?.page === 'wo-yield' || route?.page === 'retention'
+  const navigationSystemKey = globalWorkOrderPage ? '' : systemKey
+  const headerSystem = globalWorkOrderPage ? { ...system, name: 'All Production' } : system
   const [overviewDays, setOverviewDays] = useState(1)
   const [statusNow, setStatusNow] = useState(() => Date.now())
   useEffect(() => {
@@ -123,15 +127,15 @@ function DashboardApp({ username, photo, onLogout }) {
   } else if (route.page === 'machines') {
     content = <Machines key={path} system={system} systemKey={systemKey} machineStates={machineStates} statusNow={statusNow} productionRevision={revision} openMachine={openMachine}/>
   } else if (route.page === 'wo-yield') {
-    content = <WorkOrderYield key={path} systemKey={systemKey}/>
+    content = <WorkOrderYield key={path}/>
   } else if (route.page === 'retention') {
-    content = <WorkOrderRetentionPage system={system} systemKey={systemKey}/>
+    content = <WorkOrderRetentionPage system={headerSystem}/>
   } else {
     content = <TracePage key={path} system={system} systemKey={systemKey} revision={revision} onOpenRecord={openRecord}/>
   }
 
   return <div className="shell" style={{ '--accent': system.accent }}>
-    <Sidebar systemKey={systemKey} machineCount={dashboard.data?.machineStatus?.total} changeSystem={key => navigate(`/${key}/overview`)} page={route?.page === 'retention' ? 'wo-yield' : route?.page} setPage={page => navigate(`/${systemKey}/${page}`)} username={username} photo={photo} onLogout={onLogout}/>
-    <main><Topbar system={system} connected={route?.page === 'overview' ? dashboard.live : connected} username={username} photo={photo}/><div className="workspace">{content}</div></main>
+    <Sidebar systemKey={navigationSystemKey} machineCount={dashboard.data?.machineStatus?.total} changeSystem={key => navigate(`/${key}/overview`)} page={route?.page === 'retention' ? 'wo-yield' : route?.page} setPage={page => navigate(page === 'wo-yield' ? '/wo-yield' : `/${systemKey}/${page}`)} username={username} roles={roles} photo={photo} onLogout={onLogout}/>
+    <main><Topbar system={headerSystem} connected={route?.page === 'overview' ? dashboard.live : connected} username={username} roles={roles} photo={photo}/><div className="workspace">{content}</div></main>
   </div>
 }

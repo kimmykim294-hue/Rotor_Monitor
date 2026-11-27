@@ -23,6 +23,20 @@ async function request(path, options) {
   return response.json()
 }
 
+async function download(path, options) {
+  const requestToken = auth.token()
+  const response = await fetch(`${apiBaseUrl}${path}`, {
+    ...options,
+    headers: { ...(requestToken ? { Authorization: `Bearer ${requestToken}` } : {}), ...options?.headers },
+    credentials: 'include',
+  })
+  if (!response.ok) {
+    const problem = await response.json().catch(() => null)
+    throw new Error(problem?.error || problem?.title || `Export failed (${response.status})`)
+  }
+  return { blob: await response.blob(), disposition: response.headers.get('Content-Disposition') }
+}
+
 function queryString(values) {
   const query = new URLSearchParams()
   Object.entries(values || {}).forEach(([key, value]) => {
@@ -65,6 +79,7 @@ export const rotorApi = {
   machineDashboard: (machineId, filters, options) => request(`/machines/${encodeURIComponent(machineId)}/dashboard${queryString(filters)}`, options),
   machineParameterTrend: (machineId, filters, options) => request(`/machines/${encodeURIComponent(machineId)}/parameter-trend${queryString(filters)}`, options),
   machineResults: (machineId, filters, options) => request(`/machines/${encodeURIComponent(machineId)}/results${queryString(filters)}`, options),
+  exportMachineResults: (machineId, filters, options) => download(`/machines/${encodeURIComponent(machineId)}/results/export${queryString(filters)}`, options),
   machineProductionHistory: (machineId, filters) => request(`/machines/${encodeURIComponent(machineId)}/production-history${queryString(filters)}`),
   machineActivityTimeline: (machineId, filters, options) => request(`/machines/${encodeURIComponent(machineId)}/activity-timeline${queryString(filters)}`, options),
   workOrderYield: (workOrder, options) => request(`/work-orders/${encodeURIComponent(workOrder)}/yield`, options),

@@ -39,10 +39,10 @@ function MachineBreakdown({ result, workOrder, processType }) {
       <div><small>MACHINE PERFORMANCE</small><h3>Production by machine</h3></div>
       <span>{machines.length} {machines.length === 1 ? 'machine' : 'machines'}</span>
     </div>
-    {passOnly && <p>Archived records retain PASS counts by machine. Total Test, FAIL and TEST FAIL counts are unavailable.</p>}
+    {passOnly && <p>Archived records retain PASS counts by machine. Total Test, Material Fail and TEST FAIL counts are unavailable.</p>}
     <div className="wo-yield-machine-list">
       <div className="wo-yield-machine-columns"><span>Machine</span><span>Group</span><span>Total Test</span>
-        <span>PASS</span><span>FAIL</span><span>TEST FAIL</span><span>Yield</span><span>Details</span></div>
+        <span>PASS</span><span>Material Fail</span><span>TEST FAIL</span><span>Yield</span><span>Details</span></div>
       {machines.map(machine => {
       const yieldRate = machine.inputQty > 0 ? machine.passQty / machine.inputQty * 100 : null
       return <article className="wo-yield-machine-row" key={machine.machineId}>
@@ -54,7 +54,7 @@ function MachineBreakdown({ result, workOrder, processType }) {
           {machine.groupNames?.length ? machine.groupNames.join(', ') : '—'}</span>
         <span data-label="Total Test">{formatQty(machine.inputQty)}</span>
         <strong data-label="PASS" className="wo-yield-pass">{formatQty(machine.passQty)}</strong>
-        <strong data-label="FAIL" className="wo-yield-fail">{formatQty(machine.failQty)}</strong>
+        <strong data-label="Material Fail" className="wo-yield-fail">{formatQty(machine.failQty)}</strong>
         <strong data-label="TEST FAIL" className="wo-yield-test-fail">{formatQty(machine.testFailQty)}</strong>
         <strong data-label="Yield" className="wo-yield-machine-rate">
           {yieldRate == null ? '—' : percent.format(yieldRate) + '%'}</strong>
@@ -75,8 +75,10 @@ function YieldSummary({ title, result, workOrder, onSynced }) {
   const [syncing, setSyncing] = useState(false)
   const [syncMessage, setSyncMessage] = useState(null)
   const available = result?.state === 'AVAILABLE'
+  const yieldShare = available ? Math.min(Math.max(result.yieldPercent ?? 0, 0), 100) : 0
+  const ngYieldShare = available ? Math.min(Math.max(result.ngYieldPercent ?? 0, 0), 100) : 0
   const metrics = [['Total Test', result?.inputQty], ['PASS', result?.passQty, 'pass'],
-    ['FAIL', result?.failQty, 'fail'], ['TEST FAIL', result?.testFailQty, 'test-fail'],
+    ['Material Fail', result?.failQty, 'fail'], ['TEST FAIL', result?.testFailQty, 'test-fail'],
     ['Machines', result?.machines?.length]]
   async function syncMes() {
     if (syncing) return
@@ -104,11 +106,19 @@ function YieldSummary({ title, result, workOrder, onSynced }) {
     <div className="wo-yield-process-heading"><h2>{title}</h2>
       <span>{available ? 'Production data available' : 'No production data'}</span></div>
     <div className="wo-yield-summary-main">
+      <div className="wo-yield-rates">
       <div className={`wo-yield-rate ${available ? 'has-results' : ''}`}
-        style={{ '--yield-share': `${available ? result.yieldPercent : 0}%` }}>
-        <div><span>Yield rate</span>
+        style={{ '--yield-share': `${yieldShare}%` }}>
+        <div><span>Test Yield</span>
           <strong>{available ? percent.format(result.yieldPercent) + '%' : '—'}</strong>
         </div>
+      </div>
+      <div className={`wo-yield-rate wo-yield-ng-rate ${result?.ngYieldPercent != null ? 'has-results' : ''}`}
+        style={{ '--yield-share': `${ngYieldShare}%` }}>
+        <div><span>Pass Yield</span>
+          <strong>{result?.ngYieldPercent != null ? percent.format(result.ngYieldPercent) + '%' : '—'}</strong>
+        </div>
+      </div>
       </div>
       <dl className="wo-yield-summary-metrics">{metrics.map(([label, count, kind]) => <div key={label}>
         <dt>{kind && <i className={`wo-yield-dot ${kind}`} aria-hidden="true"/>}{label}</dt>
@@ -157,7 +167,7 @@ function ProcessDetails({ title, result, workOrder, processType }) {
   </section>
 }
 
-export default function WorkOrderYield({ systemKey }) {
+export default function WorkOrderYield() {
   const workOrder = new URLSearchParams(window.location.search).get('workOrder')?.trim() ?? ''
   const [draft, setDraft] = useState(workOrder)
   const { data, loading, error, reload } = useApiResource(
@@ -184,14 +194,14 @@ export default function WorkOrderYield({ systemKey }) {
       if (!loading) reload()
       return
     }
-    navigate(`/${systemKey}/wo-yield?${new URLSearchParams({ workOrder: value })}`)
+    navigate(`/wo-yield?${new URLSearchParams({ workOrder: value })}`)
   }
 
   return <section className="wo-yield">
     <div className="wo-yield-title-row"><div className="page-title"><div><span><h1>WO Yield</h1>
       <p>Compare Balance and Insert results for the same work order.</p>
     </span></div></div><button type="button" className="retention-open"
-      onClick={() => navigate(`/${systemKey}/retention`)}>WO Retention</button></div>
+      onClick={() => navigate('/retention')}>WO Retention</button></div>
     <form className="wo-yield-search" onSubmit={search} role="search">
       <label htmlFor="wo-yield-search">Work order</label>
       <div><input id="wo-yield-search" value={draft} maxLength={100}
@@ -209,6 +219,9 @@ export default function WorkOrderYield({ systemKey }) {
       </section>
       <div className="wo-yield-definition">Yield uses one latest result per serial within each process.
         <span>PASS ÷ tested pieces × 100</span></div>
+      <div className="wo-yield-definition wo-yield-ng-definition">
+        <span>Pass Yield = (Total Test − Material Fail) ÷ Target × 100</span>
+      </div>
       <div className="wo-yield-summary-grid">
         {processes.map(({ type, title }) => <YieldSummary key={type} title={title}
           workOrder={data.workOrder} onSynced={reload}

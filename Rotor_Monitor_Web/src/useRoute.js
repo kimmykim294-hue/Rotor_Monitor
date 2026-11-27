@@ -24,8 +24,10 @@ export function useRoute() {
 }
 export function parseRoute(path) {
   path=path.split('?')[0]
+  if(/^\/wo-yield\/?$/.test(path))return {systemKey:null,page:'wo-yield',id:null}
+  if(/^\/retention\/?$/.test(path))return {systemKey:null,page:'retention',id:null}
   const retention=/^\/(balance|magnet)\/retention\/?$/.exec(path)
-  if(retention)return {systemKey:retention[1],page:'retention',id:null}
+  if(retention)return {systemKey:null,page:'retention',id:null}
   const pageMatch = /^\/(balance|magnet)\/(overview|machines|wo-yield|trace|issues)\/?$/.exec(path)
   const machineMatch = /^\/(balance|magnet)\/machine\/([^/]+)\/?$/.exec(path)
   const machineHistoryMatch = /^\/(balance|magnet)\/machine\/([^/]+)\/production-history\/?$/.exec(path)
@@ -37,6 +39,6 @@ export function parseRoute(path) {
     if (machineHistoryMatch) return { systemKey: machineHistoryMatch[1], page: 'machine-history', id: decodeURIComponent(machineHistoryMatch[2]) }
     if (machineResultsMatch) return { systemKey: machineResultsMatch[1], page: 'machine-results', id: decodeURIComponent(machineResultsMatch[2]) }
     if (machineMatch) return { systemKey: machineMatch[1], page: 'machine', id: decodeURIComponent(machineMatch[2]) }
-    return { systemKey: pageMatch[1], page: pageMatch[2], id: null }
+    return { systemKey: pageMatch[2] === 'wo-yield' ? null : pageMatch[1], page: pageMatch[2], id: null }
   } catch { return null }
 }

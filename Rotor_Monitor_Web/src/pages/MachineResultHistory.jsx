@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { usePageState } from '../hooks/usePageState.js'
 import { Icon, LogTable, PageTitle } from '../components/Dashboard.jsx'
 import { rotorApi, toLogRow } from '../api/rotorApi.js'
@@ -18,6 +19,8 @@ export default function MachineResultHistory({ machineId, system, systemKey, goB
   const [cursors, setCursors] = usePageState('pages/MachineResultHistory.jsx:cursors', [null])
   const [draftSearch, setDraftSearch] = usePageState('pages/MachineResultHistory.jsx:draftSearch', '')
   const [search, setSearch] = usePageState('pages/MachineResultHistory.jsx:search', '')
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState(null)
   const period = lockedWorkOrder ? null : utcPeriod(days)
   const resource = useApiResource(options => rotorApi.machineResults(machineId, {
     page: 1,
@@ -51,6 +54,32 @@ export default function MachineResultHistory({ machineId, system, systemKey, goB
     setPage(value => value + 1)
   }
 
+  async function exportExcel() {
+    if (!lockedWorkOrder || exporting) return
+    setExporting(true)
+    setExportError(null)
+    try {
+      const file = await rotorApi.exportMachineResults(machineId, {
+        workOrder: lockedWorkOrder,
+        processType: system.processType,
+      })
+      const match = file.disposition?.match(/filename\*?=(?:UTF-8''|\")?([^\";]+)/i)
+      const fileName = match ? decodeURIComponent(match[1].replace(/\"$/, '')) : `${machineId}_${lockedWorkOrder}_results.xlsx`
+      const url = URL.createObjectURL(file.blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = fileName
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+    } catch (error) {
+      setExportError(error.message)
+    } finally {
+      setExporting(false)
+    }
+  }
+
   return <>
     <PageTitle system={system} title="Machine Traceability Log"
       sub={`${machineId} · ${lockedWorkOrder ? `WO ${lockedWorkOrder}` : 'Production result history'}`}
@@ -59,7 +88,8 @@ export default function MachineResultHistory({ machineId, system, systemKey, goB
       <p>Showing retained results from this machine for WO {lockedWorkOrder} only.</p></div></section>
       : <section className="overview-period machine-period"><div><strong>Result period</strong><p>{period.from.slice(0, 10)} — {period.to.slice(0, 10)}</p></div><div role="group" aria-label="Result history period">{[[1, 'Today'], [7, 'Last 7 days'], [30, 'Last 30 days']].map(([value, label]) => <button key={value} aria-pressed={days === value} onClick={() => changePeriod(value)}>{label}</button>)}</div></section>}
     <section className="panel full-log machine-result-history">
-      <form className="log-toolbar" onSubmit={submitSearch}><label><Icon name="search" size={17}/><input value={draftSearch} onChange={event => setDraftSearch(event.target.value)} placeholder={lockedWorkOrder ? 'Search serial number in this WO...' : 'Search serial number or work order...'}/></label><button type="submit">Search</button>{search && <button type="button" onClick={() => { setDraftSearch(''); setSearch(''); setPage(1); setCursors([null]) }}>Clear</button>}</form>
+      <form className="log-toolbar" onSubmit={submitSearch}><label><Icon name="search" size={17}/><input value={draftSearch} onChange={event => setDraftSearch(event.target.value)} placeholder={lockedWorkOrder ? 'Search serial number in this WO...' : 'Search serial number or work order...'}/></label><button type="submit">Search</button>{search && <button type="button" onClick={() => { setDraftSearch(''); setSearch(''); setPage(1); setCursors([null]) }}>Clear</button>}{lockedWorkOrder && <button className="export-excel-button" type="button" disabled={exporting} onClick={exportExcel}><Icon name="download" size={16}/>{exporting ? 'Exporting…' : 'Export Excel'}</button>}</form>
+      {exportError && <div className="api-inline-error">Could not export results. {exportError}</div>}
       {resource.error && <div className="api-inline-error">{resource.error}</div>}
       {resource.loading ? <div className="api-loading">Loading traceability history...</div> : rows.length ? <LogTable rows={rows} detailed onOpenRecord={eventId => navigate(`/${systemKey}/record/${eventId}`)}/> : <div className="api-loading">{lockedWorkOrder ? `No retained results found for WO ${lockedWorkOrder} on this machine` : 'No results found for this period'}</div>}
       <div className="api-pagination"><span aria-live="polite">{resource.loading ? 'Loading records…' : `Showing ${rows.length ? (page - 1) * 20 + 1 : 0}–${rows.length ? (page - 1) * 20 + rows.length : 0}${resource.data?.total != null ? ` of ${resource.data.total.toLocaleString()}` : ''} records`}</span><span>Page <b>{page}</b>{resource.data?.totalPages != null && <> of <b>{Math.max(1, resource.data.totalPages)}</b></>}</span><button disabled={resource.loading || page <= 1} onClick={() => setPage(value => value - 1)}>Previous</button><button disabled={resource.loading || !resource.data?.hasMore} onClick={nextPage}>Next</button></div>

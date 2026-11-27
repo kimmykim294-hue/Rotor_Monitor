@@ -55,6 +55,8 @@ public static class WorkOrderEndpoints
                     x.Status,
                     x.CompletedAt,
                     x.PurgeAfter,
+                    x.DetailRetentionStartedAt,
+                    x.DetailRetentionCompletedAt,
                     x.CompletionSource
                 }).ToListAsync(cancellationToken);
             return Results.Ok(new { items, total, page = currentPage, pageSize, totalPages, active, waiting, archived, serverTime = clock.GetUtcNow() });
@@ -129,14 +131,24 @@ public static class WorkOrderEndpoints
                         other.SerialNumber == x.SerialNumber &&
                         (other.ProductionResultEvent.ResultAt > x.ProductionResultEvent.ResultAt || (other.ProductionResultEvent.ResultAt == x.ProductionResultEvent.ResultAt &&
                             other.ProductionResultEventId > x.ProductionResultEventId))));
-                var counts = await selected.GroupBy(x => x.ProductionResultEvent.Machine!.MachineId)
+                // Join scalar result columns explicitly before grouping. Navigation
+                // aggregates otherwise become repeated correlated SQL subqueries.
+                var resultRows = from pointer in selected
+                    join result in db.ProductionResultEvents.AsNoTracking().Where(x =>
+                        x.WorkOrderRefId == order.Id && x.ProcessType == processType)
+                        on pointer.ProductionResultEventId equals result.Id
+                    select new { result.MachineRefId, result.Result };
+                var totals = resultRows.GroupBy(x => x.MachineRefId)
                     .Select(g => new
                     {
-                        MachineId = g.Key,
-                        PassQty = g.Count(x => x.ProductionResultEvent.Result == "PASS"),
-                        FailQty = g.Count(x => x.ProductionResultEvent.Result == "FAIL")
-                        ,TestFailQty = g.Count(x => x.ProductionResultEvent.Result == "NG")
-                    })
+                        MachineRefId = g.Key,
+                        PassQty = g.Sum(x => x.Result == "PASS" ? 1 : 0),
+                        FailQty = g.Sum(x => x.Result == "FAIL" ? 1 : 0),
+                        TestFailQty = g.Sum(x => x.Result == "NG" ? 1 : 0)
+                    });
+                var counts = await (from total in totals
+                    join machine in db.Machines.AsNoTracking() on total.MachineRefId equals machine.Id
+                    select new { machine.MachineId, total.PassQty, total.FailQty, total.TestFailQty })
                     .ToListAsync(cancellationToken);
                 var machines = await NameYieldMachinesAsync(db, workOrder, processType, counts.Select(x =>
                     new WorkOrderYieldMachine(x.MachineId, x.PassQty, x.FailQty, x.TestFailQty,

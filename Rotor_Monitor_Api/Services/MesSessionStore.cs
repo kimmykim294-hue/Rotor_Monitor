@@ -64,12 +64,17 @@ public sealed class MesSessionStore(
         StoredMesSession? session = null;
         if (context.Request.Cookies.TryGetValue(CookieName, out var key))
         {
-            var lease = await db.MesSessionLeases.SingleOrDefaultAsync(x => x.SessionKeyHash == Hash(key), cancellationToken);
+            var lease = await db.MesSessionLeases.AsNoTracking().SingleOrDefaultAsync(x => x.SessionKeyHash == Hash(key), cancellationToken);
             session = ReadActive(lease);
             if (session is not null && lease is not null)
             {
-                lease.LastUsedAt = timeProvider.GetUtcNow();
-                await db.SaveChangesAsync(cancellationToken);
+                var now = timeProvider.GetUtcNow();
+                // Expiry cleanup may remove the row after it was read. A conditional
+                // update turns that race into an expired session instead of a 500.
+                var updated = await db.MesSessionLeases.Where(x => x.Id == lease.Id &&
+                    x.RevokedAt == null && x.ExpiresAt > now)
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.LastUsedAt, now), cancellationToken);
+                if (updated == 0) session = null;
             }
         }
         if (required && session is null)
@@ -95,21 +100,20 @@ public sealed class MesSessionStore(
     {
         if (context.Request.Cookies.TryGetValue(CookieName, out var key))
         {
-            var lease = await db.MesSessionLeases.SingleOrDefaultAsync(x => x.SessionKeyHash == Hash(key), cancellationToken);
-            if (lease is not null) { lease.RevokedAt = timeProvider.GetUtcNow(); await db.SaveChangesAsync(cancellationToken); }
+            var hash = Hash(key);
+            var now = timeProvider.GetUtcNow();
+            await db.MesSessionLeases.Where(x => x.SessionKeyHash == hash)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.RevokedAt, now), cancellationToken);
         }
         context.Response.Cookies.Delete(CookieName, new CookieOptions { Path = "/" });
     }
 
     public async Task RevokeAsync(StoredMesSession session, CancellationToken cancellationToken)
     {
-        var leases = await db.MesSessionLeases.Where(x => x.RevokedAt == null &&
-            x.EmployeeId == session.Details.EmployeeId && x.ExpiresAt == session.Details.ExpiresAt)
-            .ToListAsync(cancellationToken);
-        if (leases.Count == 0) return;
         var now = timeProvider.GetUtcNow();
-        foreach (var lease in leases) lease.RevokedAt = now;
-        await db.SaveChangesAsync(cancellationToken);
+        await db.MesSessionLeases.Where(x => x.RevokedAt == null &&
+            x.EmployeeId == session.Details.EmployeeId && x.ExpiresAt == session.Details.ExpiresAt)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.RevokedAt, now), cancellationToken);
     }
 
     private StoredMesSession? ReadActive(MesSessionLease? lease)

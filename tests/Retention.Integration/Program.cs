@@ -1,0 +1,401 @@
+using System.Data.Common;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Npgsql;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Http;
+using System.Security.Cryptography;
+using System.Text;
+using RotorMonitor.Api.Data;
+using RotorMonitor.Api.Contracts;
+using RotorMonitor.Api.Domain;
+using RotorMonitor.Api.Options;
+using RotorMonitor.Api.Services;
+
+var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
+var configuration = new ConfigurationBuilder().SetBasePath(Path.Combine(root, "Rotor_Monitor_Api"))
+    .AddJsonFile("appsettings.json").AddJsonFile("appsettings.Development.json", true).AddEnvironmentVariables().Build();
+var connection = configuration.GetConnectionString("RotorMonitor")!;
+var settings = new NpgsqlConnectionStringBuilder(connection);
+if (settings.Host is not ("localhost" or "127.0.0.1")) throw new Exception("Integration writes are restricted to localhost.");
+var clock = TimeProvider.System;
+var policy = Options.Create(new RetentionOptions { BatchSize = 2, MaxBatchesPerRun = 20 });
+RotorMonitorDbContext Context(DbCommandInterceptor? interceptor = null)
+{
+    var builder = new DbContextOptionsBuilder<RotorMonitorDbContext>().UseNpgsql(connection);
+    if (interceptor != null) builder.AddInterceptors(interceptor);
+    return new(builder.Options);
+}
+RetentionMaintenanceService Service(RotorMonitorDbContext context) => new(context, policy,
+    Options.Create(new TimeOptions()), clock, NullLogger<RetentionMaintenanceService>.Instance);
+ProductionResultService Ingestion(RotorMonitorDbContext context) => new(context,
+    new ShiftResolver(Options.Create(new ShiftScheduleOptions()),Options.Create(new TimeOptions())),
+    new MachineRegistrationService(context,clock),new MachineProductionHistoryService(context),
+    new MachineActivityTimelineService(context,clock),new ProductionHourlySummaryService(context,Options.Create(new TimeOptions())),
+    new ProductionIssueService(context),new WorkOrderAutoProvisionService(context,null!,clock),null!,policy,clock,
+    new PerformanceMetrics(),NullLogger<ProductionResultService>.Instance);
+await using var db = Context();
+Console.WriteLine("Preview: " + JsonSerializer.Serialize(await Service(db).PreviewAsync(default)));
+if (args.Contains("--run-maintenance"))
+{
+    Console.WriteLine("Maintenance: " + JsonSerializer.Serialize(await Service(db).RunOnceAsync(default)));
+    Console.WriteLine("After: " + JsonSerializer.Serialize(await Service(db).PreviewAsync(default)));
+    return;
+}
+if (!args.Contains("--allow-test-writes")) return;
+var prefix = "RETENTION_TEST_" + Guid.NewGuid().ToString("N");
+var machineIds = new List<long>();
+var orderIds = new List<long>();
+var leaseIds = new List<long>();
+var checks = new List<string>();
+void Check(bool condition, string description)
+{
+    if (!condition) throw new Exception("FAILED: " + description);
+    checks.Add(description);
+    Console.WriteLine("PASS: " + description);
+}
+async Task<Dictionary<string, string>> Fingerprints()
+{
+    var tables = await db.Database.SqlQueryRaw<string>("""
+        SELECT tablename::text AS "Value" FROM pg_tables WHERE schemaname='public'
+        AND tablename NOT IN ('__EFMigrationsHistory','work_order_group_backfill') ORDER BY tablename
+        """).ToListAsync();
+    var values = new Dictionary<string, string>();
+    foreach (var table in tables)
+    {
+        if (table.Any(c => !(char.IsAsciiLetterOrDigit(c) || c == '_'))) throw new Exception("Unexpected table identifier.");
+#pragma warning disable EF1002 // Identifier comes from pg_tables and is restricted to ASCII identifiers above.
+        values[table] = await db.Database.SqlQueryRaw<string>(
+            $"SELECT md5(coalesce(string_agg(to_jsonb(t)::text,'|' ORDER BY to_jsonb(t)::text),'')) AS \"Value\" FROM \"{table}\" t").SingleAsync();
+#pragma warning restore EF1002
+    }
+    return values;
+}
+var before = await Fingerprints();
+async Task<WorkOrder> Order(string suffix, DateTimeOffset completed)
+{
+    var wo = new WorkOrder { WorkOrderNumber=prefix+suffix, Model="TEST", TargetQty=100,
+        Status="COMPLETED", CompletedAt=completed, PurgeAfter=completed.AddDays(90),
+        FirstResultAt=completed.AddDays(-1), LastResultAt=completed, CreatedAt=completed, UpdatedAt=completed };
+    db.WorkOrders.Add(wo); await db.SaveChangesAsync(); orderIds.Add(wo.Id); return wo;
+}
+async Task<WorkOrderProcessSummary> Summary(WorkOrder wo, string process, string status="COMPLETED")
+{
+    var item = new WorkOrderProcessSummary { WorkOrderRefId=wo.Id, ProcessType=process,OperationCode=process,
+        Status=status,CompletedAt=wo.CompletedAt,PurgeAfter=wo.PurgeAfter,FirstResultAt=wo.FirstResultAt,
+        LastResultAt=wo.LastResultAt,UpdatedAt=clock.GetUtcNow(), CurrentPassQty=1,CurrentFailQty=1,
+        CurrentTestFailQty=1,PassAttemptQty=2,FailAttemptQty=1,TestFailAttemptQty=1 };
+    db.WorkOrderProcessSummaries.Add(item); await db.SaveChangesAsync(); return item;
+}
+async Task Drain(Func<Task<RetentionBatch>> batch)
+{
+    for(var i=0;i<100;i++) { var result=await batch(); if(result.Finished)return;
+        if(!result.Progress)throw new Exception("Blocked: "+result.BlockedReason); }
+    throw new Exception("Retention did not finish within 100 batches.");
+}
+try
+{
+    var now=clock.GetUtcNow();
+    var old=now.AddDays(-100);
+    var balance=ProductionProcesses.ActiveBalance;
+    var insert=ProductionProcesses.AutoInsertMagnetRubber;
+    var mac=Guid.NewGuid().ToString("N")[..12].ToUpperInvariant();
+    var machine=new Machine { MachineId=mac,MachineName=prefix,MacAddress=mac,IsActive=false,
+        CreatedAt=old,UpdatedAt=old,FirstSeenAt=old,LastSeenAt=old };
+    db.Machines.Add(machine);await db.SaveChangesAsync();machineIds.Add(machine.Id);
+    var wo=await Order("_90",old);
+    var summary=await Summary(wo,balance);
+    var ids=new List<long>();
+    foreach(var item in new[]{("A","PASS",1),("A","FAIL",2),("B","PASS",1),("C","NG",1)})
+    {
+        var result=new ProductionResultEvent { EventId=Guid.NewGuid(),MachineRefId=machine.Id,WorkOrderRefId=wo.Id,
+            ProcessType=balance,OperationCode=balance,SerialNumber=item.Item1,Result=item.Item2,AttemptNo=item.Item3,
+            ResultAt=old.AddSeconds(ids.Count),ReceivedAt=old.AddSeconds(ids.Count),GroupName="TEST_GROUP",
+            CycleTimeSeconds=10*(ids.Count+1),Shift="DAY",BalanceDetails=new BalanceResultDetail{RpmRef=1000} };
+        db.ProductionResultEvents.Add(result);await db.SaveChangesAsync();ids.Add(result.Id);
+        var latest=await db.SerialLatestResults.SingleOrDefaultAsync(x=>x.WorkOrderRefId==wo.Id && x.SerialNumber==item.Item1);
+        if(latest==null)db.SerialLatestResults.Add(new(){WorkOrderRefId=wo.Id,ProcessType=balance,
+            OperationCode=balance,SerialNumber=item.Item1,ProductionResultEventId=result.Id});
+        else latest.ProductionResultEventId=result.Id;
+        await db.SaveChangesAsync();
+    }
+    db.ProductionHourlySummaries.Add(new(){WorkOrderRefId=wo.Id,MachineRefId=machine.Id,
+        ProcessType=balance,OperationCode=balance,BucketStart=old,PassAttempts=2,FailAttempts=1,TestFailAttempts=1,Output=1,
+        CycleTimeTotalSeconds=100,CycleTimeSamples=4,RpmTotal=4000,RpmSamples=4,UpdatedAt=old});
+    db.WorkOrderProductionScopes.Add(new(){WorkOrderRefId=wo.Id,MachineRefId=machine.Id,GroupName="TEST_GROUP",
+        StationName="TEST",LineName="TEST",FirstResultAt=old,LastResultAt=old,ResultCount=4,UpdatedAt=old});
+    await db.SaveChangesAsync();db.ChangeTracker.Clear();
+    var assignment=new Dictionary<string,string?>{[mac]=wo.WorkOrderNumber};
+    Check((await CurrentWorkOrderCycleTime.ReadAsync(db,assignment,balance,default))[mac]==25m,
+        "Current WO cycle time uses weighted attempt samples from hourly summaries");
+    var liveYieldMethod=typeof(RotorMonitor.Api.Endpoints.WorkOrderEndpoints).GetMethod("GetYieldAsync",
+        System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!;
+    var liveYield=await (Task<IResult>)liveYieldMethod.Invoke(null,new object[]{wo.WorkOrderNumber,db,CancellationToken.None})!;
+    var liveJson=JsonSerializer.SerializeToElement(((IValueHttpResult)liveYield).Value);
+    var liveProcess=liveJson.GetProperty("processes").EnumerateArray().Single(x=>x.GetProperty("ProcessType").GetString()==balance);
+    Check(liveProcess.GetProperty("InputQty").GetInt32()==3 && liveProcess.GetProperty("PassQty").GetInt32()==1 &&
+        liveProcess.GetProperty("FailQty").GetInt32()==1 && liveProcess.GetProperty("TestFailQty").GetInt32()==1,
+        "Optimized live Yield preserves PASS/FAIL/NG counts and excludes an older repeated-SN attempt");
+    await db.WorkOrderProcessSummaries.Where(x=>x.Id==summary.Id).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.PassAttemptQty,99));
+    try { await Service(db).ArchiveDetailsBatchAsync(summary.Id,default);throw new Exception("Mismatched totals were accepted."); }
+    catch(InvalidOperationException ex) when(ex.Message.Contains("Source totals disagree"))
+    { Check(await db.ProductionResultEvents.CountAsync(x=>x.WorkOrderRefId==wo.Id)==4,
+        "A source/summary mismatch blocks deletion and preserves every result"); }
+    await db.WorkOrderProcessSummaries.Where(x=>x.Id==summary.Id).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.PassAttemptQty,2));
+    // Inject failure after daily summaries are saved but before source deletion.
+    await using(var failedDb=Context(new FailSourceDelete()))
+    {
+        try { await Service(failedDb).ArchiveDetailsBatchAsync(summary.Id,default);throw new Exception("Expected injected failure."); }
+        catch(InjectedFailure) { }
+    }
+    Check(await db.ProductionResultEvents.CountAsync(x=>x.WorkOrderRefId==wo.Id)==4 &&
+        !await db.ProductionDailySummaries.AnyAsync(x=>x.WorkOrderRefId==wo.Id) &&
+        await db.WorkOrderProcessSummaries.AnyAsync(x=>x.Id==summary.Id && x.Status=="COMPLETED"),
+        "Failure rolls back summary preparation, state transition and source deletion together");
+    var first=await Service(db).ArchiveDetailsBatchAsync(summary.Id,default);
+    Check(first.Progress && !first.Finished && first.DeletedRows==2,"90-day deletion obeys batch size and commits a resumable checkpoint");
+    Check((await CurrentWorkOrderCycleTime.ReadAsync(db,assignment,balance,default))[mac]==25m,
+        "Cycle time remains correct during partial source deletion without counting daily and raw twice");
+    var daily=await db.ProductionDailySummaries.AsNoTracking().SingleAsync(x=>x.WorkOrderRefId==wo.Id);
+    Check(daily.PassAttempts==2 && daily.FailAttempts==1 && daily.TestFailAttempts==1 && daily.Output==1 &&
+        daily.CycleTimeSamples==4 && daily.RpmSamples==4,"Daily totals preserve attempts, latest PASS output, cycles and RPM");
+    await Drain(()=>Service(db).ArchiveDetailsBatchAsync(summary.Id,default));
+    Check(!await db.ProductionResultEvents.AnyAsync(x=>x.WorkOrderRefId==wo.Id) &&
+        !await db.BalanceResultDetails.AnyAsync(x=>ids.Contains(x.ProductionResultEventId)) &&
+        !await db.SerialLatestResults.AnyAsync(x=>x.WorkOrderRefId==wo.Id),"Detail deletion removes child measurements and serial pointers without FK errors");
+    Check(await db.WorkOrderGroups.AnyAsync(x=>x.WorkOrderRefId==wo.Id) &&
+        await db.WorkOrderProductionScopes.AnyAsync(x=>x.WorkOrderRefId==wo.Id) &&
+        !await db.ProductionHourlySummaries.AnyAsync(x=>x.WorkOrderRefId==wo.Id),"90-day archive keeps MES groups and production scope; hourly rows are removed");
+    Check(!(await Service(db).ArchiveDetailsBatchAsync(summary.Id,default)).Progress &&
+        (await db.ProductionDailySummaries.AsNoTracking().SingleAsync(x=>x.WorkOrderRefId==wo.Id)).PassAttempts==2,
+        "Repeating an archived batch does not count results twice");
+    var yieldMethod=typeof(RotorMonitor.Api.Endpoints.WorkOrderEndpoints).GetMethod("GetYieldAsync",
+        System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!;
+    var yieldResult=await (Task<Microsoft.AspNetCore.Http.IResult>)yieldMethod.Invoke(null,new object[]{wo.WorkOrderNumber,db,CancellationToken.None})!;
+    var yieldValue=(Microsoft.AspNetCore.Http.IValueHttpResult)yieldResult;
+    var yieldJson=JsonSerializer.SerializeToElement(yieldValue.Value);
+    var yieldProcess=yieldJson.GetProperty("processes").EnumerateArray().Single(x=>x.GetProperty("ProcessType").GetString()==balance);
+    Check(yieldProcess.GetProperty("InputQty").GetInt32()==3 && yieldProcess.GetProperty("PassQty").GetInt32()==1 &&
+        yieldProcess.GetProperty("FailQty").GetInt32()==1 && yieldProcess.GetProperty("TestFailQty").GetInt32()==1,
+        "Yield still returns separate PASS, FAIL and Test fail totals after source retention");
+    Check(!(await Service(db).PurgeProcessBatchAsync(wo.Id,balance,default)).Progress,"100-day history is kept until the one-year deadline");
+    var recent=await Order("_89",now.AddDays(-89));var recentSummary=await Summary(recent,balance);
+    Check(!(await Service(db).ArchiveDetailsBatchAsync(recentSummary.Id,default)).Progress,"89-day WO details are not eligible");
+    // The optimized Yield query must still choose one latest outcome across
+    // operations and retain FAIL/NG as separate result categories.
+    foreach(var item in new[]{(balance,"PASS",1),("RETEST","NG",2)})
+    {
+        var e=new ProductionResultEvent{EventId=Guid.NewGuid(),MachineRefId=machine.Id,WorkOrderRefId=recent.Id,
+            ProcessType=balance,OperationCode=item.Item1,SerialNumber="REPEATED-SN",AttemptNo=1,Result=item.Item2,
+            ResultAt=now.AddDays(-89).AddSeconds(item.Item3),ReceivedAt=now.AddDays(-89),GroupName="TEST_GROUP"};
+        db.ProductionResultEvents.Add(e);await db.SaveChangesAsync();
+        db.SerialLatestResults.Add(new(){WorkOrderRefId=recent.Id,ProcessType=balance,OperationCode=item.Item1,
+            SerialNumber=e.SerialNumber,ProductionResultEventId=e.Id});
+        if(item.Item1!=balance)db.WorkOrderProcessSummaries.Add(new(){WorkOrderRefId=recent.Id,ProcessType=balance,
+            OperationCode=item.Item1,CurrentTestFailQty=1,TestFailAttemptQty=1,UpdatedAt=now});
+        await db.SaveChangesAsync();
+    }
+    var retestYield=await (Task<Microsoft.AspNetCore.Http.IResult>)yieldMethod.Invoke(null,new object[]{recent.WorkOrderNumber,db,CancellationToken.None})!;
+    var retestJson=JsonSerializer.SerializeToElement(((Microsoft.AspNetCore.Http.IValueHttpResult)retestYield).Value);
+    var retestProcess=retestJson.GetProperty("processes").EnumerateArray().Single(x=>x.GetProperty("ProcessType").GetString()==balance);
+    Check(retestProcess.GetProperty("InputQty").GetInt32()==1 && retestProcess.GetProperty("PassQty").GetInt32()==0 &&
+        retestProcess.GetProperty("FailQty").GetInt32()==0 && retestProcess.GetProperty("TestFailQty").GetInt32()==1,
+        "Optimized live Yield counts the latest NG once across repeated SN and multiple operations");
+
+    // A shared WO with expired Balance and current Insert must retain its Insert and scopes.
+    db.ChangeTracker.Clear();
+    var expired=await Order("_YEAR",now.AddYears(-1).AddDays(-1));
+    var expiredSummary=await Summary(expired,balance,"ARCHIVED");
+    await db.WorkOrderProcessSummaries.Where(x=>x.Id==expiredSummary.Id).ExecuteUpdateAsync(s=>s
+        .SetProperty(x=>x.DetailRetentionStartedAt,old).SetProperty(x=>x.DetailRetentionCompletedAt,old));
+    var activeInsert=await Summary(expired,insert,"ACTIVE");
+    db.WorkOrderProductionScopes.Add(new(){WorkOrderRefId=expired.Id,MachineRefId=machine.Id,
+        FirstResultAt=expired.CompletedAt!.Value,LastResultAt=expired.CompletedAt.Value,UpdatedAt=old});
+    db.MachineStates.Add(new(){MachineRefId=machine.Id,CurrentWorkOrderRefId=expired.Id,Status=MachineStatus.Standby,
+        LastHeartbeatAt=old,UpdatedAt=old});
+    db.MachineProcessStates.Add(new(){MachineRefId=machine.Id,ProcessType=balance,CurrentWorkOrderRefId=expired.Id});
+    var open=new ProductionIssue{MachineRefId=machine.Id,MachineId=machine.MachineId,WorkOrderRefId=expired.Id,
+        WorkOrder=expired.WorkOrderNumber,ProcessType=balance,Category="ARCHIVED_LATE_RESULT",Status="OPEN",
+        FirstSeenAt=old,LastSeenAt=old,LastResultAt=old,LastEventId=Guid.NewGuid()};
+    db.ProductionIssues.Add(open);await db.SaveChangesAsync();var issueId=open.Id;
+    db.ProductionIssueActions.Add(new(){ProductionIssueId=issueId,At=old,Action="OPENED",Actor="TEST",WorkOrderRefId=expired.Id});
+    await db.SaveChangesAsync();db.ChangeTracker.Clear();
+    Check(!(await Service(db).PurgeProcessBatchAsync(expired.Id,balance,default)).Progress,"An open issue blocks one-year WO deletion");
+    await db.ProductionIssues.Where(x=>x.Id==issueId).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.Status,"RESOLVED").SetProperty(x=>x.ResolvedAt,old));
+    await db.MachineStates.Where(x=>x.MachineRefId==machine.Id).ExecuteUpdateAsync(s=>s
+        .SetProperty(x=>x.Status,MachineStatus.Run).SetProperty(x=>x.LastHeartbeatAt,now));
+    Check(!(await Service(db).PurgeProcessBatchAsync(expired.Id,balance,default)).Progress,"A live RUN heartbeat blocks history deletion");
+    await db.MachineStates.Where(x=>x.MachineRefId==machine.Id).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.Status,MachineStatus.Standby));
+    await Drain(()=>Service(db).PurgeProcessBatchAsync(expired.Id,balance,default));
+    Check(await db.WorkOrders.AnyAsync(x=>x.Id==expired.Id && x.PurgedProcessMask==1) &&
+        await db.WorkOrderProcessSummaries.AnyAsync(x=>x.Id==activeInsert.Id) &&
+        await db.WorkOrderProductionScopes.AnyAsync(x=>x.WorkOrderRefId==expired.Id),"Purging Balance preserves shared WO, Insert summary and scopes");
+    var request=new ProductionResultRequest(Guid.NewGuid(),now,
+        new MachinePayload("TEST","TEST",prefix,"TEST","TEST","TEST",mac),
+        new ProductionPayload(expired.WorkOrderNumber,prefix+"SN",null,null),null,
+        new ProductionResultPayload("PASS",10,null,null),null,null,balance,balance);
+    try { await Ingestion(db).AcceptAsync(request,default);throw new Exception("Expired process was re-created."); }
+    catch(ProductionHistoryExpiredException){Check(true,"Ingestion cannot re-create purged Balance while Insert is retained");}
+    Check(!await db.ProductionIssues.AnyAsync(x=>x.Id==issueId) && !await db.ProductionIssueActions.AnyAsync(x=>x.ProductionIssueId==issueId),
+        "Closed issues and their actions are removed together");
+    Check(await db.Machines.AnyAsync(x=>x.Id==machine.Id) && await db.MachineStates.AnyAsync(x=>x.MachineRefId==machine.Id && x.CurrentWorkOrderRefId==null) &&
+        await db.MachineProcessStates.AnyAsync(x=>x.MachineRefId==machine.Id && x.CurrentWorkOrderRefId==null),"Machine masters and states survive with expired assignments cleared");
+    Check(!(await Service(db).PurgeWorkOrderBatchAsync(expired.Id,default)).Progress,"Shared WO cannot be deleted while Insert remains");
+    var otherActivity=new MachineActivityEvent{MachineRefId=machine.Id,WorkOrderRefId=recent.Id,PreviousWorkOrderRefId=expired.Id,
+        EventType="WORK_ORDER_CHANGED",OccurredAt=now,CreatedAt=now};
+    db.MachineActivityEvents.Add(otherActivity);await db.SaveChangesAsync();var otherActivityId=otherActivity.Id;
+    await db.WorkOrderProcessSummaries.Where(x=>x.Id==activeInsert.Id).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.Status,"ARCHIVED")
+        .SetProperty(x=>x.DetailRetentionStartedAt,old).SetProperty(x=>x.DetailRetentionCompletedAt,old));
+    await Drain(()=>Service(db).PurgeProcessBatchAsync(expired.Id,insert,default));
+    await db.WorkOrders.Where(x=>x.Id==expired.Id).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.Status,"ARCHIVED"));
+    await Drain(()=>Service(db).PurgeWorkOrderBatchAsync(expired.Id,default));
+    Check(!await db.WorkOrders.AnyAsync(x=>x.Id==expired.Id) &&
+        await db.MachineActivityEvents.AnyAsync(x=>x.Id==otherActivityId && x.PreviousWorkOrderRefId==null),"Final WO purge keeps another WO's activity and clears only its expired reference");
+    var missingYield=await (Task<Microsoft.AspNetCore.Http.IResult>)yieldMethod.Invoke(null,new object[]{expired.WorkOrderNumber,db,CancellationToken.None})!;
+    Check(((Microsoft.AspNetCore.Http.IStatusCodeHttpResult)missingYield).StatusCode==404,
+        "Yield no longer exposes a fully expired WO after one year");
+    try { await Ingestion(db).AcceptAsync(request with { EventId=Guid.NewGuid(),ResultAt=now.AddYears(-2) },default);
+        throw new Exception("Expired WO was auto-provisioned."); }
+    catch(ProductionHistoryExpiredException){Check(true,"An old queued result cannot auto-provision a deleted WO");}
+    db.ChangeTracker.Clear();
+    var insertOnly=await Order("_INSERT_ONLY",now.AddYears(-1).AddDays(-2));
+    var insertOnlySummary=await Summary(insertOnly,insert);
+    await db.WorkOrderProcessSummaries.Where(x=>x.Id==insertOnlySummary.Id).ExecuteUpdateAsync(s=>s
+        .SetProperty(x=>x.CurrentPassQty,0).SetProperty(x=>x.CurrentFailQty,0).SetProperty(x=>x.CurrentTestFailQty,0)
+        .SetProperty(x=>x.PassAttemptQty,0).SetProperty(x=>x.FailAttemptQty,0).SetProperty(x=>x.TestFailAttemptQty,0));
+    await db.WorkOrders.Where(x=>x.Id==insertOnly.Id).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.CompletedAt,(DateTimeOffset?)null));
+    await Drain(()=>Service(db).ArchiveDetailsBatchAsync(insertOnlySummary.Id,default));
+    Check(await db.WorkOrders.AnyAsync(x=>x.Id==insertOnly.Id && x.CompletedAt==insertOnlySummary.CompletedAt),
+        "Insert-only archive sets the shared WO completion date from its process");
+    var operationalEvents=new List<Guid>();
+    foreach(var disposition in new[]{"WO_OR_LINE_REJECTED","ARCHIVED_LATE"})
+    {
+        var eventId=Guid.NewGuid();operationalEvents.Add(eventId);
+        db.ProductionResultEvents.Add(new(){EventId=eventId,MachineRefId=machine.Id,WorkOrderRefId=recent.Id,
+            ProcessType=balance,OperationCode="OPS_TEST",SerialNumber="OPS-"+eventId,AttemptNo=1,Result="FAIL",
+            Disposition=disposition,ReceivedAt=now.AddDays(-31),ResultAt=now.AddDays(-31)});
+    }
+    await db.SaveChangesAsync();
+    var worker=await Service(db).RunOnceAsync(default);
+    Check(!await db.ProductionResultEvents.AnyAsync(x=>operationalEvents.Contains(x.EventId)) &&
+        await db.ProductionResultEvents.AnyAsync(x=>x.WorkOrderRefId==recent.Id && x.Disposition=="PRODUCTION"),
+        "Operational cleanup deletes both rejected/archived-late categories while preserving old production rows");
+    Check(worker.LockAcquired && worker.Blocked.Length==0 && !await db.WorkOrders.AnyAsync(x=>x.Id==insertOnly.Id),
+        "The real worker selects, purges and finishes an expired Insert-only WO end to end");
+
+    // These cleanups run in a rollback transaction so real expired leases are untouched.
+    await using(var cleanupTx=await db.Database.BeginTransactionAsync())
+    {
+        var expiredLease=new MesSessionLease{SessionKeyHash=prefix+"expired",ProtectedSession="TEST",ExpiresAt=now.AddSeconds(-1),CreatedAt=old,LastUsedAt=old};
+        var activeLease=new MesSessionLease{SessionKeyHash=prefix+"active",ProtectedSession="TEST",ExpiresAt=now.AddDays(1),CreatedAt=now,LastUsedAt=now};
+        db.MesSessionLeases.AddRange(expiredLease,activeLease);
+        db.MachineStatusEvents.AddRange(new MachineStatusEvent{MachineRefId=machine.Id,OccurredAt=now.AddYears(-2),ReceivedAt=old},
+            new MachineStatusEvent{MachineRefId=machine.Id,OccurredAt=now.AddDays(-1),ReceivedAt=old});
+        foreach(var age in new[]{-800,-500,-1}) db.MachineProcessChanges.Add(new(){MachineRefId=machine.Id,
+            PreviousProcessType=balance,ProcessType=insert,ChangedAt=now.AddDays(age)});
+        await db.SaveChangesAsync();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO machine_status_spans ("MachineRefId","ProcessType","Status","StartAt","EndAt")
+            VALUES ({machine.Id},1,1,{now.AddYears(-2)},{now.AddYears(-1).AddDays(-1)}),
+                   ({machine.Id},1,1,{now.AddYears(-2)},{now.AddDays(-1)})
+            """);
+        for(var i=0;i<100;i++)if(await Service(db).CleanupSessionsBatchAsync(default)<2)break;
+        Check(!await db.MesSessionLeases.AnyAsync(x=>x.Id==expiredLease.Id) && await db.MesSessionLeases.AnyAsync(x=>x.Id==activeLease.Id),
+            "Expired MES lease is deleted immediately; active lease survives");
+        for(var i=0;i<100;i++){var r=await Service(db).CleanupHistoryBatchAsync(default);if(r.Events<2 && r.Spans<2 && r.Changes<2)break;}
+        Check(await db.MachineStatusEvents.CountAsync(x=>x.MachineRefId==machine.Id)==1 &&
+            await db.MachineProcessChanges.CountAsync(x=>x.MachineRefId==machine.Id)==2,
+            "Status retention keeps recent events and one pre-cutoff process transition");
+        Check(await db.Database.SqlQuery<long>($"SELECT count(*) AS \"Value\" FROM machine_status_spans WHERE \"MachineRefId\"={machine.Id}").SingleAsync()==1,
+            "A status span crossing the one-year boundary is preserved");
+        await cleanupTx.RollbackAsync();db.ChangeTracker.Clear();
+    }
+    await db.Database.OpenConnectionAsync();
+    try
+    {
+        await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_lock(741906,1)");
+        await using var second=Context();
+        Check(!(await Service(second).RunOnceAsync(default)).LockAcquired,"A second retention worker cannot run concurrently");
+    }
+    finally{await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_unlock(741906,1)");await db.Database.CloseConnectionAsync();}
+    var protection=new EphemeralDataProtectionProvider();
+    var rawCookie=Guid.NewGuid().ToString("N");
+    var session=new MesSession{Id=prefix,EmployeeId="TEST",IsActive=true,Token="TEST",ExpiresAt=now.AddHours(1)};
+    var raceLease=new MesSessionLease{SessionKeyHash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawCookie))),
+        ProtectedSession=protection.CreateProtector("RotorMonitor.MesSession.v1").Protect(JsonSerializer.Serialize(session)),
+        ExpiresAt=now.AddHours(1),CreatedAt=now,LastUsedAt=old};
+    db.MesSessionLeases.Add(raceLease);await db.SaveChangesAsync();leaseIds.Add(raceLease.Id);
+    var http=new DefaultHttpContext();http.Request.Headers.Cookie=MesSessionStore.CookieName+"="+rawCookie;
+    var normalStore=new MesSessionStore(db,null!,protection,clock);
+    Check(await normalStore.GetForRequestAsync(http,true,default)!=null,"A valid MES session is still readable and its last-used timestamp updates");
+    await using(var raceDb=Context(new DeleteLeaseBeforeTouch(raceLease.Id)))
+    {
+        var store=new MesSessionStore(raceDb,null!,protection,clock);
+        Check(await store.GetForRequestAsync(http,false,default)==null,"Deleting a lease between reading and touching it returns an expired session instead of a concurrency error");
+        await store.LogoutAsync(http,default);
+    }
+}
+finally
+{
+    db.ChangeTracker.Clear();
+    // Fixture ownership is by generated numeric IDs, never a broad table cleanup.
+    foreach(var id in orderIds)
+    {
+        await db.MachineStates.Where(x=>x.CurrentWorkOrderRefId==id).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.CurrentWorkOrderRefId,(long?)null));
+        await db.MachineProcessStates.Where(x=>x.CurrentWorkOrderRefId==id).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.CurrentWorkOrderRefId,(long?)null));
+        await db.ProductionIssues.Where(x=>x.WorkOrderRefId==id).ExecuteDeleteAsync();
+        await db.MachineActivityEvents.Where(x=>x.WorkOrderRefId==id).ExecuteDeleteAsync();
+        await db.SerialLatestResults.Where(x=>x.WorkOrderRefId==id).ExecuteDeleteAsync();
+        await db.ProductionResultEvents.Where(x=>x.WorkOrderRefId==id).ExecuteDeleteAsync();
+        foreach(var table in new[]{"work_order_group_serials","work_order_group_machines","work_order_groups"})
+#pragma warning disable EF1002 // Table names are a fixed allowlist; the WO ID is a SQL parameter.
+            await db.Database.ExecuteSqlRawAsync($"DELETE FROM {table} WHERE \"WorkOrderRefId\"=@id",new NpgsqlParameter("id",id));
+#pragma warning restore EF1002
+        await db.ProductionDailySummaries.Where(x=>x.WorkOrderRefId==id).ExecuteDeleteAsync();
+        await db.ProductionHourlySummaries.Where(x=>x.WorkOrderRefId==id).ExecuteDeleteAsync();
+        await db.WorkOrderProductionScopes.Where(x=>x.WorkOrderRefId==id).ExecuteDeleteAsync();
+        await db.WorkOrderProcessSummaries.Where(x=>x.WorkOrderRefId==id).ExecuteDeleteAsync();
+        await db.WorkOrders.Where(x=>x.Id==id).ExecuteDeleteAsync();
+    }
+    foreach(var id in machineIds)
+    {
+        await db.MachineProcessStates.Where(x=>x.MachineRefId==id).ExecuteDeleteAsync();
+        await db.MachineStates.Where(x=>x.MachineRefId==id).ExecuteDeleteAsync();
+        await db.Machines.Where(x=>x.Id==id).ExecuteDeleteAsync();
+    }
+    await db.MesSessionLeases.Where(x=>leaseIds.Contains(x.Id)).ExecuteDeleteAsync();
+}
+var after=await Fingerprints();
+Check(before.All(x=>after.GetValueOrDefault(x.Key)==x.Value),"Every original table has the same row fingerprint after fixture cleanup");
+Console.WriteLine(JsonSerializer.Serialize(new{passed=checks.Count,checks},new JsonSerializerOptions{WriteIndented=true}));
+
+sealed class InjectedFailure:Exception { }
+sealed class FailSourceDelete:DbCommandInterceptor
+{
+    public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,CommandEventData eventData,
+        InterceptionResult<int> result,CancellationToken cancellationToken=default)
+    {
+        if(command.CommandText.StartsWith("DELETE FROM production_result_events",StringComparison.OrdinalIgnoreCase))throw new InjectedFailure();
+        return ValueTask.FromResult(result);
+    }
+}
+sealed class DeleteLeaseBeforeTouch(long id):DbCommandInterceptor
+{
+    public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,CommandEventData eventData,
+        InterceptionResult<int> result,CancellationToken cancellationToken=default)
+    {
+        if(command.CommandText.StartsWith("UPDATE mes_session_leases",StringComparison.OrdinalIgnoreCase))
+        {
+            await using var remove=command.Connection!.CreateCommand();
+            remove.Transaction=command.Transaction;
+            remove.CommandText="DELETE FROM mes_session_leases WHERE \"Id\"=@id";
+            var parameter=remove.CreateParameter();parameter.ParameterName="id";parameter.Value=id;remove.Parameters.Add(parameter);
+            await remove.ExecuteNonQueryAsync(cancellationToken);
+        }
+        return result;
+    }
+}

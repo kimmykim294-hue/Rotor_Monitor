@@ -52,6 +52,10 @@ export const rotorApi = {
   login: (username, password) => request('/auth/login', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }),
   }),
+  loginMesSession: (username, password, options) => request('/auth/mes-session', {
+    ...options, method: 'POST', headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify({ username, password }),
+  }),
   logout: () => request('/mes-session', { method: 'DELETE' }),
   me: (options) => request('/auth/me', options),
   mesSession: () => request('/mes-session'),

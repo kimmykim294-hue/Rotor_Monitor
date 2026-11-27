@@ -1,0 +1,1 @@
+﻿{"version" : "PostgreSQL 18.3 on x86_64-windows, compiled by msvc-19.44.35222, 64-bit", "sharedBuffers" : "256MB", "fsync" : "on", "synchronousCommit" : "on", "fullPageWrites" : "on", "maxConnections" : "120", "port" : "55441"}

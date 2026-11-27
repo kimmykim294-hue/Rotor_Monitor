@@ -40,6 +40,7 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
         {
             entity.ToTable("machine_process_changes");
             entity.HasIndex(x => new { x.MachineRefId, x.ChangedAt });
+            entity.HasIndex(x => x.ChangedAt);
             entity.HasOne<Machine>().WithMany().HasForeignKey(x => x.MachineRefId).OnDelete(DeleteBehavior.Restrict);
         });
         modelBuilder.Entity<WorkOrderGroup>(entity =>
@@ -64,6 +65,7 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
             entity.Property(x => x.Status).HasConversion<MachineStatusValueConverter>().HasDefaultValue(MachineStatus.Calculate);
             entity.Property(x => x.Message).HasMaxLength(1000);
             entity.HasIndex(x => new { x.MachineRefId, x.Status, x.OccurredAt }).IsUnique();
+            entity.HasIndex(x => x.OccurredAt);
             entity.HasOne<Machine>().WithMany().HasForeignKey(x => x.MachineRefId).OnDelete(DeleteBehavior.Restrict);
         });
         modelBuilder.Entity<ProductionResultEvent>(entity =>
@@ -132,6 +134,7 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
             entity.ToTable("work_orders");
             entity.HasIndex(x => x.WorkOrderNumber).IsUnique();
             entity.HasIndex(x => new { x.Status, x.PurgeAfter });
+            entity.HasIndex(x => new { x.Status, x.CompletedAt });
             entity.Property(x => x.Status).HasConversion<WorkOrderStatusValueConverter>();
         });
 
@@ -233,6 +236,7 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
         modelBuilder.Entity<WorkOrderProcessSummary>(entity =>
         {
             entity.ToTable("work_order_process_summaries");
+            entity.HasIndex(x => new { x.Status, x.CompletedAt });
             entity.Property(x => x.CompletionSource).HasConversion<CompletionSourceValueConverter>();
             entity.Property(x => x.CompletedBy).HasMaxLength(200);
             entity.Property(x => x.CompletionNote).HasMaxLength(1000);

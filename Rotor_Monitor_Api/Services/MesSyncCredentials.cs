@@ -12,6 +12,11 @@ internal sealed record MesSyncCredentials(string AccessToken, DateTimeOffset Exp
     {
         using var document = JsonDocument.Parse(body);
         var token = FindToken(document.RootElement);
+        return FromAccessToken(token, now);
+    }
+
+    internal static MesSyncCredentials FromAccessToken(string? token, DateTimeOffset now)
+    {
         var handler = new JwtSecurityTokenHandler();
         if (string.IsNullOrWhiteSpace(token) || !handler.CanReadToken(token))
             throw new MesArchiveException("Authentication returned no usable access token.");

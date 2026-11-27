@@ -47,7 +47,10 @@ public sealed class MesProductionSyncService(
             .GroupBy(g => g.WorkOrderRecord!.WorkOrderNumber).OrderBy(g => g.Min(x => x.MesAttemptedAt))
             .ThenBy(g => g.Key).Select(g => g.Key).Take(Math.Clamp(batchSize, 1, 100)).ToArrayAsync(token);
         if (workOrders.Length == 0) return 0;
-        var groups = await db.WorkOrderGroups.Include(x => x.WorkOrderRecord).Where(g => workOrders.Contains(g.WorkOrderRecord!.WorkOrderNumber)).ToListAsync(token);
+        var groups = await db.WorkOrderGroups.Include(x => x.WorkOrderRecord).Where(g =>
+            workOrders.Contains(g.WorkOrderRecord!.WorkOrderNumber) &&
+            db.WorkOrderProcessSummaries.Any(p => p.WorkOrderRefId == g.WorkOrderRefId &&
+                p.ProcessType == g.ProcessType && p.Status != "ARCHIVED")).ToListAsync(token);
         string? failure = null;
         Dictionary<string, int>? rows = null;
         var session = await sessions.GetLatestActiveAsync(token);
@@ -104,7 +107,7 @@ public sealed class MesProductionSyncService(
             await using var transaction = await db.Database.BeginTransactionAsync(token);
             await ProductionConcurrency.LockWorkOrderAsync(db, wo, token);
             var completedAt = timeProvider.GetUtcNow();
-            var purgeAfter = completedAt.AddDays(retentionOptions?.Value.CompletedWorkOrderDays ?? 7);
+            var purgeAfter = completedAt.AddDays(retentionOptions?.Value.CompletedWorkOrderDays ?? 90);
             // Successful measurements from THIS sync only; stale/failed MES values
             // cannot start retention. Conditional updates preserve existing deadlines.
             var changed = await db.WorkOrderProcessSummaries.Include(x => x.WorkOrderRecord).Where(p => p.WorkOrderRecord!.WorkOrderNumber == wo && p.Status == "ACTIVE" &&

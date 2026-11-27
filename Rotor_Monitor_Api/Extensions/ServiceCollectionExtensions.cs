@@ -71,7 +71,11 @@ public static class ServiceCollectionExtensions
                     .RequireAssertion(context => PermissionClaims.HasPermission(context.User, permission)));
         });
         services.Configure<ShiftScheduleOptions>(configuration.GetSection(ShiftScheduleOptions.SectionName));
-        services.Configure<RetentionOptions>(configuration.GetSection(RetentionOptions.SectionName));
+        services.AddOptions<RetentionOptions>().Bind(configuration.GetSection(RetentionOptions.SectionName))
+            .Validate(x => x.CompletedWorkOrderDays >= 1 && x.OperationalEventDays >= 1 &&
+                x.HistoryYears is >= 1 and <= 10 && x.BatchSize is >= 1 and <= 5000 &&
+                x.MaxBatchesPerRun is >= 1 and <= 100, "Invalid retention policy or batch limits.")
+            .ValidateOnStart();
         services.Configure<TimeOptions>(configuration.GetSection(TimeOptions.SectionName));
         services.Configure<WorkOrderApiOptions>(configuration.GetSection(WorkOrderApiOptions.SectionName));
         services.Configure<MesArchiveOptions>(configuration.GetSection(MesArchiveOptions.SectionName));
@@ -143,6 +147,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<DashboardQueryService>();
         services.AddScoped<ProductionHourlySummaryService>();
         services.AddScoped<ProductionIssueService>();
+        services.AddScoped<RetentionMaintenanceService>();
         services.AddScoped<MesArchiveService>();
         services.AddScoped<MesSessionStore>();
         services.AddScoped<MesProductionSyncService>();

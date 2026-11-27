@@ -6,6 +6,7 @@ import './WorkOrderRetention.css'
 
 function retentionState(item, now) {
   if (item.status === 'ACTIVE') return { kind: 'active', label: 'Active', note: 'Production in progress' }
+  if (item.status === 'ARCHIVED' && item.detailRetentionStartedAt && !item.detailRetentionCompletedAt) return { kind: 'waiting', label: 'Archiving', note: 'Removing detailed results in batches' }
   if (item.status === 'ARCHIVED') return { kind: 'done', label: 'Completed', note: 'Summary available' }
   if (!item.purgeAfter) return { kind: 'waiting', label: 'Waiting', note: 'Date not scheduled' }
   if (Date.parse(item.purgeAfter) <= Date.parse(now)) return { kind: 'due', label: 'Due now', note: 'Awaiting next retention run' }
@@ -65,6 +66,6 @@ export default function WorkOrderRetention({ onSelect,processType }) {
         <button disabled={loading || current >= pages} onClick={() => setPage(current + 1)}>Next</button>
       </div></nav>
     </section>
-    <div className="retention-explanation"><Icon name="clock" size={18}/><p>Retention runs periodically after the due date. Detailed results are removed after completion; work-order summaries remain available.</p></div>
+    <div className="retention-explanation"><Icon name="clock" size={18}/><p>Detailed results are retained for 90 days after WO completion. Summaries remain until one year after completion. Active production and unresolved issues can delay cleanup.</p></div>
   </div>
 }

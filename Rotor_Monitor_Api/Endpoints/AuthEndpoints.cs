@@ -13,8 +13,7 @@ public static class AuthEndpoints
     public static IEndpointRouteBuilder MapAuthEndpoints(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapPost("/auth/login", async (LoginRequest credentials,
-            IHttpClientFactory clients, MesSessionStore mesSessions, MesProductionSyncTrigger mesSync,
-            HttpContext context,
+            IHttpClientFactory clients,
             CancellationToken cancellationToken) =>
         {
             if (string.IsNullOrWhiteSpace(credentials.Username) || string.IsNullOrWhiteSpace(credentials.Password))
@@ -28,10 +27,6 @@ public static class AuthEndpoints
                 if (!response.IsSuccessStatusCode)
                     return Results.Content(body, response.Content.Headers.ContentType?.ToString() ?? "application/json",
                         statusCode: (int)response.StatusCode);
-                var syncCredentials = MesSyncCredentials.FromLoginResponse(body, TimeProvider.System.GetUtcNow());
-                await mesSessions.LoginAsync(credentials.Username, credentials.Password, context, cancellationToken,
-                    syncCredentials.AccessToken, syncCredentials.ExpiresAt);
-                mesSync.Request();
                 return Results.Content(body, response.Content.Headers.ContentType?.ToString() ?? "application/json",
                     statusCode: (int)response.StatusCode);
             }
@@ -44,6 +39,38 @@ public static class AuthEndpoints
                 return Results.Problem("Unable to connect to the authentication service.", statusCode: 502);
             }
         }).AllowAnonymous().WithTags("Authentication");
+
+        endpoints.MapPost("/auth/mes-session", async (LoginRequest credentials,
+            MesSessionStore mesSessions, MesProductionSyncTrigger mesSync,
+            HttpContext context, CancellationToken cancellationToken) =>
+        {
+            if (string.IsNullOrWhiteSpace(credentials.Username) || string.IsNullOrWhiteSpace(credentials.Password))
+                return Results.BadRequest(new { message = "Username and password are required." });
+            if (!AuthenticationHeaderValue.TryParse(context.Request.Headers.Authorization, out var authorization) ||
+                !string.Equals(authorization.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase))
+                return Results.Unauthorized();
+            try
+            {
+                var syncCredentials = MesSyncCredentials.FromAccessToken(
+                    authorization.Parameter, TimeProvider.System.GetUtcNow());
+                await mesSessions.LoginAsync(credentials.Username, credentials.Password, context, cancellationToken,
+                    syncCredentials.AccessToken, syncCredentials.ExpiresAt);
+                mesSync.Request();
+                return Results.NoContent();
+            }
+            catch (MesArchiveException exception)
+            {
+                return Results.Problem(exception.Message, statusCode: exception.StatusCode);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return Results.Problem("MES authentication service timed out.", statusCode: 504);
+            }
+            catch (HttpRequestException)
+            {
+                return Results.Problem("Unable to connect to the MES authentication service.", statusCode: 502);
+            }
+        }).WithTags("Authentication");
 
         endpoints.MapGet("/auth/me", (ClaimsPrincipal user) => Results.Ok(new
         {

@@ -7,6 +7,8 @@ public sealed class WorkOrder
     public string Model { get; set; } = "";
     public int TargetQty { get; set; }
     public string Status { get; set; } = "ACTIVE";
+    // Expired processes cannot be recreated while this WO still retains another process.
+    public short PurgedProcessMask { get; set; }
     public DateTimeOffset? FirstResultAt { get; set; }
     public DateTimeOffset? LastResultAt { get; set; }
     public DateTimeOffset? CompletedAt { get; set; }

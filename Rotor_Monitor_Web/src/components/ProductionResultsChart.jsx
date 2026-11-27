@@ -22,7 +22,7 @@ export default function ProductionResultsChart({ data, bucket = 'hour' }) {
   const max = Math.max(4, ...series.map(item => item.pass + item.fail + item.testFail))
   const scale = max <= 4 ? 4 : Math.ceil(max / 10) * 10
   const step = (right - left) / Math.max(series.length, 1)
-  const barWidth = Math.min(38, step * .28)
+  const barWidth = Math.min(38, step * .46)
   const y = value => bottom - value / scale * (bottom - top)
   const points = series.map((item, index) => ({
     ...item, x: left + (index + .5) * step, total: item.pass + item.fail + item.testFail,
@@ -35,9 +35,9 @@ export default function ProductionResultsChart({ data, bucket = 'hour' }) {
       <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Production results: pass, fail and total attempts">
         {[0, 1, 2, 3, 4].map(index => { const value = scale * index / 4; return <g key={index}><line x1={left} x2={right} y1={y(value)} y2={y(value)} stroke="#dfe8e3" strokeDasharray="4 5"/><text x={left - 10} y={y(value)} dominantBaseline="middle" textAnchor="end" fill="#60756a" fontSize="12">{value.toLocaleString()}</text></g> })}
         {points.map((point, index) => <g key={index}>
-          <rect x={point.x - barWidth * 1.5 - 3} y={y(point.pass)} width={barWidth} height={bottom - y(point.pass)} rx="3" fill="#24815f"><title>{`${point.label} · PASS ${point.pass}`}</title></rect>
-          {point.fail > 0 && <rect x={point.x - barWidth / 2} y={y(point.fail)} width={barWidth} height={bottom - y(point.fail)} rx="3" fill="#d85b4f"><title>{`${point.label} · Material Fail ${point.fail}`}</title></rect>}
-          {point.testFail > 0 && <rect x={point.x + barWidth / 2 + 3} y={y(point.testFail)} width={barWidth} height={bottom - y(point.testFail)} rx="3" fill="#d28b23"><title>{`${point.label} · TEST FAIL ${point.testFail}`}</title></rect>}
+          {point.pass > 0 && <rect x={point.x - barWidth / 2} y={y(point.pass)} width={barWidth} height={bottom - y(point.pass)} rx="3" fill="#24815f"><title>{`${point.label} · PASS ${point.pass}`}</title></rect>}
+          {point.fail > 0 && <rect x={point.x - barWidth / 2} y={y(point.pass + point.fail)} width={barWidth} height={y(point.pass) - y(point.pass + point.fail)} rx="3" fill="#d85b4f"><title>{`${point.label} · Material Fail ${point.fail}`}</title></rect>}
+          {point.testFail > 0 && <rect x={point.x - barWidth / 2} y={y(point.total)} width={barWidth} height={y(point.pass + point.fail) - y(point.total)} rx="3" fill="#d28b23"><title>{`${point.label} · TEST FAIL ${point.testFail}`}</title></rect>}
         </g>)}
         <polyline points={points.map(point => `${point.x},${y(point.total)}`).join(' ')} fill="none" stroke="#ee8b2d" strokeWidth="3"/>
         {points.map((point, index) => <g key={index}><circle cx={point.x} cy={y(point.total)} r="5" fill="white" stroke="#ee8b2d" strokeWidth="3"><title>{`${point.label} · TOTAL ${point.total}`}</title></circle>{index % labelStep === 0 && <><text x={point.x} y={y(point.total) - 14} textAnchor="middle" fontSize="13" fontWeight="700" fill="#9a5a1d">{point.total}</text><text x={point.x} y={height - 10} textAnchor="middle" fontSize="12" fill="#60756a">{point.label}</text></>}</g>)}

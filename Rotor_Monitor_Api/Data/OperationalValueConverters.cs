@@ -55,7 +55,7 @@ public sealed class RegistrationSourceValueConverter() : ValueConverter<string, 
 
 public sealed class CompletionSourceValueConverter() : ValueConverter<string, short>(v => ToCode(v), v => FromCode(v))
 {
-    private static readonly Dictionary<string, short> Codes = new(StringComparer.Ordinal) { ["MES_TARGET_QUANTITY"] = 1, ["TARGET_REACHED_ALARM"] = 2, ["MO_NOT_INLINE_OR_CLOSED_ALARM"] = 3 };
+    private static readonly Dictionary<string, short> Codes = new(StringComparer.Ordinal) { ["MES_TARGET_QUANTITY"] = 1, ["TARGET_REACHED_ALARM"] = 2, ["MO_NOT_INLINE_OR_CLOSED_ALARM"] = 3, ["MANUAL"] = 4, ["TARGET_QUANTITY"] = 5 };
     private static readonly Dictionary<short, string> Values = Codes.ToDictionary(x => x.Value, x => x.Key);
     public static short ToCode(string value) => OperationalCodes.ToCode(value, Codes, "completion source");
     public static string FromCode(short code) => OperationalCodes.FromCode(code, Values, "completion source");

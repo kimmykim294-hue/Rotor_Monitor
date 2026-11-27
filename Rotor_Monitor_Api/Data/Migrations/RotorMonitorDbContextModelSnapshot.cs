@@ -263,6 +263,8 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ChangedAt");
+
                     b.HasIndex("MachineRefId", "ChangedAt");
 
                     b.ToTable("machine_process_changes", (string)null);
@@ -471,6 +473,8 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .HasDefaultValue((short)5);
 
                     b.HasKey("Id");
+
+                    b.HasIndex("OccurredAt");
 
                     b.HasIndex("MachineRefId", "Status", "OccurredAt")
                         .IsUnique();
@@ -1054,6 +1058,9 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<DateTimeOffset?>("PurgeAfter")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<short>("PurgedProcessMask")
+                        .HasColumnType("smallint");
+
                     b.Property<short>("Status")
                         .HasColumnType("smallint");
 
@@ -1071,6 +1078,8 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     b.HasIndex("WorkOrderNumber")
                         .IsUnique();
+
+                    b.HasIndex("Status", "CompletedAt");
 
                     b.HasIndex("Status", "PurgeAfter");
 
@@ -1172,6 +1181,12 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<int>("CurrentTestFailQty")
                         .HasColumnType("integer");
 
+                    b.Property<DateTimeOffset?>("DetailRetentionCompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("DetailRetentionStartedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<int>("FailAttemptQty")
                         .HasColumnType("integer");
 
@@ -1223,6 +1238,8 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("ProcessType", "LastResultAt");
+
+                    b.HasIndex("Status", "CompletedAt");
 
                     b.HasIndex("Status", "PurgeAfter");
 

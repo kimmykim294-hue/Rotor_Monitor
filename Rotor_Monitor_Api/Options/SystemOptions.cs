@@ -12,14 +12,18 @@ public sealed class ShiftScheduleOptions
 public sealed class RetentionOptions
 {
     public const string SectionName = "Retention";
-    public int CompletedWorkOrderDays { get; set; } = 7;
+    public int CompletedWorkOrderDays { get; set; } = 90;
     public int OperationalEventDays { get; set; } = 30;
+    public int HistoryYears { get; set; } = 1;
+    public int BatchSize { get; set; } = 1000;
+    public int MaxBatchesPerRun { get; set; } = 50;
 }
 
 public sealed class TimeOptions
 {
     public const string SectionName = "Time";
     public string PlantTimeZoneId { get; set; } = "Asia/Bangkok";
+    public int RunningWorkOrderInactivityMinutes { get; set; } = 30;
 }
 
 public sealed class WorkOrderApiOptions

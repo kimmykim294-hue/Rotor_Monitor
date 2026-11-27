@@ -27,3 +27,6 @@ public sealed class ProductionBusyException(Exception innerException)
 
 public sealed class SourceLogConflictException()
     : Exception("SOURCE_LOG_CONFLICT: This machine/sourceLogId already belongs to another eventId. Retry using the original eventId; use a new sourceLogId only for a genuinely new test.");
+
+public sealed class ProductionHistoryExpiredException()
+    : InvalidOperationException("WO_HISTORY_EXPIRED: This work-order history or process has already passed its retention period.");

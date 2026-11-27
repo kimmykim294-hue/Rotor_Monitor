@@ -20,6 +20,8 @@ public sealed class WorkOrderProcessSummary
     public string Status { get; set; } = "ACTIVE";
     public DateTimeOffset? CompletedAt { get; set; }
     public DateTimeOffset? PurgeAfter { get; set; }
+    public DateTimeOffset? DetailRetentionStartedAt { get; set; }
+    public DateTimeOffset? DetailRetentionCompletedAt { get; set; }
     public string? CompletionSource { get; set; }
     public string? CompletedBy { get; set; }
     public string? CompletionNote { get; set; }

@@ -210,13 +210,29 @@ public sealed class DashboardQueryService(
             alarm = alarmMachines
         };
 
-        var activeWorkOrders = await (from process in db.WorkOrderProcessSummaries.Include(x => x.WorkOrderRecord).AsNoTracking()
-                                      join order in db.WorkOrders.AsNoTracking() on process.WorkOrderRecord!.WorkOrderNumber equals order.WorkOrderNumber
-                                      where process.ProcessType == processType && process.Status == "ACTIVE" &&
-                                          (process.MesPassQty ?? process.CurrentPassQty) < order.TargetQty
-                                      orderby process.LastResultAt descending, order.WorkOrderNumber
+        var runningWorkOrderWindowMinutes = Math.Max(1, timeOptions.Value.RunningWorkOrderInactivityMinutes);
+        var runningCutoff = now.AddMinutes(-runningWorkOrderWindowMinutes);
+        var activeMachineRows = await db.MachineStates.AsNoTracking()
+            .Where(x => x.Machine.ProcessType == processType && x.CurrentWorkOrderRefId != null &&
+                x.LastProductionSentAt >= runningCutoff)
+            .GroupBy(x => x.CurrentWorkOrderRefId!.Value)
+            .Select(group => new
+            {
+                WorkOrderRefId = group.Key,
+                MachineCount = group.Count(),
+                LastProductionAt = group.Max(x => x.LastProductionSentAt)!.Value
+            })
+            .OrderByDescending(x => x.LastProductionAt)
+            .Take(5)
+            .ToListAsync(cancellationToken);
+        var activeWorkOrderIds = activeMachineRows.Select(x => x.WorkOrderRefId).ToList();
+        var activeMachineCounts = activeMachineRows.ToDictionary(x => x.WorkOrderRefId);
+        var activeWorkOrders = await (from process in db.WorkOrderProcessSummaries.AsNoTracking()
+                                      join order in db.WorkOrders.AsNoTracking() on process.WorkOrderRefId equals order.Id
+                                      where process.ProcessType == processType && activeWorkOrderIds.Contains(order.Id)
                                       select new
                                       {
+                                          WorkOrderRefId = order.Id,
                                           workOrder = order.WorkOrderNumber,
                                           order.Model,
                                           order.TargetQty,
@@ -227,16 +243,10 @@ public sealed class DashboardQueryService(
                                               Math.Min(100m, (process.MesPassQty ?? process.CurrentPassQty) * 100m / order.TargetQty),
                                           process.LastResultAt
                                       })
-            .Take(5)
             .ToListAsync(cancellationToken);
-        var activeWorkOrderNumbers = activeWorkOrders.Select(x => x.workOrder).ToList();
-        var activeMachineCounts = await db.MachineStates.AsNoTracking()
-            .Where(x => processMachineIds.Contains(x.Machine.MachineId) && x.CurrentWorkOrderRecord != null &&
-                activeWorkOrderNumbers.Contains(x.CurrentWorkOrderRecord.WorkOrderNumber))
-            .GroupBy(x => x.CurrentWorkOrderRecord!.WorkOrderNumber)
-            .Select(g => new { WorkOrder = g.Key, MachineCount = g.Count() })
-            .ToDictionaryAsync(x => x.WorkOrder, x => x.MachineCount, cancellationToken);
-        var runningWorkOrders = activeWorkOrders.Select(x => new
+        var runningWorkOrders = activeWorkOrders
+            .OrderByDescending(x => activeMachineCounts[x.WorkOrderRefId].LastProductionAt)
+            .Select(x => new
         {
             x.workOrder,
             x.Model,
@@ -245,8 +255,8 @@ public sealed class DashboardQueryService(
             x.LocalActualQty,
             x.MesSyncedAt,
             x.progressPercent,
-            machineCount = activeMachineCounts.GetValueOrDefault(x.workOrder),
-            x.LastResultAt
+            machineCount = activeMachineCounts[x.WorkOrderRefId].MachineCount,
+            LastResultAt = activeMachineCounts[x.WorkOrderRefId].LastProductionAt
         }).ToList();
 
         var attemptMetrics = await db.ProductionHourlySummaries.AsNoTracking()
@@ -428,6 +438,7 @@ public sealed class DashboardQueryService(
             topOutputMachines,
             machineStatus,
             runningWorkOrders,
+            runningWorkOrderWindowMinutes,
             productionIssues,
             productionIssueCount,
             productionOutput,

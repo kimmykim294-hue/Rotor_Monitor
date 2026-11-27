@@ -91,6 +91,8 @@ public sealed class ProductionResultService(
             throw new ArgumentException("resultAt is required.");
         if (request.ResultAt.Offset != TimeSpan.Zero)
             throw new ArgumentException("resultAt must be a UTC timestamp ending with Z.");
+        if (request.ResultAt > serverReceivedAt.AddMinutes(10))
+            throw new ArgumentException("resultAt cannot be more than 10 minutes in the future.");
 
         var duplicate = await db.ProductionResultEvents.AsNoTracking()
             .FirstOrDefaultAsync(x => x.EventId == request.EventId, cancellationToken);
@@ -99,6 +101,9 @@ public sealed class ProductionResultService(
         var machineId = MachineRegistrationService.NormalizeMacAddress(request.Machine.MacAddress)
             ?? throw new ArgumentException("machine.macAddress must be a valid 12-digit MAC address.");
 
+        if (request.ResultAt < timeProvider.GetUtcNow().AddYears(-retentionOptions.Value.HistoryYears) &&
+            !await db.WorkOrders.AnyAsync(x => x.WorkOrderNumber == request.Production.WorkOrder.Trim(), cancellationToken))
+            throw new ProductionHistoryExpiredException();
         await workOrderAutoProvisionService.EnsureExistsAsync(
             request.Production.WorkOrder.Trim(), cancellationToken);
 
@@ -132,6 +137,8 @@ public sealed class ProductionResultService(
 
             var workOrder = await db.WorkOrders.SingleAsync(
                 x => x.WorkOrderNumber == workOrderNo, cancellationToken);
+            if ((workOrder.PurgedProcessMask & ProductionProcessValueConverter.ToCode(processType)) != 0)
+                throw new ProductionHistoryExpiredException();
             var processSummary = await db.WorkOrderProcessSummaries.Include(x => x.WorkOrderRecord).SingleOrDefaultAsync(x =>
                 x.WorkOrderRecord!.WorkOrderNumber == workOrderNo && x.ProcessType == processType &&
                 x.OperationCode == operationCode, cancellationToken);

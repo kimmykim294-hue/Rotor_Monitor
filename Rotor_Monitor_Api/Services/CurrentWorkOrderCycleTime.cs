@@ -13,7 +13,9 @@ public static class CurrentWorkOrderCycleTime
         var ids = pairs.Select(x => x.Key).ToArray();
         var orders = pairs.Select(x => x.Value!).ToArray();
         var processCode = ProductionProcessValueConverter.ToCode(processType);
-        // One page-scoped query, not one history query per card. No day restriction.
+        // Hourly totals are updated in the ingestion transaction. Retention atomically
+        // moves each archived operation to daily totals. Sum both without reading raw
+        // history or double-counting a partially deleted archived operation.
         var rows = await db.Database.SqlQuery<CycleRow>($"""
             WITH assignments AS (
                 SELECT a.*, m."Id" AS machine_ref_id, w."Id" AS work_order_ref_id
@@ -21,19 +23,17 @@ public static class CurrentWorkOrderCycleTime
                 JOIN machines m ON m."MachineId"=a.machine_id
                 JOIN work_orders w ON w."WorkOrderNumber"=a.work_order
             ), samples AS (
-            SELECT a.machine_id, SUM(e."CycleTimeSeconds") AS total, COUNT(e."CycleTimeSeconds") AS n
+            SELECT a.machine_id, SUM(h."CycleTimeTotalSeconds") AS total, SUM(h."CycleTimeSamples") AS n
             FROM assignments a
-            LEFT JOIN production_result_events e ON e."MachineRefId"=a.machine_ref_id
-                AND e."WorkOrderRefId"=a.work_order_ref_id AND e."ProcessType"={processCode}
-                AND e."Disposition"=1 AND e."CycleTimeSeconds">=0
+            LEFT JOIN production_hourly_summaries h ON h."MachineRefId"=a.machine_ref_id
+                AND h."WorkOrderRefId"=a.work_order_ref_id AND h."ProcessType"={processCode}
+                AND h."CycleTimeTotalSeconds">=0 AND h."CycleTimeSamples">0
             GROUP BY a.machine_id
             UNION ALL
             SELECT a.machine_id, SUM(d."CycleTimeTotalSeconds"), SUM(d."CycleTimeSamples")
             FROM assignments a
-            JOIN machines m ON m."MachineId"=a.machine_id
-            JOIN work_orders w ON w."WorkOrderNumber"=a.work_order
-            JOIN production_daily_summaries d ON d."MachineRefId"=m."Id"
-                AND d."WorkOrderRefId"=w."Id" AND d."ProcessType"={processCode}
+            JOIN production_daily_summaries d ON d."MachineRefId"=a.machine_ref_id
+                AND d."WorkOrderRefId"=a.work_order_ref_id AND d."ProcessType"={processCode}
                 AND d."CycleTimeTotalSeconds">=0 AND d."CycleTimeSamples">0
             GROUP BY a.machine_id
             )

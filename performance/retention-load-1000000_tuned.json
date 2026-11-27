@@ -1,0 +1,158 @@
+{
+  "date": "2026-11-27T06:12:59.1329465+00:00",
+  "seededRows": 1000000,
+  "remainingRawRows": 861916,
+  "databaseBytes": 1228650175,
+  "archivedScopes": 40,
+  "method": "Actual C# application services \u002B PostgreSQL; excludes HTTP/authentication, browser rendering and SignalR client delivery. Synthetic seed is loaded set-wise with triggers disabled only during fixture creation; all original indexes and triggers restored for measurements. Uncached overview queries are deliberately measured.",
+  "cluster": "127.0.0.1:55441",
+  "database": "rotor_retention_load_1000000_tuned",
+  "fsync": true,
+  "synchronousCommit": true,
+  "machineCount": 100,
+  "seedResultMix": "85% PASS / 10% FAIL / 5% NG; unique SN per process",
+  "reports": [
+    {
+      "phase": "baseline",
+      "elapsedSeconds": 45.4305554,
+      "attempted": 913,
+      "accepted": 913,
+      "stored": 913,
+      "achievedResultsPerSecond": 20.288888888888888,
+      "errors": [],
+      "counts": {
+        "PASS": 776,
+        "NG": 46,
+        "FAIL": 91
+      },
+      "latencies": {
+        "yield": {
+          "Count": 166,
+          "P50": 30.12,
+          "P95": 49.77,
+          "P99": 786.4,
+          "Max": 800.99
+        },
+        "overview_uncached": {
+          "Count": 170,
+          "P50": 15.91,
+          "P95": 70.48,
+          "P99": 450.06,
+          "Max": 485.58
+        },
+        "machines": {
+          "Count": 164,
+          "P50": 28.38,
+          "P95": 58.88,
+          "P99": 1073.53,
+          "Max": 1083.95
+        },
+        "ingestion": {
+          "Count": 913,
+          "P50": 27.27,
+          "P95": 99.58,
+          "P99": 693.84,
+          "Max": 1170.6
+        }
+      },
+      "retention": []
+    },
+    {
+      "phase": "concurrent_retention",
+      "elapsedSeconds": 45.4827794,
+      "attempted": 903,
+      "accepted": 903,
+      "stored": 903,
+      "achievedResultsPerSecond": 20.066666666666666,
+      "errors": [],
+      "counts": {
+        "PASS": 767,
+        "NG": 45,
+        "FAIL": 91
+      },
+      "latencies": {
+        "yield": {
+          "Count": 172,
+          "P50": 22.42,
+          "P95": 30.23,
+          "P99": 32.45,
+          "Max": 32.6
+        },
+        "overview_uncached": {
+          "Count": 176,
+          "P50": 11.66,
+          "P95": 17.99,
+          "P99": 31.64,
+          "Max": 33.05
+        },
+        "retention_pass": {
+          "Count": 4,
+          "P50": 5802.83,
+          "P95": 5930.37,
+          "P99": 5930.37,
+          "Max": 5930.37
+        },
+        "machines": {
+          "Count": 171,
+          "P50": 20.78,
+          "P95": 26.68,
+          "P99": 31.25,
+          "Max": 31.86
+        },
+        "ingestion": {
+          "Count": 903,
+          "P50": 22,
+          "P95": 32.37,
+          "P99": 39.81,
+          "Max": 52.04
+        }
+      },
+      "retention": [
+        {
+          "LockAcquired": true,
+          "DetailBatches": 50,
+          "HistoryBatches": 0,
+          "OperationalEvents": 0,
+          "StatusEvents": 0,
+          "StatusSpans": 0,
+          "ProcessChanges": 0,
+          "Sessions": 0,
+          "Blocked": []
+        },
+        {
+          "LockAcquired": true,
+          "DetailBatches": 50,
+          "HistoryBatches": 0,
+          "OperationalEvents": 0,
+          "StatusEvents": 0,
+          "StatusSpans": 0,
+          "ProcessChanges": 0,
+          "Sessions": 0,
+          "Blocked": []
+        },
+        {
+          "LockAcquired": true,
+          "DetailBatches": 50,
+          "HistoryBatches": 0,
+          "OperationalEvents": 0,
+          "StatusEvents": 0,
+          "StatusSpans": 0,
+          "ProcessChanges": 0,
+          "Sessions": 0,
+          "Blocked": []
+        },
+        {
+          "LockAcquired": true,
+          "DetailBatches": 10,
+          "HistoryBatches": 0,
+          "OperationalEvents": 0,
+          "StatusEvents": 0,
+          "StatusSpans": 0,
+          "ProcessChanges": 0,
+          "Sessions": 0,
+          "Blocked": []
+        }
+      ]
+    }
+  ]
+}

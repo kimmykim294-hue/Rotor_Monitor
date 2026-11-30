@@ -11,7 +11,9 @@ public static class MesArchiveEndpoints
         group.MapGet("/mes-session", Status).WithTags("MES Archive");
         group.MapDelete("/mes-session", Logout).WithTags("MES Archive");
         group.MapGet("/work-orders/{workOrder}/mes-archive/scope", ScopeAsync).WithTags("MES Archive");
-        group.MapPost("/work-orders/{workOrder}/mes-archive/search", SearchAsync).WithTags("MES Archive");
+        group.MapPost("/work-orders/{workOrder}/mes-archive/search", SearchAsync)
+            .WithRequestTimeout("batch")
+            .WithTags("MES Archive");
         return group;
     }
 

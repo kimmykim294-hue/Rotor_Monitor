@@ -220,7 +220,7 @@ export default function WorkOrderYield() {
       <div className="wo-yield-definition">Yield uses one latest result per serial within each process.
         <span>PASS ÷ tested pieces × 100</span></div>
       <div className="wo-yield-definition wo-yield-ng-definition">
-        <span>Pass Yield = (Total Test − Material Fail) ÷ Target × 100</span>
+        <span>Pass Yield = (Target − Material Fail) ÷ Target × 100</span>
       </div>
       <div className="wo-yield-summary-grid">
         {processes.map(({ type, title }) => <YieldSummary key={type} title={title}

@@ -41,7 +41,9 @@ function MesArchiveContent({ workOrder }) {
   const windows=productionWindows(selected,scope?.maximumWindowMinutes)
   const selectedWindow=windows[Math.min(windowIndex,Math.max(0,windows.length-1))]
   const payload=selected&&selectedWindow?{groupName:selected.groupName,lineName:selected.lineName,from:selectedWindow.from,to:selectedWindow.to,page,pageSize:PAGE_SIZE,search:search.trim()||null}:null
-  const searchResource=useApiResource(options=>submitted?rotorApi.mesArchiveSearch(workOrder,submitted.payload,options):Promise.resolve(null),[workOrder,submitted],0,45000)
+  // The MES client can take up to 45 seconds before the API returns a useful timeout response.
+  // Keep the browser deadline longer so it does not abort the API request and surface a 499.
+  const searchResource=useApiResource(options=>submitted?rotorApi.mesArchiveSearch(workOrder,submitted.payload,options):Promise.resolve(null),[workOrder,submitted],0,60000)
   const result=searchResource.data
   const scopeLoading=open&&scopeResource.loading
   const loading=submitted!==null&&searchResource.loading
@@ -67,7 +69,7 @@ function MesArchiveContent({ workOrder }) {
           <label>Production scope<select value={scopeIndex} onChange={event=>setScopeIndex(Number(event.target.value))}>{scope.scopes.map((item,index)=><option value={index} key={item.id}>{item.groupName} / {item.stationName||'—'} / {item.lineName} · {item.machineName||item.machineId}</option>)}</select></label>
           <label>Production time<select value={windowIndex} onChange={event=>selectWindow(Number(event.target.value))}>{windows.map((item,index)=><option value={index} key={item.from}>{windowLabel(item.from,item.to)}</option>)}</select></label>
           <label>Search serial / log / operator<input value={search} onChange={event=>{setSearch(event.target.value);setSubmitted(null)}} placeholder="Optional"/></label>
-          <button disabled={loading}>{loading?'Loading...':'Search MES'}</button>
+          <button disabled={loading}>{loading?'Searching MES...':'Search MES'}</button>
         </form>
         {result && <div className="mes-results"><div className="mes-results-head"><div><strong>Archive results</strong><span>{result.total.toLocaleString()} records · MES Archive</span></div><span>Page {result.page} of {result.totalPages}</span></div>
           <div className="table-wrap"><table><thead><tr><th>Time</th><th>Group</th><th>Serial Number</th><th>Machine</th><th>Model</th><th>Output</th><th>Log ID</th></tr></thead><tbody>{result.items.map((item,index)=><tr key={item.logId||`${item.serialNumber}-${item.testAt}-${index}`}><td>{formatDateTime(item.testAt)}</td><td>{item.groupName||'—'}</td><td><strong>{item.serialNumber||'—'}</strong></td><td>{item.equipmentId||selected.machineId||'—'}</td><td>{item.model||'—'}</td><td><span className={`output ${(item.result||'').toLowerCase()}`}>{item.result||'—'}</span></td><td>{item.logId||'—'}</td></tr>)}</tbody></table>{!result.items.length&&<div className="empty-table">No MES records found in this time window.</div>}</div>

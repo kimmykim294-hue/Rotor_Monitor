@@ -30,6 +30,7 @@ export default function WorkOrderRetention({ onSelect,processType }) {
     { value: 'WAITING', label: 'Waiting for retention', count: data?.waiting, icon: 'clock' },
     { value: 'ARCHIVED', label: 'Retention completed', count: data?.archived, icon: 'check' },
   ]
+  const retentionDateLabel = status === 'ARCHIVED' ? 'Retention completed' : status === 'WAITING' ? 'Retention due' : 'Retention date'
   return <div className="retention-view" aria-busy={loading}>
     <div className="retention-overview" role="group" aria-label="Filter retention status">
       {filters.map(filter => <button key={filter.value} className={`retention-summary ${filter.value.toLowerCase()}`} aria-pressed={status === filter.value} onClick={() => { setStatus(filter.value); setPage(1) }}>
@@ -48,11 +49,11 @@ export default function WorkOrderRetention({ onSelect,processType }) {
       </div>
       {error && <div className="retention-error" role="alert">{error} <button onClick={() => resource.reload()} disabled={loading}>Retry</button></div>}
       <div className="retention-list-meta"><span>{data ? `${data.total.toLocaleString()} work orders${search ? ' matching search' : ''}` : 'Work orders'}</span><span role="status">{loading ? 'Updating…' : 'Dates shown in Thailand time'}</span></div>
-      <div className="table-wrap retention-table-wrap"><table className="retention-table"><thead><tr><th>Work order / Model</th><th>Actual / Target</th><th>WO completed</th><th>Retention due</th><th>Status</th><th><span className="retention-sr-only">Open work order</span></th></tr></thead><tbody>
+      <div className="table-wrap retention-table-wrap"><table className="retention-table"><thead><tr><th>Work order / Model</th><th>Actual / Target</th><th>WO completed</th><th>{retentionDateLabel}</th><th>Status</th><th><span className="retention-sr-only">Open work order</span></th></tr></thead><tbody>
         {data?.items.map(item => { const state = retentionState(item, data.serverTime); const processLabel = item.processType === 'ACTIVE_BALANCE' ? 'Balance' : item.processType === 'AUTO_INSERT_MAGNET_RUBBER' ? 'Insert' : item.processType; return <tr key={`${item.workOrder}:${item.processType}:${item.operationCode}`}>
           <td><button className="retention-wo-link" onClick={() => onSelect(item.workOrder)}>{item.workOrder}</button><small>{item.model || 'No model supplied'} · {processLabel}</small></td>
           <td><strong>{item.actualQty == null ? '—' : item.actualQty.toLocaleString()}</strong><span className="retention-muted"> / {item.targetQty.toLocaleString()}</span><small>{item.actualQty == null ? 'MES pending' : 'MES · pcs'}</small></td>
-          <td>{item.completedAt ? formatDateTime(item.completedAt) : '—'}</td><td>{item.purgeAfter ? formatDateTime(item.purgeAfter) : '—'}</td>
+          <td>{item.completedAt ? formatDateTime(item.completedAt) : '—'}</td><td>{(item.status === 'ARCHIVED' ? item.detailRetentionCompletedAt : item.purgeAfter) ? formatDateTime(item.status === 'ARCHIVED' ? item.detailRetentionCompletedAt : item.purgeAfter) : '—'}</td>
           <td><span className={`retention-badge ${state.kind}`}><i/>{state.label}</span><small>{state.note}</small></td>
           <td><button className="retention-open-row" onClick={() => onSelect(item.workOrder)} aria-label={`Open work order ${item.workOrder}`}><Icon name="chev" size={18}/></button></td>
         </tr> })}

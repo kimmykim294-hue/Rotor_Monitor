@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -79,6 +80,8 @@ public sealed class MesArchiveService(
             !string.Equals(authorization.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase) ||
             string.IsNullOrWhiteSpace(authorization.Parameter))
             throw new MesArchiveException("A website login token is required for MES archive search.", StatusCodes.Status401Unauthorized);
+        if (string.IsNullOrWhiteSpace(session.AccessToken) || session.AccessTokenExpiresAt <= DateTimeOffset.UtcNow)
+            throw new MesArchiveException("The MES session token has expired. Please sign in again.", StatusCodes.Status401Unauthorized);
 
         ValidateSearch(request);
         var scopes = await db.WorkOrderProductionScopes.AsNoTracking().Where(x =>
@@ -95,7 +98,7 @@ public sealed class MesArchiveService(
         var cacheKey = $"mes-results:{workOrder}:{request.GroupName}:{request.LineName}:{request.From.UtcTicks}:{request.To.UtcTicks}";
         if (!cache.TryGetValue(cacheKey, out List<MesArchiveResult>? records) || records is null)
         {
-            records = await LoadFromMesAsync(workOrder, request, session, authorization.Parameter, cancellationToken);
+            records = await LoadFromMesAsync(workOrder, request, session, cancellationToken);
             cache.Set(cacheKey, records, TimeSpan.FromMinutes(Math.Max(1, _options.CacheMinutes)));
         }
         var filtered = string.IsNullOrWhiteSpace(request.Search) ? records : records.Where(x =>
@@ -108,20 +111,19 @@ public sealed class MesArchiveService(
     }
 
     private async Task<List<MesArchiveResult>> LoadFromMesAsync(string workOrder, MesArchiveSearchRequest request,
-        StoredMesSession storedSession, string websiteToken, CancellationToken cancellationToken)
+        StoredMesSession storedSession, CancellationToken cancellationToken)
     {
         var session = storedSession.LoginResponse;
         var payload = new
         {
             moList = new[] { workOrder },
-            lineList = new[] { request.LineName },
-            groupList = new[] { request.GroupName },
             finalFlag = false,
             from = FormatMesTime(request.From),
             to = FormatMesTime(request.To),
             session
         };
-        using var response = await PostAsync("MesData", "mes/get-test-data", payload, cancellationToken, websiteToken);
+        using var response = await PostAsync("MesData", "mes/get-test-data", payload, cancellationToken,
+            storedSession.AccessToken, workOrder, storedSession.Details.Id);
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
         {
             await sessionStore.RevokeAsync(storedSession, cancellationToken);
@@ -141,10 +143,17 @@ public sealed class MesArchiveService(
         var envelope = await response.Content.ReadFromJsonAsync<MesTestDataEnvelope>(cancellationToken: cancellationToken)
             ?? throw new MesArchiveException("MES returned an invalid archive response.");
         if (!envelope.Success) throw new MesArchiveException(envelope.Message ?? "MES archive search failed.");
-        if (envelope.Data.Count > _options.MaximumRecords)
+        // The MES endpoint's lineList/groupList query path can stall even though the
+        // equivalent work-order/time request returns immediately. Rotor's production
+        // group is also a process label (for example BALANCING), while MES can return
+        // a different group key (for example ROTOR_BALANCE), so it must not be used
+        // as an MES data filter. Match the proven request and scope the rows by line.
+        var scopedRows = envelope.Data.Where(row =>
+            EqualsMesValue(row.LineName, request.LineName)).ToList();
+        if (scopedRows.Count > _options.MaximumRecords)
             throw new MesArchiveException($"MES returned more than {_options.MaximumRecords:N0} records. Please select a shorter time range.", StatusCodes.Status413PayloadTooLarge);
 
-        var records = envelope.Data.Select(MapResult)
+        var records = scopedRows.Select(MapResult)
             .GroupBy(x => string.IsNullOrWhiteSpace(x.LogId)
                 ? $"{x.SerialNumber}|{x.TestAt:O}|{x.Result}" : x.LogId, StringComparer.OrdinalIgnoreCase)
             .Select(x => x.First()).OrderByDescending(x => x.TestAt).ToList();
@@ -160,8 +169,10 @@ public sealed class MesArchiveService(
         row.SubProgramVersion, row.TestItemFilePath, row.LogDataFilePath, row.TestData);
 
     private async Task<HttpResponseMessage> PostAsync(string clientName, string path, object payload,
-        CancellationToken cancellationToken, string? bearerToken = null)
+        CancellationToken cancellationToken, string? bearerToken = null, string? workOrder = null,
+        string? sessionId = null)
     {
+        var started = Stopwatch.GetTimestamp();
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, path)
@@ -170,10 +181,21 @@ public sealed class MesArchiveService(
             };
             if (!string.IsNullOrWhiteSpace(bearerToken))
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
-            return await httpClientFactory.CreateClient(clientName).SendAsync(request, cancellationToken);
+            logger.LogInformation(
+                "Sending MES archive request for WO {WorkOrder}; path={Path}, sessionId={SessionId}, hasBearer={HasBearer}",
+                workOrder, path, sessionId, !string.IsNullOrWhiteSpace(bearerToken));
+            var response = await httpClientFactory.CreateClient(clientName).SendAsync(request, cancellationToken);
+            logger.LogInformation(
+                "MES archive responded for WO {WorkOrder}; status={StatusCode}, elapsedMs={ElapsedMilliseconds}",
+                workOrder, (int)response.StatusCode, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            return response;
         }
         catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+            logger.LogWarning(
+                "MES archive timed out for WO {WorkOrder}; path={Path}, sessionId={SessionId}, hasBearer={HasBearer}, elapsedMs={ElapsedMilliseconds}",
+                workOrder, path, sessionId, !string.IsNullOrWhiteSpace(bearerToken),
+                Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             throw new MesArchiveException("MES did not respond within the allowed time.", StatusCodes.Status504GatewayTimeout);
         }
         catch (HttpRequestException exception)
@@ -207,6 +229,8 @@ public sealed class MesArchiveService(
     }
 
     private static bool Contains(string? value, string search) => value?.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase) == true;
+    private static bool EqualsMesValue(string? value, string expected) =>
+        string.Equals(value?.Trim(), expected.Trim(), StringComparison.OrdinalIgnoreCase);
     private static string GetMesSessionError(string responseBody, HttpStatusCode statusCode)
     {
         if (!string.IsNullOrWhiteSpace(responseBody))

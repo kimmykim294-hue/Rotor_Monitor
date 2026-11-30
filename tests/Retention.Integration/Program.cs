@@ -182,6 +182,8 @@ try
     Check(yieldProcess.GetProperty("InputQty").GetInt32()==3 && yieldProcess.GetProperty("PassQty").GetInt32()==1 &&
         yieldProcess.GetProperty("FailQty").GetInt32()==1 && yieldProcess.GetProperty("TestFailQty").GetInt32()==1,
         "Yield still returns separate PASS, FAIL and Test fail totals after source retention");
+    Check(yieldProcess.GetProperty("NgYieldPercent").GetDecimal()==99m,
+        "Pass Yield uses (Target minus Material Fail) divided by Target");
     Check(!(await Service(db).PurgeProcessBatchAsync(wo.Id,balance,default)).Progress,"100-day history is kept until the one-year deadline");
     var recent=await Order("_89",now.AddDays(-89));var recentSummary=await Summary(recent,balance);
     Check(!(await Service(db).ArchiveDetailsBatchAsync(recentSummary.Id,default)).Progress,"89-day WO details are not eligible");

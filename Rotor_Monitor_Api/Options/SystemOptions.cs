@@ -12,6 +12,7 @@ public sealed class ShiftScheduleOptions
 public sealed class RetentionOptions
 {
     public const string SectionName = "Retention";
+    public const int MinimumCompletedWorkOrderDays = 90;
     public int CompletedWorkOrderDays { get; set; } = 90;
     public int OperationalEventDays { get; set; } = 30;
     public int HistoryYears { get; set; } = 1;

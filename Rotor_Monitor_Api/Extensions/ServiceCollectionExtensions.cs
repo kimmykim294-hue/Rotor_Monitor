@@ -76,6 +76,12 @@ public static class ServiceCollectionExtensions
                 x.HistoryYears is >= 1 and <= 10 && x.BatchSize is >= 1 and <= 5000 &&
                 x.MaxBatchesPerRun is >= 1 and <= 100, "Invalid retention policy or batch limits.")
             .ValidateOnStart();
+        // Detailed production history is a fixed minimum 90-day policy. Clamp stale
+        // deployment/environment overrides (notably the former 7-day value).
+        services.PostConfigure<RetentionOptions>(options =>
+            options.CompletedWorkOrderDays = Math.Max(
+                RetentionOptions.MinimumCompletedWorkOrderDays,
+                options.CompletedWorkOrderDays));
         services.Configure<TimeOptions>(configuration.GetSection(TimeOptions.SectionName));
         services.Configure<WorkOrderApiOptions>(configuration.GetSection(WorkOrderApiOptions.SectionName));
         services.Configure<MesArchiveOptions>(configuration.GetSection(MesArchiveOptions.SectionName));

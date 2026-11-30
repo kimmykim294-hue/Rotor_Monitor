@@ -215,7 +215,7 @@ public static class WorkOrderEndpoints
             return inputQty == 0 ? new(processType, "NO_DATA")
                 : new(processType, "AVAILABLE", inputQty, passQty, failQty, testFailQty,
                     passQty * 100m / inputQty,
-                    targetQty > 0 ? (inputQty - failQty) * 100m / targetQty : null,
+                    targetQty > 0 ? (targetQty - failQty) * 100m / targetQty : null,
                     machines, machineData);
         }
     }

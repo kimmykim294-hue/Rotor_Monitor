@@ -154,6 +154,10 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("MachineVersion")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<long>("MaintenanceCount")
                         .HasColumnType("bigint");
 

@@ -68,7 +68,7 @@ export function useDashboardRealtime(enabled = true, processType = null) {
     }
     const stateChanged = payload => {
       if (!payload?.machineId) return
-      const signature = `${payload.processType || ''}\u0000${payload.status || ''}\u0000${payload.message || ''}`
+      const signature = `${payload.processType || ''}\u0000${payload.status || ''}\u0000${payload.message || ''}\u0000${payload.machineVersion || ''}`
       const heartbeatTime = Date.parse(payload.lastHeartbeatAt || '')
       const previousTime = knownHeartbeats.current[payload.machineId] || 0
       if (Number.isFinite(heartbeatTime) && heartbeatTime <= previousTime) return

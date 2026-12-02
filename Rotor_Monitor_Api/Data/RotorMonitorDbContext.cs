@@ -163,6 +163,7 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
         {
             entity.ToTable("machines");
             entity.Property(x => x.DeviceName).HasMaxLength(100);
+            entity.Property(x => x.MachineVersion).HasMaxLength(100);
             entity.Property(x => x.Location).HasMaxLength(300);
             entity.Property(x => x.RegistrationSource).HasConversion<RegistrationSourceValueConverter>();
             entity.Property(x => x.ProcessType).HasMaxLength(50).HasDefaultValue(ProductionProcesses.ActiveBalance);

@@ -459,21 +459,34 @@ public sealed class DashboardQueryService(
             db.MachineProcessStates.Any(p => p.MachineRefId == x.Id && p.ProcessType == processType));
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var pattern = $"%{search}%";
-            query = query.Where(machine =>
-                EF.Functions.ILike(machine.MachineId, pattern) ||
-                EF.Functions.ILike(machine.MachineName, pattern) ||
-                (machine.Location != null && EF.Functions.ILike(machine.Location, pattern)) ||
-                (machine.DeviceName != null && EF.Functions.ILike(machine.DeviceName, pattern)) ||
-                db.MachineProcessStates.Any(p => p.MachineRefId == machine.Id && p.ProcessType == processType &&
-                    ((p.GroupName != null && EF.Functions.ILike(p.GroupName, pattern)) ||
-                     (p.StationName != null && EF.Functions.ILike(p.StationName, pattern)) ||
-                     (p.LineName != null && EF.Functions.ILike(p.LineName, pattern)))) ||
-                db.MachineProcessStates.Any(state => state.MachineRefId == machine.Id &&
-                    state.ProcessType == processType && state.CurrentWorkOrderRefId != null &&
-                    state.CurrentWorkOrderRecord != null &&
-                    (EF.Functions.ILike(state.CurrentWorkOrderRecord.WorkOrderNumber, pattern) ||
-                     EF.Functions.ILike(state.CurrentWorkOrderRecord.Model, pattern))));
+            var normalizedSearch = search.ToUpperInvariant();
+            var exactMachineMatch = await query.AnyAsync(machine =>
+                machine.MachineId.ToUpper() == normalizedSearch ||
+                machine.MachineName.ToUpper() == normalizedSearch ||
+                (machine.DeviceName != null && machine.DeviceName.ToUpper() == normalizedSearch), cancellationToken);
+            if (exactMachineMatch)
+                query = query.Where(machine =>
+                    machine.MachineId.ToUpper() == normalizedSearch ||
+                    machine.MachineName.ToUpper() == normalizedSearch ||
+                    (machine.DeviceName != null && machine.DeviceName.ToUpper() == normalizedSearch));
+            else
+            {
+                var pattern = $"%{search}%";
+                query = query.Where(machine =>
+                    EF.Functions.ILike(machine.MachineId, pattern) ||
+                    EF.Functions.ILike(machine.MachineName, pattern) ||
+                    (machine.Location != null && EF.Functions.ILike(machine.Location, pattern)) ||
+                    (machine.DeviceName != null && EF.Functions.ILike(machine.DeviceName, pattern)) ||
+                    db.MachineProcessStates.Any(p => p.MachineRefId == machine.Id && p.ProcessType == processType &&
+                        ((p.GroupName != null && EF.Functions.ILike(p.GroupName, pattern)) ||
+                         (p.StationName != null && EF.Functions.ILike(p.StationName, pattern)) ||
+                         (p.LineName != null && EF.Functions.ILike(p.LineName, pattern)))) ||
+                    db.MachineProcessStates.Any(state => state.MachineRefId == machine.Id &&
+                        state.ProcessType == processType && state.CurrentWorkOrderRefId != null &&
+                        state.CurrentWorkOrderRecord != null &&
+                        (EF.Functions.ILike(state.CurrentWorkOrderRecord.WorkOrderNumber, pattern) ||
+                         EF.Functions.ILike(state.CurrentWorkOrderRecord.Model, pattern))));
+            }
         }
 
         var allCount = await query.CountAsync(cancellationToken);
@@ -525,9 +538,15 @@ public sealed class DashboardQueryService(
 
         var total = await query.CountAsync(cancellationToken);
         var totalPages = Math.Max(1, (int)Math.Ceiling(total / (double)parameters.PageSize));
-        var machineIds = await query.OrderBy(x => x.MachineId)
+        // MachineName is the operator-facing identifier (for example MC-2). Sort
+        // naturally before paging so MC-10 does not appear between MC-1 and MC-2.
+        var machineDirectory = await query.Select(x => new { x.MachineId, x.MachineName })
+            .ToListAsync(cancellationToken);
+        var machineIds = machineDirectory
+            .OrderBy(x => x.MachineName, NaturalMachineNameComparer.Instance)
+            .ThenBy(x => x.MachineId, StringComparer.OrdinalIgnoreCase)
             .Skip((parameters.Page - 1) * parameters.PageSize).Take(parameters.PageSize)
-            .Select(x => x.MachineId).ToListAsync(cancellationToken);
+            .Select(x => x.MachineId).ToList();
         var items = await GetMachineRowsAsync(from, to, machineIds, cancellationToken, processType,parameters.Summary);
         return new
         {
@@ -904,13 +923,15 @@ public sealed class DashboardQueryService(
                 CurrentWorkOrder = x.CurrentWorkOrderRecord == null ? null : x.CurrentWorkOrderRecord.WorkOrderNumber,
                 x.LastHeartbeatAt
             }).ToDictionaryAsync(x => x.MachineId, cancellationToken);
+        var requestedOrder = machineIds.Select((machineId, index) => new { machineId, index })
+            .ToDictionary(x => x.machineId, x => x.index, StringComparer.OrdinalIgnoreCase);
         return machines.Select(machine =>
         {
             states.TryGetValue(machine.MachineId, out var state);
             return new OverviewMachineRow(machine.MachineId, machine.MachineName,
                 EffectiveStatus(state?.Status, state?.LastHeartbeatAt, offlineBefore),
                 state?.StatusMessage, state?.LastHeartbeatAt, state?.CurrentWorkOrder);
-        }).ToList();
+        }).OrderBy(machine => requestedOrder.GetValueOrDefault(machine.MachineId, int.MaxValue)).ToList();
     }
 
     private static string EffectiveStatus(
@@ -929,7 +950,7 @@ public sealed class DashboardQueryService(
         string processType,bool summary)
     {
         var machines = await db.Machines.AsNoTracking().Where(x => machineIds.Contains(x.MachineId)).OrderBy(x => x.MachineId)
-            .Select(x => new { x.Id, x.MachineId, x.MachineName, x.DeviceName, x.Location, x.ProcessType })
+            .Select(x => new { x.Id, x.MachineId, x.MachineName, x.DeviceName, x.MachineVersion, x.Location, x.ProcessType })
             .ToListAsync(cancellationToken);
         var states = await db.MachineStates.AsNoTracking()
             .Where(x => machineIds.Contains(x.Machine.MachineId))
@@ -940,7 +961,9 @@ public sealed class DashboardQueryService(
             join order in db.WorkOrders.AsNoTracking() on profile.CurrentWorkOrderRefId equals order.Id into orders
             from order in orders.DefaultIfEmpty()
             where machineIds.Contains(machine.MachineId) && profile.ProcessType == processType
-            select new { machine.MachineId, CurrentWorkOrder = order == null ? null : order.WorkOrderNumber })
+            select new { machine.MachineId,
+                CurrentWorkOrder = order == null ? null : order.WorkOrderNumber,
+                Model = order == null ? null : order.Model })
             .ToDictionaryAsync(x => x.MachineId, cancellationToken);
         var currentOrders = profiles.Values.Select(x => x.CurrentWorkOrder).Where(x => x != null).Distinct().ToArray();
         var currentCycleTimes = await CurrentWorkOrderCycleTime.ReadAsync(db,
@@ -956,6 +979,40 @@ public sealed class DashboardQueryService(
         var orderTargets = await db.WorkOrders.AsNoTracking()
             .Where(x => currentOrders.Contains(x.WorkOrderNumber))
             .ToDictionaryAsync(x => x.WorkOrderNumber, x => x.TargetQty, cancellationToken);
+        var latestProducts = await db.ProductionResultEvents.AsNoTracking()
+            .Where(x => x.ProcessType == processType && x.Disposition == "PRODUCTION" &&
+                machineIds.Contains(x.Machine!.MachineId) &&
+                currentOrders.Contains(x.WorkOrderRecord!.WorkOrderNumber))
+            .GroupBy(x => new { MachineId = x.Machine!.MachineId, WorkOrder = x.WorkOrderRecord!.WorkOrderNumber })
+            .Select(group => new
+            {
+                group.Key.MachineId,
+                group.Key.WorkOrder,
+                Product = group.OrderByDescending(x => x.ResultAt).ThenByDescending(x => x.Id)
+                    .Select(x => new { x.PartNo, x.PartName }).FirstOrDefault()
+            })
+            .ToDictionaryAsync(x => $"{x.MachineId}\u001f{x.WorkOrder}", x => x.Product, cancellationToken);
+        var latestKnownPartNames = await db.ProductionResultEvents.AsNoTracking()
+            .Where(x => x.ProcessType == processType && x.Disposition == "PRODUCTION" &&
+                machineIds.Contains(x.Machine!.MachineId) &&
+                currentOrders.Contains(x.WorkOrderRecord!.WorkOrderNumber) &&
+                x.PartNo != null && x.PartNo != "" && x.PartName != null && x.PartName != "")
+            .GroupBy(x => new
+            {
+                MachineId = x.Machine!.MachineId,
+                WorkOrder = x.WorkOrderRecord!.WorkOrderNumber,
+                x.PartNo
+            })
+            .Select(group => new
+            {
+                group.Key.MachineId,
+                group.Key.WorkOrder,
+                group.Key.PartNo,
+                PartName = group.OrderByDescending(x => x.ResultAt).ThenByDescending(x => x.Id)
+                    .Select(x => x.PartName).FirstOrDefault()
+            })
+            .ToDictionaryAsync(x => $"{x.MachineId}\u001f{x.WorkOrder}\u001f{x.PartNo}",
+                x => x.PartName, cancellationToken);
         Dictionary<string,MachinePeriodMetric> metrics;
         Dictionary<string,int> outputs;
         if(summary && MachinePeriodMetrics.CanUse(from,to,timeProvider.GetUtcNow(),_plantOffset)) {
@@ -984,10 +1041,19 @@ public sealed class DashboardQueryService(
             profiles.TryGetValue(machine.MachineId, out var profile);
             metrics.TryGetValue(machine.MachineId, out var metric);
             outputs.TryGetValue(machine.MachineId, out var output);
+            var currentWorkOrder = profile?.CurrentWorkOrder;
+            var latestProduct = currentWorkOrder is null ? null
+                : latestProducts.GetValueOrDefault($"{machine.MachineId}\u001f{currentWorkOrder}");
+            var partName = latestProduct?.PartName;
+            if (string.IsNullOrWhiteSpace(partName) && currentWorkOrder is not null &&
+                !string.IsNullOrWhiteSpace(latestProduct?.PartNo))
+                partName = latestKnownPartNames.GetValueOrDefault(
+                    $"{machine.MachineId}\u001f{currentWorkOrder}\u001f{latestProduct.PartNo}");
             return new MachineDashboardRow(
                 machine.MachineId,
                 machine.MachineName,
                 machine.DeviceName,
+                machine.MachineVersion,
                 machine.ProcessType == processType ? MachineStatus.NormalizeOrStandby(state?.Status) : "MOVED",
                 state?.StatusMessage,
                 profile?.CurrentWorkOrder,
@@ -998,16 +1064,72 @@ public sealed class DashboardQueryService(
                 machine.Location,
                 machine.ProcessType,
                 profile?.CurrentWorkOrder is string wo && machine.ProcessType == processType
-                    ? CreateMachineWorkOrder(wo, orderSummaries.FirstOrDefault(x => x.WorkOrderRecord!.WorkOrderNumber == wo), orderTargets.GetValueOrDefault(wo)) : null);
+                    ? CreateMachineWorkOrder(wo, profile.Model, latestProduct?.PartNo, partName,
+                        orderSummaries.FirstOrDefault(x => x.WorkOrderRecord!.WorkOrderNumber == wo),
+                        orderTargets.GetValueOrDefault(wo)) : null);
         }).ToList();
     }
 
-    private static MachineWorkOrder CreateMachineWorkOrder(string wo, WorkOrderProcessSummary? summary, int target) =>
-        new(wo, summary?.MesPassQty ?? summary?.CurrentPassQty ?? 0, target,
+    private sealed class NaturalMachineNameComparer : IComparer<string>
+    {
+        public static readonly NaturalMachineNameComparer Instance = new();
+
+        public int Compare(string? left, string? right)
+        {
+            left ??= "";
+            right ??= "";
+            var categoryComparison = NameCategory(left).CompareTo(NameCategory(right));
+            if (categoryComparison != 0) return categoryComparison;
+            var leftIndex = 0;
+            var rightIndex = 0;
+            while (leftIndex < left.Length && rightIndex < right.Length)
+            {
+                if (char.IsDigit(left[leftIndex]) && char.IsDigit(right[rightIndex]))
+                {
+                    var leftEnd = leftIndex;
+                    var rightEnd = rightIndex;
+                    while (leftEnd < left.Length && char.IsDigit(left[leftEnd])) leftEnd++;
+                    while (rightEnd < right.Length && char.IsDigit(right[rightEnd])) rightEnd++;
+                    var leftSignificant = leftIndex;
+                    var rightSignificant = rightIndex;
+                    while (leftSignificant < leftEnd - 1 && left[leftSignificant] == '0') leftSignificant++;
+                    while (rightSignificant < rightEnd - 1 && right[rightSignificant] == '0') rightSignificant++;
+                    var lengthComparison = (leftEnd - leftSignificant).CompareTo(rightEnd - rightSignificant);
+                    if (lengthComparison != 0) return lengthComparison;
+                    for (var index = 0; index < leftEnd - leftSignificant; index++)
+                    {
+                        var digitComparison = left[leftSignificant + index].CompareTo(right[rightSignificant + index]);
+                        if (digitComparison != 0) return digitComparison;
+                    }
+                    leftIndex = leftEnd;
+                    rightIndex = rightEnd;
+                    continue;
+                }
+
+                var characterComparison = char.ToUpperInvariant(left[leftIndex])
+                    .CompareTo(char.ToUpperInvariant(right[rightIndex]));
+                if (characterComparison != 0) return characterComparison;
+                leftIndex++;
+                rightIndex++;
+            }
+            return left.Length.CompareTo(right.Length);
+        }
+
+        private static int NameCategory(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return 2;
+            return char.IsLetter(value.TrimStart()[0]) ? 0 : 1;
+        }
+    }
+
+    private static MachineWorkOrder CreateMachineWorkOrder(string wo, string? model, string? partNo, string? partName,
+        WorkOrderProcessSummary? summary, int target) =>
+        new(wo, model, partNo, partName, summary?.MesPassQty ?? summary?.CurrentPassQty ?? 0, target,
             summary?.MesPassQty != null ? "MES" : "Local PASS", summary?.MesSyncedAt,
             summary?.MesSyncError != null, summary?.MesSyncError);
 
-    private sealed record MachineWorkOrder(string WorkOrder, int ActualQty, int TargetQty,
+    private sealed record MachineWorkOrder(string WorkOrder, string? Model, string? PartNo, string? PartName,
+        int ActualQty, int TargetQty,
         string Source, DateTimeOffset? MesSyncedAt, bool MesSyncFailed, string? MesSyncError);
 
     private (DateTimeOffset From, DateTimeOffset To) ResolveRange(DashboardRangeParameters parameters)
@@ -1026,6 +1148,7 @@ public sealed class DashboardQueryService(
         string MachineId,
         string MachineName,
         string? DeviceName,
+        string? MachineVersion,
         string Status,
         string? StatusMessage,
         string? CurrentWorkOrder,

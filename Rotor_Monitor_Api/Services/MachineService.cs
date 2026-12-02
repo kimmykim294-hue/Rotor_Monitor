@@ -33,6 +33,8 @@ public sealed class MachineService(
             return "message must not exceed 1000 characters.";
         if (request.DeviceName?.Length > 100)
             return "deviceName must not exceed 100 characters.";
+        if (request.MachineVersion?.Length > 100)
+            return "machineVersion must not exceed 100 characters.";
         if (!ProductionProcesses.All.Contains(ProductionProcesses.Normalize(request.ProcessType)))
             return "processType must be ACTIVE_BALANCE or AUTO_INSERT_MAGNET_RUBBER.";
         return null;
@@ -56,7 +58,7 @@ public sealed class MachineService(
         if (lastProcessHeartbeat >= now)
             return new { accepted = true, ignoredAsStale = true, machineId };
         var registeredMachine = await machineRegistrationService.RegisterFromHeartbeatAsync(
-            request.MachineId, request.MacAddress, request.DeviceName, processType,
+            request.MachineId, request.MacAddress, request.DeviceName, request.MachineVersion, processType,
             now, cancellationToken);
 
         // Serialize heartbeat transitions with production ingestion. Persist the count and
@@ -175,6 +177,7 @@ public sealed class MachineService(
             {
                 machineId,
                 processType,
+                machineVersion = string.IsNullOrWhiteSpace(request.MachineVersion) ? null : request.MachineVersion.Trim(),
                 status,
                 message = statusMessage,
                 lastHeartbeatAt = now

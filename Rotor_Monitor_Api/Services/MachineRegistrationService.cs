@@ -24,6 +24,7 @@ public sealed class MachineRegistrationService(
             payload.StationName,
             payload.MacAddress,
             null,
+            null,
             "PRODUCTION_RESULT",
             processType,
             seenAt,
@@ -33,6 +34,7 @@ public sealed class MachineRegistrationService(
         string machineId,
         string macAddress,
         string? deviceName,
+        string? machineVersion,
         string processType,
         DateTimeOffset seenAt,
         CancellationToken cancellationToken) =>
@@ -45,6 +47,7 @@ public sealed class MachineRegistrationService(
             null,
             macAddress,
             deviceName,
+            machineVersion,
             "HEARTBEAT",
             processType,
             seenAt,
@@ -112,6 +115,7 @@ public sealed class MachineRegistrationService(
         string? stationName,
         string? macAddress,
         string? deviceName,
+        string? machineVersion,
         string source,
         string processType,
         DateTimeOffset seenAt,
@@ -146,6 +150,7 @@ public sealed class MachineRegistrationService(
                 MachineId = machineId,
                 MachineName = MachineDisplayName.Resolve(null, machineName, machineId),
                 DeviceName = Clean(deviceName),
+                MachineVersion = Clean(machineVersion),
                 ProcessType = processType,
                 MacAddress = normalizedMacAddress,
                 RegistrationSource = source,
@@ -162,6 +167,7 @@ public sealed class MachineRegistrationService(
             {
                 machine.MachineName = MachineDisplayName.Resolve(machine.MachineName, machineName, machineId);
                 machine.DeviceName = Clean(deviceName) ?? machine.DeviceName;
+                machine.MachineVersion = Clean(machineVersion) ?? machine.MachineVersion;
                 if (machine.ProcessType != processType)
                 {
                     db.MachineProcessChanges.Add(new MachineProcessChange

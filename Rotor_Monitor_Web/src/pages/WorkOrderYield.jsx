@@ -14,16 +14,6 @@ const processes = [
 const quantity = new Intl.NumberFormat()
 const percent = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
 const formatQty = count => count == null ? '—' : quantity.format(count)
-const mesGroupFeedback = group => {
-  if (!group.mesSyncError) return null
-  const mismatch = group.mesSyncError.includes('MES has no unambiguous quantity for this WO and group')
-  return {
-    mismatch,
-    text: mismatch ? 'Group may be incorrect — no matching Group found in MES.'
-      : group.mesPassQty == null ? 'MES sync failed — quantity is still pending.'
-        : 'MES sync failed — showing last available quantity.',
-  }
-}
 
 function MachineBreakdown({ result, workOrder, processType }) {
   const machines = [...(result.machines ?? [])].sort((left, right) => {
@@ -71,36 +61,13 @@ function MachineBreakdown({ result, workOrder, processType }) {
   </section>
 }
 
-function YieldSummary({ title, result, workOrder, onSynced }) {
-  const [syncing, setSyncing] = useState(false)
-  const [syncMessage, setSyncMessage] = useState(null)
+function YieldSummary({ title, result }) {
   const available = result?.state === 'AVAILABLE'
   const yieldShare = available ? Math.min(Math.max(result.yieldPercent ?? 0, 0), 100) : 0
   const ngYieldShare = available ? Math.min(Math.max(result.ngYieldPercent ?? 0, 0), 100) : 0
   const metrics = [['Total Test', result?.inputQty], ['PASS', result?.passQty, 'pass'],
     ['Material Fail', result?.failQty, 'fail'], ['TEST FAIL', result?.testFailQty, 'test-fail'],
     ['Machines', result?.machines?.length]]
-  async function syncMes() {
-    if (syncing) return
-    setSyncing(true)
-    setSyncMessage(null)
-    const controller = new AbortController()
-    const timeout = window.setTimeout(() => controller.abort(), 45000)
-    try {
-      const response = await rotorApi.syncMachineWorkOrder(workOrder, { signal: controller.signal })
-      await onSynced()
-      setSyncMessage({ error: false, text: response?.attempted
-        ? 'MES sync completed. Latest quantities are shown.'
-        : 'Sync was recently requested. Latest available quantities are shown.' })
-    } catch (error) {
-      setSyncMessage({ error: true, text: error.name === 'AbortError'
-        ? 'MES sync timed out. Please try again.'
-        : `MES sync failed. ${error.message}` })
-    } finally {
-      window.clearTimeout(timeout)
-      setSyncing(false)
-    }
-  }
 
   return <article className={`wo-yield-summary ${title === 'Insert' ? 'wo-yield-insert' : ''}`}>
     <div className="wo-yield-process-heading"><h2>{title}</h2>
@@ -125,24 +92,6 @@ function YieldSummary({ title, result, workOrder, onSynced }) {
         <dd>{formatQty(count)}{label !== 'Machines' && count != null && <small> pcs</small>}</dd>
       </div>)}</dl>
     </div>
-    {!!result?.mesGroups?.length && <section className="wo-yield-mes-groups" aria-label={`${title} MES output by group`}>
-      <div className="wo-yield-mes-head"><small>MES OUTPUT BY GROUP</small><div>
-        <span>Latest synchronized quantity</span>
-        <button type="button" disabled={syncing} onClick={syncMes}>
-          <Icon name="refresh" size={13}/>{syncing ? 'Syncing…' : 'Sync MES'}
-        </button>
-      </div></div>
-      <ul>{result.mesGroups.map(group => {
-        const feedback = mesGroupFeedback(group)
-        return <li key={group.groupName}><div>
-          <span>{group.groupName}</span>
-          <strong>{group.mesPassQty == null ? 'Pending' : <>{formatQty(group.mesPassQty)} <small>pcs</small></>}</strong>
-        </div>{feedback && <p className={feedback.mismatch ? 'is-error' : 'is-warning'} role="status">{feedback.text}</p>}
-        </li>
-      })}</ul>
-      {syncMessage && <p className={`wo-yield-sync-message ${syncMessage.error ? 'is-error' : ''}`} role="status">
-        {syncMessage.text}</p>}
-    </section>}
     <div className="wo-yield-times">
       <div><Icon name="clock" size={17}/><span>Started<strong>{formatDateTime(result?.startedAt)}</strong></span></div>
       <div><Icon name="clock" size={17}/><span>Latest output<strong>{formatDateTime(result?.latestOutputAt)}</strong></span></div>

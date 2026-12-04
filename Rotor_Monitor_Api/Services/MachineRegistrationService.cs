@@ -19,9 +19,9 @@ public sealed class MachineRegistrationService(
         RegisterAsync(
             payload.MachineId.Trim(),
             payload.MachineName.Trim(),
-            payload.GroupName,
+            null,
             payload.LineName,
-            payload.StationName,
+            null,
             payload.MacAddress,
             null,
             null,

@@ -184,9 +184,7 @@ public sealed class ProductionResultService(
                 // authoritative server ingress time rather than a machine timestamp.
                 ReceivedAt = receivedAt,
                 MachineRefId = registeredMachine.Id,
-                GroupName = request.Machine.GroupName,
                 LineName = request.Machine.LineName,
-                StationName = request.Machine.StationName,
                 OperatorId = request.Machine.OperatorId,
                 WorkOrderRefId = workOrder.Id,
                 SerialNumber = serialNumber,
@@ -233,6 +231,24 @@ public sealed class ProductionResultService(
             }
             db.ProductionResultEvents.Add(entity);
             await db.SaveChangesAsync(cancellationToken);
+            var deliveryState = result == "NG" ? "EXCLUDED_NG" : issueCategory is null ? "QUEUED" : "NEEDS_REVIEW";
+            if (deliveryState == "QUEUED")
+            {
+                var hasDestination = entity.PartNo != null && entity.LineName != null &&
+                    await db.ModelProfileRoutes.AnyAsync(route =>
+                        route.ModelProfile!.ModelName == workOrder.Model &&
+                        route.ModelProfile.ProcessType == processType &&
+                        route.ModelProfile.IsActive && route.ModelProfile.Status == "CONFIRMED" &&
+                        route.IsActive && route.PartNoCondition == entity.PartNo &&
+                        route.LineName == entity.LineName && route.SectionName != null &&
+                        route.StationName != null, cancellationToken);
+                if (!hasDestination) deliveryState = "WAITING_PROFILE";
+            }
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO mes_delivery(result_id,wo,process,part,barcode,result,state,received_at,detail)
+                VALUES ({entity.Id},{workOrder.WorkOrderNumber},{processType},{entity.PartNo},{serialNumber},{result},
+                        {deliveryState},{entity.ReceivedAt},{issueCategory})
+                """, cancellationToken);
             if (issueCategory is not null)
             {
                 await productionIssueService.RecordIssueAsync(entity, issueCategory, cancellationToken);
@@ -273,8 +289,8 @@ public sealed class ProductionResultService(
             if (processSummary.LastResultAt is null || request.ResultAt > processSummary.LastResultAt)
                 processSummary.LastResultAt = request.ResultAt;
             processSummary.UpdatedAt = receivedAt;
-            var groupName = request.Machine.GroupName?.Trim() ?? "";
-            var stationName = request.Machine.StationName?.Trim() ?? "";
+            var groupName = "";
+            var stationName = "";
             var lineName = request.Machine.LineName?.Trim() ?? "";
             var productionScope = await db.WorkOrderProductionScopes.SingleOrDefaultAsync(x =>
                 x.WorkOrderRecord!.WorkOrderNumber == workOrderNo && x.GroupName == groupName &&

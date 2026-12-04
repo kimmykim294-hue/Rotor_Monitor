@@ -47,6 +47,7 @@ public static class ApplicationBuilderExtensions
         var exception = context.Features.Get<IExceptionHandlerFeature>()?.Error;
         var status = exception switch
         {
+            BadHttpRequestException badRequest => badRequest.StatusCode,
             SourceLogConflictException => StatusCodes.Status409Conflict,
             ProductionBusyException => StatusCodes.Status503ServiceUnavailable,
             ArgumentException => StatusCodes.Status400BadRequest,

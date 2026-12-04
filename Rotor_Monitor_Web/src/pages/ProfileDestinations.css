@@ -1,0 +1,43 @@
+.part-dest { margin-bottom: 16px; overflow: hidden; color: #224638; }
+.part-dest > header { display: flex; justify-content: space-between; align-items: center; padding: 18px 22px; background: linear-gradient(115deg,#eff8f4,#fff 78%); border-bottom: 1px solid #dce7e1; }
+.part-dest header small { color: #406856; font-size: 11px; font-weight: 650; }
+.part-dest h2 { margin: 3px 0 0; font-size: 20px; }
+.part-dest button, .part-dest input:not([type=checkbox]), .part-dest select, .part-dest textarea { border: 1px solid #cbdad3; border-radius: 7px; padding: 8px 12px; background: white; color: #274c40; font: inherit; }
+.part-dest button { font-size: 12px; font-weight: 600; cursor: pointer; }
+.part-dest button:hover:enabled { border-color: #328573; background: #eff8f4; }
+.part-dest button:disabled { opacity: .55; cursor: default; }
+.part-dest :focus-visible { outline: 2px solid #288777; outline-offset: 2px; }
+.dest-table { overflow-x: auto; }
+.dest-table table { width: 100%; min-width: 680px; }
+.dest-table :is(th,td):first-child { padding-left: 22px; }
+.dest-table td:last-child { font-weight: 650; }
+.dest-workspace { padding: 18px 22px; background: #fafcfb; border-top: 1px solid #e1eae5; display: grid; gap: 12px; }
+.dest-workspace > form, .dest-workspace > label { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
+.dest-workspace > form label { display: grid; gap: 5px; font-size: 12px; font-weight: 600; }
+.dest-workspace > form input { width: min(220px,100%); box-sizing: border-box; }
+.dest-workspace > form button { background: #206f5d; color: white; border-color: #206f5d; }
+.dest-workspace > form button:hover:enabled { background: #185646; }
+.dest-part { display: flex; align-items: center; gap: 14px; padding: 12px 14px; background: white; border: 1px solid #dde7e1; border-radius: 8px; }
+.dest-part > div { flex: 1; display: grid; gap: 3px; overflow-wrap: anywhere; }
+.dest-part span, .dest-part small { font-size: 12px; color: #556c61; }
+.dest-workspace p { margin: 0; font-size: 13px; }
+.dest-workspace [role=status] { border-left: 3px solid #558b76; padding: 9px 12px; background: #edf5f1; overflow-wrap: anywhere; }
+.dest-workspace details { padding: 12px; border: 1px solid #dbe6e0; border-radius: 8px; background: #fff; }
+.dest-workspace summary { cursor: pointer; font-weight: 600; }
+.dest-workspace details form, .dest-workspace fieldset { display: grid; gap: 8px; margin-top: 10px; }
+.dest-workspace details label { display: block; }
+@media (max-width: 600px) {
+  .dest-workspace, .part-dest > header { padding: 14px; }
+  .dest-part { flex-wrap: wrap; }
+  .dest-part button { width: 100%; }
+  .dest-workspace select { max-width: 100%; }
+}
+.profile-detail-dialog { width:min(900px,94vw); max-height:86vh; box-sizing:border-box; overflow:auto; padding:20px; border:1px solid #cbdad3; border-radius:14px; color:#224638; box-shadow:0 24px 70px #122f2240; }
+.profile-detail-dialog::backdrop { background:#112c238c; }
+.profile-detail-dialog > header,.profile-detail-dialog footer { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.profile-detail-dialog h2 { margin:4px 0; }
+.profile-detail-dialog > header button,.profile-detail-dialog footer button { border:1px solid #cbdad3; background:white; padding:7px 12px; border-radius:7px; cursor:pointer; }
+.profile-detail-dialog dl {display:flex; flex-wrap:wrap; gap:12px 28px; padding:14px 0; border-block:1px solid #e1eae5;}
+.profile-detail-dialog dt {font-size:11px;color:#546c61;}
+.profile-detail-dialog dd {margin:3px 0;font-weight:600;}
+.profile-detail-dialog footer {justify-content:flex-end;}

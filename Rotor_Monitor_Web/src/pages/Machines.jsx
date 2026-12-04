@@ -5,6 +5,7 @@ import { Icon, PageTitle } from '../components/Dashboard.jsx'
 import { rotorApi, toMachineCard } from '../api/rotorApi.js'
 import { useMachineDirectory } from '../hooks/useMachineDirectory.js'
 import { WorkOrderGroups } from '../components/WorkOrderGroups.jsx'
+import PartDeliveries from '../components/PartDeliveries.jsx'
 import { effectiveMachineStatus, summarizeAlarmReason } from '../utils/machineStatus.js'
 import { utcPeriod } from '../utils/productionPeriod.js'
 
@@ -127,9 +128,8 @@ export default function Machines({ system, systemKey, machineStates = {}, status
           return <article className="work-order-group" key={group.workOrder}>
           <header><div><small>WORK ORDER</small><h3>{group.workOrder}</h3><p>{group.model || 'Model not available'}</p></div><div className="wo-machine-total"><strong>{historyMachineCount.toLocaleString()}</strong><span>machines with history</span></div></header>
           <div className="wo-status-summary"><em>{(group.actualQty == null ? '—' : Number(group.actualQty).toLocaleString())} / {Number(group.targetQty || 0).toLocaleString()} pcs</em></div>
-          <div className="wo-status-summary"><small>{group.actualQty != null
-            ? 'MES · Sum of groups recorded in this system'
-            : 'MES total pending · Known groups: ' + Number(group.knownMesQty || 0).toLocaleString() + ' pcs'}{group.mesSyncFailed ? ' · Some groups could not sync' : ''}</small></div>
+          <div className="wo-status-summary"><small>Local PASS / WO target</small></div>
+          <PartDeliveryDetails workOrder={group.workOrder} processType={system.processType}/>
           <WorkOrderGroups processType={system.processType} workOrder={group} machineStates={machineStates} statusNow={statusNow} openMachine={openMachine}/>
         </article>})}
       </div>}
@@ -149,4 +149,9 @@ export default function Machines({ system, systemKey, machineStates = {}, status
       </div>}
     </section>
   </>
+}
+function PartDeliveryDetails({ workOrder,processType }) {
+  const [open,setOpen] = useState(false)
+  return <details onToggle={e=>setOpen(e.currentTarget.open)}><summary>Part targets &amp; MES status</summary>
+    {open && <PartDeliveries workOrder={workOrder} processType={processType}/>}</details>
 }

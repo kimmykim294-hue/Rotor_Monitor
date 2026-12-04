@@ -236,7 +236,7 @@ public sealed class DashboardQueryService(
                                           workOrder = order.WorkOrderNumber,
                                           order.Model,
                                           order.TargetQty,
-                                          ActualQty = process.MesPassQty ?? process.CurrentPassQty,
+                                          ActualQty = process.CurrentPassQty,
                                           LocalActualQty = process.CurrentPassQty,
                                           process.MesSyncedAt,
                                           progressPercent = order.TargetQty <= 0 ? 0 :
@@ -638,12 +638,12 @@ public sealed class DashboardQueryService(
                 workOrder = number,
                 model = workOrder?.Model,
                 targetQty = workOrder?.TargetQty ?? 0,
-                actualQty = quantities?.ActualQty,
+                actualQty = quantities?.LocalActualQty ?? 0,
                 knownMesQty = quantities?.KnownMesQty ?? 0,
                 groups = quantities?.Groups ?? [],
                 historyReady = quantities?.HistoryReady ?? false,
                 localActualQty = quantities?.LocalActualQty ?? 0,
-                quantitySource = quantities?.ActualQty != null ? "MES" : "PENDING",
+                quantitySource = "LOCAL",
                 mesSyncedAt = quantities?.Groups.Min(x => x.MesSyncedAt),
                 mesSyncFailed = quantities?.Groups.Any(x => x.MesSyncError != null) ?? false,
                 machineCount = assignedMachines.Count,
@@ -805,7 +805,7 @@ public sealed class DashboardQueryService(
                 .OrderByDescending(x => x.LastResultAt)
                 .FirstOrDefaultAsync(cancellationToken);
         var localActualQty = processSummary?.CurrentPassQty ?? 0;
-        var actualQty = processSummary?.MesPassQty ?? localActualQty;
+        var actualQty = localActualQty;
         var workOrder = workOrderEntity is null ? null : new
         {
             workOrder = workOrderEntity.WorkOrderNumber,
@@ -949,6 +949,8 @@ public sealed class DashboardQueryService(
         CancellationToken cancellationToken,
         string processType,bool summary)
     {
+        var requestedOrder = machineIds.Select((machineId, index) => new { machineId, index })
+            .ToDictionary(x => x.machineId, x => x.index, StringComparer.OrdinalIgnoreCase);
         var machines = await db.Machines.AsNoTracking().Where(x => machineIds.Contains(x.MachineId)).OrderBy(x => x.MachineId)
             .Select(x => new { x.Id, x.MachineId, x.MachineName, x.DeviceName, x.MachineVersion, x.Location, x.ProcessType })
             .ToListAsync(cancellationToken);
@@ -1067,7 +1069,7 @@ public sealed class DashboardQueryService(
                     ? CreateMachineWorkOrder(wo, profile.Model, latestProduct?.PartNo, partName,
                         orderSummaries.FirstOrDefault(x => x.WorkOrderRecord!.WorkOrderNumber == wo),
                         orderTargets.GetValueOrDefault(wo)) : null);
-        }).ToList();
+        }).OrderBy(machine => requestedOrder.GetValueOrDefault(machine.MachineId, int.MaxValue)).ToList();
     }
 
     private sealed class NaturalMachineNameComparer : IComparer<string>

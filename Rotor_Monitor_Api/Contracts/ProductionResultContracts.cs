@@ -19,9 +19,7 @@ public sealed record ProductionResultRequest(
 public sealed record MachinePayload(
     [Required, MaxLength(100)] string MachineId,
     [Required, MaxLength(150)] string MachineName,
-    [MaxLength(100)] string? GroupName,
     [MaxLength(100)] string? LineName,
-    [MaxLength(100)] string? StationName,
     [MaxLength(100)] string? OperatorId,
     [Required, MaxLength(50)] string MacAddress);
 

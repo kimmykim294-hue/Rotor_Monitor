@@ -3,6 +3,7 @@ const Icon=({name,size=20})=><svg className="icon" width={size} height={size} vi
 
 import { systems } from '../data/dashboardData.js'
 import { useState } from 'react'
+import './MesDeliveryBadge.css'
 
 
 
@@ -17,6 +18,7 @@ function Sidebar({systemKey,changeSystem,page,setPage,machineCount,username,role
  const submenus=[['overview','grid','Overview'],['machines','machine','Machines'],['issues','bell','Production Issues']]
  return <aside className="sidebar"><div className="logo"><div><Icon name="machine"/></div><span><strong>ROTOR</strong><small>TRACE HUB</small></span></div><p className="side-label">PRODUCTION SYSTEMS</p><div className="system-accordion">{Object.entries(systems).map(([k,s])=><section className={'system-group '+(systemKey===k?'open':'')} key={k}><button className="system-main" onClick={()=>changeSystem(k)} aria-expanded={systemKey===k}><b>{s.short}</b><span><strong>{s.name}</strong>{k===systemKey&&machineCount!=null&&<small>{machineCount} machines</small>}</span><Icon name="chev" size={16}/></button>{systemKey===k&&<nav className="system-submenu">{submenus.map(([subKey,icon,label])=><button key={subKey} title={label} aria-label={label} className={page===subKey?'active':''} onClick={()=>setPage(subKey)}><i className="submenu-icon"><Icon name={icon} size={19}/></i><span>{label}</span></button>)}</nav>}</section>)}</div>
  <button type="button" className={`sidebar-primary-link ${page==='wo-yield'?'active':''}`} onClick={()=>setPage('wo-yield')}><span><Icon name="list" size={19}/></span><strong>WO Yield</strong></button>
+ <button type="button" className={`sidebar-primary-link ${page==='model-profiles'?'active':''}`} onClick={()=>setPage('model-profiles')}><span><Icon name="link" size={19}/></span><strong>Model Profiles</strong></button>
  <div className="user"><UserAvatar key={photo} username={username} roles={roles} photo={photo}/><span><strong>{username}</strong><button type="button" className="logout-button" onClick={onLogout}>Sign out</button></span></div></aside>
 }
 function Topbar({system,connected,username,roles,photo}){return <header><div className="crumb"><span>Rotor Traceability</span><Icon name="chev" size={13}/><b>{system.name}</b></div><div className="head-actions"><span className={'live '+(connected===false?'disconnected':'')}><i/>{connected===false?'RECONNECTING':connected===null?'API':'LIVE'}</span><span className="date">{new Date().toLocaleString('en-GB',{timeZone:'Asia/Bangkok',dateStyle:'medium',timeStyle:'short'})}</span><UserAvatar key={photo} username={username} roles={roles} photo={photo}/></div></header>}
@@ -79,6 +81,26 @@ function RecentLogs({onOpenRecord,rows=[]}){return <section className="panel rec
 
 
 
-function LogTable({rows,detailed,onOpenRecord,showMachine=false}){return <div className="table-wrap"><table><thead><tr>{['TIME',...(showMachine?['MACHINE']:[]),'OPERATOR ID','SERIAL NUMBER','WORK ORDER','MODEL','SHIFT',...(detailed?['CYCLE TIME','END TIME']:[]),'OUTPUT',''].map((x,i)=><th key={i}>{x}</th>)}</tr></thead><tbody>{rows.map((r,index)=>{const recordKey=r.eventId||r.serial;return <tr className={onOpenRecord?'clickable-row':''} key={`${recordKey}-${index}`} onClick={onOpenRecord?()=>onOpenRecord(recordKey):undefined}><td><span className="time"><i/>{r.time}</span></td>{showMachine&&<td><span className="table-machine"><strong>{r.machineName||r.machine||'—'}</strong><small>{r.machine&&r.machine!==r.machineName?r.machine:''}</small></span></td>}<td>{r.operation}</td><td><strong>{r.serial}</strong></td><td>{r.work}</td><td>{r.model}</td><td>{r.shift}</td>{detailed&&<><td>{r.cycleTime}</td><td>{r.end}</td></>}<td><span className={'output '+r.output.toLowerCase()}><Icon name={r.output==='PASS'?'check':'clock'} size={12}/>{r.output}</span></td><td><button aria-label={onOpenRecord?`View balance detail for ${r.serial}`:'View record'} onClick={event=>{event.stopPropagation();onOpenRecord?.(recordKey)}}><Icon name="chev" size={15}/></button></td></tr>})}</tbody></table></div>}
+function LogTable({rows,detailed,onOpenRecord,showMachine=false,showMesStatus=false,onOpenMesStatus}){return <div className="table-wrap"><table><thead><tr>{['TIME',...(showMachine?['MACHINE']:[]),'OPERATOR ID','SERIAL NUMBER','WORK ORDER','MODEL','SHIFT',...(detailed?['CYCLE TIME','END TIME']:[]),'OUTPUT',...(showMesStatus?['MES STATUS']:[]),''].map((x,i)=><th key={i}>{x}</th>)}</tr></thead><tbody>{rows.map((r,index)=>{const recordKey=r.eventId||r.serial;return <tr className={onOpenRecord?'clickable-row':''} key={`${recordKey}-${index}`} onClick={onOpenRecord?()=>onOpenRecord(recordKey):undefined}><td><span className="time"><i/>{r.time}</span></td>{showMachine&&<td><span className="table-machine"><strong>{r.machineName||r.machine||'—'}</strong><small>{r.machine&&r.machine!==r.machineName?r.machine:''}</small></span></td>}<td>{r.operation}</td><td><strong>{r.serial}</strong></td><td>{r.work}</td><td>{r.model}</td><td>{r.shift}</td>{detailed&&<><td>{r.cycleTime}</td><td>{r.end}</td></>}<td><span className={'output '+r.output.toLowerCase()}><Icon name={r.output==='PASS'?'check':'clock'} size={12}/>{r.output}</span></td>{showMesStatus && <td><MesStatus row={r} onOpen={onOpenMesStatus}/></td>}<td><button aria-label={onOpenRecord?`View balance detail for ${r.serial}`:'View record'} onClick={event=>{event.stopPropagation();onOpenRecord?.(recordKey)}}><Icon name="chev" size={15}/></button></td></tr>})}</tbody></table></div>}
 
 export { Icon, Sidebar, Topbar, PageTitle, Stat, ProductionComboChart as ProductionChart, StatusPanel, SectionHead, MachineCard, RecentLogs, LogTable }
+function MesStatus({ row, onOpen }) {
+  const labels = {
+    QUEUED: 'Queued',
+    WAITING_PROFILE: 'Waiting for profile',
+    SENDING: 'Sending',
+    SENT: 'Sent',
+    SENT_PENDING_PROFILE: 'Sent · verifying profile',
+    UNVERIFIED: 'Unverified',
+    NEEDS_REVIEW: 'Needs review',
+    WO_FULL: 'WO full',
+    EXCLUDED_NG: 'Excluded (NG)',
+  }
+  if (!row.mesStatus) return '—'
+  const label = labels[row.mesStatus] ?? row.mesStatus
+  return <button type="button" title={row.mesDetail || undefined} aria-label={label + " — delivery history"}
+    className={`mes-delivery-badge mes-delivery-badge--${row.mesStatus.toLowerCase()}`}
+    onClick={event => { event.stopPropagation(); onOpen?.(row) }}>
+    {row.mesStatus === 'SENT' ? <Icon name="check" size={13}/> : <span className="mes-delivery-dot" aria-hidden="true"/>}
+    {label}</button>
+}

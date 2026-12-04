@@ -13,7 +13,7 @@ async function request(path, options) {
   if (response.status === 404) return null
   if (!response.ok) {
     const problem = await response.json().catch(() => null)
-    const error = new Error(problem?.error || problem?.title || `API request failed (${response.status})`)
+    const error = new Error(problem?.error || problem?.detail || problem?.message || problem?.title || `API request failed (${response.status})`)
     error.status = response.status
     const mesOnlyRequest = path.startsWith('/mes-session') || path.includes('/mes-archive/')
     if (response.status === 401 && path !== '/auth/login' && !mesOnlyRequest && requestToken && auth.token()===requestToken) auth.clear()
@@ -32,7 +32,7 @@ async function download(path, options) {
   })
   if (!response.ok) {
     const problem = await response.json().catch(() => null)
-    throw new Error(problem?.error || problem?.title || `Export failed (${response.status})`)
+    throw new Error(problem?.error || problem?.detail || problem?.message || problem?.title || `Export failed (${response.status})`)
   }
   return { blob: await response.blob(), disposition: response.headers.get('Content-Disposition') }
 }
@@ -87,6 +87,53 @@ export const rotorApi = {
   machineProductionHistory: (machineId, filters) => request(`/machines/${encodeURIComponent(machineId)}/production-history${queryString(filters)}`),
   machineActivityTimeline: (machineId, filters, options) => request(`/machines/${encodeURIComponent(machineId)}/activity-timeline${queryString(filters)}`, options),
   workOrderYield: (workOrder, options) => request(`/work-orders/${encodeURIComponent(workOrder)}/yield`, options),
+  modelProfiles: (filters, options) => request(`/model-profiles${queryString(filters)}`, options),
+  modelProfileInventory: (filters, options) => request(`/model-profiles/inventory${queryString(filters)}`, options),
+  mesGroupCatalog: (filters, options) => request(`/model-profiles/group-catalog${queryString(filters)}`, options),
+  mesTrialResults: (filters, options) => request(`/model-profiles/trial-results${queryString(filters)}`, options),
+  mesTrialStations: (id, options) => request(`/model-profiles/trial-stations/${encodeURIComponent(id)}`, options),
+  profileDetail: (id, options) => request(`/model-profiles/${encodeURIComponent(id)}`, options),
+  profileStationOptions: id => request(`/model-profiles/trial-stations/${encodeURIComponent(id)}?configuring=true`),
+  profileParts: (id, workOrder) => request(`/model-profiles/${id}/parts${queryString({workOrder})}`),
+  savePartStation: (id, resultId, station) => request(`/model-profiles/${id}/parts/${resultId}`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(station),
+  }),
+  initializeRotorHistory: body => request('/model-profiles/verified-rotor-history', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }),
+  rotorHistory: workOrder => request(`/model-profiles/rotor-history${queryString({workOrder})}`),
+  partTargets: (workOrder, partNos, options) => {
+    const query = new URLSearchParams({ workOrder })
+    for (const partNo of partNos) query.append('partNo', partNo)
+    return request(`/model-profiles/part-targets?${query}`, options)
+  },
+  deliveries: (workOrder,before,options) => request(`/model-profiles/deliveries${queryString({workOrder,before})}`,options),
+  retryDelivery: id => request(`/model-profiles/deliveries/${id}/retry`,{method:'POST'}),
+  deliveryHistory: (id,options) => request(`/model-profiles/deliveries/${id}/history`,options),
+  sendMesTrial: (id, stations) => request(`/model-profiles/trial-send/${encodeURIComponent(id)}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(stations),
+  }),
+  updateMesGroup: (groupName, processType, status, newGroupName) => request(`/model-profiles/group-catalog/${encodeURIComponent(groupName)}`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ processType, status, newGroupName }),
+  }),
+  importExistingModelProfiles: (modelName, processType) => request('/model-profiles/import-existing', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modelName, processType }),
+  }),
+  discoverModelProfile: (workOrder, processType, options) => request('/model-profiles/discover', {
+    ...options, method: 'POST', headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify({ workOrder, ...(processType ? { processType } : {}) }),
+  }),
+  createModelProfile: body => request('/model-profiles', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }),
+  updateModelProfile: (id, body) => request(`/model-profiles/${id}`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }),
+  confirmModelProfile: id => request(`/model-profiles/${id}/confirm`, { method: 'POST' }),
+  confirmDiscoveredModelProfile: body => request('/model-profiles/confirm-discovered', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }),
+  deactivateModelProfile: id => request(`/model-profiles/${id}/deactivate`, { method: 'POST' }),
   workOrderResults: (workOrder, filters, options) => request(`/work-orders/${encodeURIComponent(workOrder)}/results${queryString(filters)}`, options),
   mesArchiveScope: (workOrder, options) => request(`/work-orders/${encodeURIComponent(workOrder)}/mes-archive/scope`,options),
   mesArchiveSearch: (workOrder, body, options) => request(`/work-orders/${encodeURIComponent(workOrder)}/mes-archive/search`, {
@@ -155,6 +202,9 @@ export function formatCycleTime(value) {
 
 export function toLogRow(item) {
   return {
+    mesStatus: item.mesStatus,
+    mesDetail: item.mesDetail,
+    mesDeliveryId: item.mesDeliveryId,
     eventId: item.eventId,
     time: formatTime(item.resultAt),
     operation: item.operatorId || '—',

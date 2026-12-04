@@ -1,0 +1,10 @@
+{
+  "application": "rotor",
+  "permissions": [
+    {
+      "code": "rotor.machines.location.edit",
+      "description": "Edit or clear the machine location",
+      "assignToRoles": ["Admin", "Rotor_Admin"]
+    }
+  ]
+}

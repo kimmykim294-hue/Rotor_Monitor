@@ -16,6 +16,44 @@ using RotorMonitor.Api.Domain;
 using RotorMonitor.Api.Options;
 using RotorMonitor.Api.Services;
 
+if (args.Contains("--check-mes-responses"))
+{
+    (string Name, RotorPartKind Expected)[] parts =
+    [
+        ("ROTOR ASSY GFM0612VW-00JP5 (F)", RotorPartKind.Front),
+        ("ROTOR ASSY GFM0612VW-00JP5 (R)", RotorPartKind.Rear),
+        ("ROTOR ASSY (F)GFC0412DS-AA89", RotorPartKind.Front),
+        ("ROTOR ASSY (R)GFC0412DS-AA89", RotorPartKind.Rear),
+        ("ROTOR ASSY FFB0412GN-00JJ3", RotorPartKind.Single),
+        ("ROTOR ASSY (F)MODEL (R)", RotorPartKind.Unknown)
+    ];
+    foreach (var (name, expected) in parts)
+        if (RotorPartRules.Classify(name) != expected)
+            throw new Exception($"Incorrect rotor side for {name}.");
+    Console.WriteLine($"PASS: {parts.Length} rotor part naming cases.");
+    const string accepted = """{"result":"OK","description":"OK"}""";
+    (ModelProfileService.DeliveryResponse Reply, string Expected)[] cases =
+    [
+        (new(200, accepted, false), "SENT"),
+        (new(200, """{"result":"OK","description":"N/A"}""", false), "SENT"),
+        (new(400, """{"result":"OK","description":"N/A"}""", false), "UNVERIFIED"),
+        (new(201, accepted, false), "UNVERIFIED"),
+        (new(400, accepted, false), "UNVERIFIED"),
+        (new(500, "", false), "UNVERIFIED"),
+        (new(200, """{"result":"ERROR"}""", false), "UNVERIFIED"),
+        (new(200, """{"result":"OK","description":"MO_HAS_FULL"}""", true), "WO_FULL"),
+        (new(null, "timeout", false), "UNVERIFIED")
+    ];
+    foreach (var (reply, expected) in cases)
+    {
+        var actual = ModelProfileService.DeliveryState(reply);
+        if (actual != expected)
+            throw new Exception($"HTTP {reply.Status}: expected {expected}, got {actual}.");
+    }
+    Console.WriteLine($"PASS: {cases.Length} MES response cases.");
+    return;
+}
+
 var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
 var configuration = new ConfigurationBuilder().SetBasePath(Path.Combine(root, "Rotor_Monitor_Api"))
     .AddJsonFile("appsettings.json").AddJsonFile("appsettings.Development.json", true).AddEnvironmentVariables().Build();
@@ -38,7 +76,136 @@ ProductionResultService Ingestion(RotorMonitorDbContext context) => new(context,
     new MachineActivityTimelineService(context,clock),new ProductionHourlySummaryService(context,Options.Create(new TimeOptions())),
     new ProductionIssueService(context),new WorkOrderAutoProvisionService(context,null!,clock),null!,policy,clock,
     new PerformanceMetrics(),NullLogger<ProductionResultService>.Instance);
+if (args.Contains("--check-mes-flow"))
+{
+    await MesFlowCheck.RunAsync(settings, Ingestion);
+    return;
+}
 await using var db = Context();
+if (args.Contains("--inspect-test-send"))
+{
+    var result = await db.ProductionResultEvents.AsNoTracking().Include(x => x.WorkOrderRecord)
+        .Include(x => x.BalanceDetails).Where(x => x.SerialNumber == "TEST-DS1-20261208")
+        .OrderByDescending(x => x.Id).FirstAsync();
+    var destination = await db.Database.SqlQuery<string>($"""
+        SELECT destination AS "Value" FROM mes_delivery WHERE result_id={result.Id}
+        """).SingleAsync();
+    Console.WriteLine(JsonSerializer.Serialize(new {
+        result.SerialNumber, result.WorkOrderRecord!.WorkOrderNumber, result.WorkOrderRecord.Model,
+        result.OperatorId, result.Result, result.CycleTimeSeconds,
+        measurements = result.BalanceDetails == null ? null : new {
+            result.BalanceDetails.P1Mass, result.BalanceDetails.P1Phase,
+            result.BalanceDetails.P2Mass, result.BalanceDetails.P2Phase,
+            result.BalanceDetails.StMass, result.BalanceDetails.StPhase,
+            result.BalanceDetails.Vib1, result.BalanceDetails.VibP1,
+            result.BalanceDetails.Vib2, result.BalanceDetails.VibP2, result.BalanceDetails.RpmRef
+        }, destination
+    }));
+    return;
+}
+if (args.Contains("--reconcile-mes-na"))
+{
+    await using var transaction = await db.Database.BeginTransactionAsync();
+    var acceptedDetail = """HTTP 200: {"result":"OK","description":"N/A"}""";
+    var acceptedBody = """{"result":"OK","description":"N/A"}""";
+    var candidates = await db.Database.SqlQuery<long>($"""
+        SELECT result_id AS "Value" FROM mes_delivery
+        WHERE state='UNVERIFIED' AND
+            detail IN ({acceptedDetail}, {acceptedBody})
+        FOR UPDATE
+        """).ToListAsync();
+    Console.WriteLine($"Matching accepted MES responses: {candidates.Count}. Result IDs: {string.Join(", ", candidates)}");
+    if (args.Contains("--apply") && candidates.Count > 0)
+    {
+        var ids = candidates.ToArray();
+        var changed = await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE mes_delivery SET state='SENT',updated_at=now()
+            WHERE result_id = ANY({ids}) AND state='UNVERIFIED'
+            """);
+        Console.WriteLine($"Updated to SENT: {changed}");
+        await transaction.CommitAsync();
+    }
+    else await transaction.RollbackAsync();
+    return;
+}
+if (args.Contains("--inspect-mes-leases"))
+{
+    var leases = await db.MesSessionLeases.AsNoTracking().OrderByDescending(x => x.CreatedAt).Take(10)
+        .Select(x => new { x.Id, x.CreatedAt, x.ExpiresAt, x.RevokedAt, x.LastUsedAt }).ToListAsync();
+    Console.WriteLine(JsonSerializer.Serialize(new { now = DateTimeOffset.UtcNow, leases }));
+    var keyDirectory = Path.Combine(root, "Rotor_Monitor_Api", "bin", "Debug", "net9.0", "DataProtection-Keys");
+    var protection = DataProtectionProvider.Create(new DirectoryInfo(keyDirectory), builder => builder.SetApplicationName("RotorMonitor"));
+    var protector = protection.CreateProtector("RotorMonitor.MesSession.v1");
+    var readable = await new MesSessionStore(db, null!, protection, TimeProvider.System).GetLatestActiveAsync(default);
+    Console.WriteLine($"Worker session lookup: {(readable is null ? "missing" : "available")}");
+    foreach (var lease in await db.MesSessionLeases.AsNoTracking().Where(x => x.RevokedAt == null).ToListAsync())
+    {
+        try
+        {
+            using var json = JsonDocument.Parse(protector.Unprotect(lease.ProtectedSession));
+            var stored = json.RootElement;
+            Console.WriteLine(JsonSerializer.Serialize(new {
+                lease.Id, decryptable = true,
+                details = stored.TryGetProperty("session", out var sessionNode)
+                    ? new { active = sessionNode.Deserialize<MesSession>()!.IsActive,
+                        expiry = sessionNode.Deserialize<MesSession>()!.ExpiresAt } : null,
+                hasToken = stored.TryGetProperty("accessToken", out var access) && !string.IsNullOrWhiteSpace(access.GetString()),
+                tokenExpiry = stored.TryGetProperty("accessTokenExpiresAt", out var expiry) ? expiry.ToString() : null
+            }));
+        }
+        catch (CryptographicException) { Console.WriteLine($"Lease {lease.Id}: cannot decrypt with current API key ring."); }
+    }
+    return;
+}
+if (args.Contains("--check-delivery-queue"))
+{
+    await using var tx = await db.Database.BeginTransactionAsync();
+    await db.Database.ExecuteSqlRawAsync("CREATE TEMP TABLE mes_delivery(result_id bigint PRIMARY KEY,state text);");
+    await db.Database.ExecuteSqlRawAsync("INSERT INTO mes_delivery VALUES(1,'QUEUED'),(2,'QUEUED'),(3,'EXCLUDED_NG')");
+    var claimed = await db.Database.ExecuteSqlRawAsync("""
+        UPDATE mes_delivery SET state='SENDING' WHERE result_id IN
+        (SELECT result_id FROM mes_delivery WHERE state='QUEUED' FOR UPDATE SKIP LOCKED)
+        """);
+    if (claimed != 2 || ModelProfileService.DeliveryState(new(200,"{\"result\":\"OK\",\"description\":\"MO_HAS_FULL\"}",true)) != "WO_FULL" ||
+        ModelProfileService.DeliveryState(new(null,"timeout",false)) != "UNVERIFIED" ||
+        ModelProfileService.DeliveryState(new(200,"{\"result\":\"OK\",\"description\":\"OK\"}",false)) != "SENT")
+        throw new Exception("Delivery queue state check failed.");
+    await tx.RollbackAsync();
+    Console.WriteLine("PASS: queue eligibility and MES outcome handling.");
+    return;
+}
+if (args.Contains("--check-twin-quota"))
+{
+    var wo = "QUOTA_TEST_" + Guid.NewGuid().ToString("N");
+    try
+    {
+        var history = new VerifiedRotorHistory(wo, "front", "rear", ["historical-f"], ["historical-r"]);
+        await new RotorQuotaService(db).InitializeAsync(history, 3, 3, 3, "integration-test", default);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<bool> TryReserve(RotorPartKind side)
+        {
+            await using var contender = Context();
+            await gate.Task;
+            try
+            {
+                await new RotorQuotaService(contender).ReserveAsync(wo, side.ToString(), side, default);
+                return true;
+            }
+            catch (ModelProfileException ex) when (ex.StatusCode == 409) { return false; }
+        }
+        var contenders = new[] { TryReserve(RotorPartKind.Front), TryReserve(RotorPartKind.Rear) };
+        gate.SetResult();
+        var wins = await Task.WhenAll(contenders);
+        if (wins.Count(x => x) != 1) throw new Exception("Expected exactly one reservation for the odd piece.");
+        Console.WriteLine("PASS: concurrent F/R requests reserve the last WO piece exactly once.");
+    }
+    finally
+    {
+        await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM rotor_quota_piece WHERE wo={wo}");
+        await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM rotor_quota WHERE wo={wo}");
+    }
+    return;
+}
 Console.WriteLine("Preview: " + JsonSerializer.Serialize(await Service(db).PreviewAsync(default)));
 if (args.Contains("--run-maintenance"))
 {
@@ -237,7 +404,7 @@ try
         await db.WorkOrderProcessSummaries.AnyAsync(x=>x.Id==activeInsert.Id) &&
         await db.WorkOrderProductionScopes.AnyAsync(x=>x.WorkOrderRefId==expired.Id),"Purging Balance preserves shared WO, Insert summary and scopes");
     var request=new ProductionResultRequest(Guid.NewGuid(),now,
-        new MachinePayload("TEST","TEST",prefix,"TEST","TEST","TEST",mac),
+        new MachinePayload("TEST","TEST","TEST","TEST",mac),
         new ProductionPayload(expired.WorkOrderNumber,prefix+"SN",null,null),null,
         new ProductionResultPayload("PASS",10,null,null),null,null,balance,balance);
     try { await Ingestion(db).AcceptAsync(request,default);throw new Exception("Expired process was re-created."); }

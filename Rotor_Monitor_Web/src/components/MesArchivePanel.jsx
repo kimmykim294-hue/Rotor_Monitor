@@ -13,6 +13,10 @@ const productionWindows = (scope, maximumWindowMinutes) => {
   if (!scope?.firstResultAt || !scope?.lastResultAt) return []
   const first = new Date(scope.firstResultAt).getTime(), last = new Date(scope.lastResultAt).getTime()
   if (!Number.isFinite(first) || !Number.isFinite(last) || last < first) return []
+  if (first === last) {
+    const second = Math.floor(first / 1000) * 1000
+    return [{ from: new Date(second).toISOString(), to: new Date(second + 1000).toISOString() }]
+  }
   const windowMs = Math.min(60, Math.max(1, maximumWindowMinutes || 60)) * 60000
   let cursor = Math.floor(first / windowMs) * windowMs
   const windows = []

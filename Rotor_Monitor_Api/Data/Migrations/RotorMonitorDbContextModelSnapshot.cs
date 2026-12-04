@@ -486,6 +486,48 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.ToTable("machine_status_events", (string)null);
                 });
 
+            modelBuilder.Entity("RotorMonitor.Api.Domain.MesGroupCatalog", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("GroupName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<short?>("ProcessType")
+                        .HasMaxLength(50)
+                        .HasColumnType("smallint");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("UpdatedBy")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("GroupName")
+                        .IsUnique();
+
+                    b.HasIndex("Status", "ProcessType");
+
+                    b.ToTable("mes_group_catalog", (string)null);
+                });
+
             modelBuilder.Entity("RotorMonitor.Api.Domain.MesSessionLease", b =>
                 {
                     b.Property<long>("Id")
@@ -533,6 +575,127 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.HasIndex("ExpiresAt", "RevokedAt");
 
                     b.ToTable("mes_session_leases", (string)null);
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.ModelProfile", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTimeOffset?>("ConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ConfirmedBy")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CreatedBy")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("ModelDescription")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("ModelName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<short>("ProcessType")
+                        .HasMaxLength(50)
+                        .HasColumnType("smallint");
+
+                    b.Property<string>("SourceType")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("SourceWorkOrder")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ModelName", "ProcessType")
+                        .IsUnique();
+
+                    b.HasIndex("Status", "IsActive");
+
+                    b.ToTable("model_profiles", (string)null);
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.ModelProfileRoute", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("GroupName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<long>("ModelProfileId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("LineName")
+                        .HasColumnType("text");
+
+                    b.Property<string>("SectionName")
+                        .HasColumnType("text");
+
+                    b.Property<string>("StationName")
+                        .HasColumnType("text");
+
+                    b.Property<string>("PartNameCondition")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<string>("PartNoCondition")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("RouteCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("RouteName")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<int?>("StepSequence")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ModelProfileId", "GroupName", "RouteCode", "LineName", "PartNoCondition")
+                        .IsUnique()
+                        .HasDatabaseName("ux_rotor_part_route");
+
+                    b.ToTable("model_profile_routes", (string)null);
                 });
 
             modelBuilder.Entity("RotorMonitor.Api.Domain.ProductionDailySummary", b =>
@@ -1423,6 +1586,17 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("RotorMonitor.Api.Domain.ModelProfileRoute", b =>
+                {
+                    b.HasOne("RotorMonitor.Api.Domain.ModelProfile", "ModelProfile")
+                        .WithMany("Routes")
+                        .HasForeignKey("ModelProfileId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("ModelProfile");
+                });
+
             modelBuilder.Entity("RotorMonitor.Api.Domain.ProductionDailySummary", b =>
                 {
                     b.HasOne("RotorMonitor.Api.Domain.Machine", "Machine")
@@ -1611,6 +1785,11 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Navigation("Machine");
 
                     b.Navigation("WorkOrderRecord");
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.ModelProfile", b =>
+                {
+                    b.Navigation("Routes");
                 });
 
             modelBuilder.Entity("RotorMonitor.Api.Domain.ProductionResultEvent", b =>

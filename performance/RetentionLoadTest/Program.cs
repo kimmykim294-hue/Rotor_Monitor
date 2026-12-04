@@ -79,7 +79,7 @@ async Task<string> Send(int machine,int serial)
     var bucket=(machine*7+serial)%20;
     var result=bucket==0?"NG":bucket<3?"FAIL":"PASS";
     var request=new ProductionResultRequest(id,DateTimeOffset.UtcNow,
-        new MachinePayload(mac,$"MC-{machine}",machine<=50?"BALANCING":"MAGNET_ASSY","LOAD_LINE",$"ST-{machine}","8660001",mac),
+        new MachinePayload(mac,$"MC-{machine}","LOAD_LINE","8660001",mac),
         new ProductionPayload($"LIVE-{(sharedWo?((machine-1)%50)/4+1:machine)}",$"LIVE-{id:N}","PART-LOAD","Synthetic part"),new("LOAD","1"),
         new ProductionResultPayload(result,12,null,machine<=50?new MeasurementsPayload(.12m,180,.15m,90,null,null,null,null,null,null,1500,2000,1000):null),
         null,new SourcePayload("LIVE-"+id.ToString("N"),null,null),process,process);

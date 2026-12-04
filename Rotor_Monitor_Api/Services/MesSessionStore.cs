@@ -91,7 +91,7 @@ public sealed class MesSessionStore(
         {
             var session = ReadActive(lease);
             if (session is not null && !string.IsNullOrWhiteSpace(session.AccessToken) &&
-                session.AccessTokenExpiresAt > now) return session;
+                (session.AccessTokenExpiresAt ?? session.Details.ExpiresAt) > now) return session;
         }
         return null;
     }

@@ -155,12 +155,14 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ProductionIssueService>();
         services.AddScoped<RetentionMaintenanceService>();
         services.AddScoped<MesArchiveService>();
+        services.AddScoped<ModelProfileService>();
         services.AddScoped<MesSessionStore>();
         services.AddScoped<MesProductionSyncService>();
         services.AddSingleton<MesProductionSyncTrigger>();
         services.AddHostedService<RetentionWorker>();
         services.AddHostedService<ProductionIssueWorker>();
         services.AddHostedService<MesProductionSyncWorker>();
+        services.AddHostedService<MesDeliveryWorker>();
         services.AddHostedService<WorkOrderGroupBackfillWorker>();
         services.AddHttpClient<ExternalWorkOrderClient>((provider, client) =>
         {

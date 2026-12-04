@@ -23,6 +23,7 @@ import { latestMachineState } from './utils/latestMachineState.js'
 import { auth, photoUrl } from './auth.js'
 import LoginPage from './pages/LoginPage.jsx'
 import ProductionIssues from './pages/ProductionIssues.jsx'
+import ModelProfiles from './pages/ModelProfiles.jsx'
 
 if (typeof document !== 'undefined' && typeof window.ResizeObserver === 'function' && !window.__rotorScrollInstalled) {
   window.__rotorScrollInstalled = true
@@ -75,7 +76,7 @@ function DashboardApp({ username, roles, photo, onLogout }) {
 
   const systemKey = route?.systemKey ?? 'balance'
   const system = systems[systemKey]
-  const globalWorkOrderPage = route?.page === 'wo-yield' || route?.page === 'retention'
+  const globalWorkOrderPage = route?.page === 'wo-yield' || route?.page === 'retention' || route?.page === 'model-profiles'
   const navigationSystemKey = globalWorkOrderPage ? '' : systemKey
   const headerSystem = globalWorkOrderPage ? { ...system, name: 'All Production' } : system
   const [overviewDays, setOverviewDays] = useState(1)
@@ -130,12 +131,14 @@ function DashboardApp({ username, roles, photo, onLogout }) {
     content = <WorkOrderYield key={path}/>
   } else if (route.page === 'retention') {
     content = <WorkOrderRetentionPage system={headerSystem}/>
+  } else if (route.page === 'model-profiles') {
+    content = <ModelProfiles/>
   } else {
     content = <TracePage key={path} system={system} systemKey={systemKey} revision={revision} onOpenRecord={openRecord}/>
   }
 
   return <div className="shell" style={{ '--accent': system.accent }}>
-    <Sidebar systemKey={navigationSystemKey} machineCount={dashboard.data?.machineStatus?.total} changeSystem={key => navigate(`/${key}/overview`)} page={route?.page === 'retention' ? 'wo-yield' : route?.page} setPage={page => navigate(page === 'wo-yield' ? '/wo-yield' : `/${systemKey}/${page}`)} username={username} roles={roles} photo={photo} onLogout={onLogout}/>
+    <Sidebar systemKey={navigationSystemKey} machineCount={dashboard.data?.machineStatus?.total} changeSystem={key => navigate(`/${key}/overview`)} page={route?.page === 'retention' ? 'wo-yield' : route?.page} setPage={page => navigate(page === 'wo-yield' ? '/wo-yield' : page === 'model-profiles' ? '/model-profiles' : `/${systemKey}/${page}`)} username={username} roles={roles} photo={photo} onLogout={onLogout}/>
     <main><Topbar system={headerSystem} connected={route?.page === 'overview' ? dashboard.live : connected} username={username} roles={roles} photo={photo}/><div className="workspace">{content}</div></main>
   </div>
 }

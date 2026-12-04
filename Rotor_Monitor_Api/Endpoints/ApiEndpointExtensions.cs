@@ -23,6 +23,7 @@ public static class ApiEndpointExtensions
         api.MapDashboardEndpoints();
         api.MapProductionIssueEndpoints();
         api.MapMesArchiveEndpoints();
+        api.MapModelProfileEndpoints();
         endpoints.MapHub<DashboardHub>("/hubs/dashboard", options => options.CloseOnAuthenticationExpiration = true);
         return endpoints;
     }

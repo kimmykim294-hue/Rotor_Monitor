@@ -118,6 +118,11 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
                 x.PartName
             }).ToListAsync(cancellationToken);
         var hasMore = rows.Count > parameters.PageSize;
+        var resultIds = rows.Take(parameters.PageSize).Select(x => x.Id).ToArray();
+        var deliveries = await db.Database.SqlQuery<DeliveryStatusRow>($"""
+            SELECT result_id AS "Id", state AS "State", detail AS "Detail"
+            FROM mes_delivery WHERE result_id = ANY({resultIds})
+            """).ToDictionaryAsync(x => x.Id, cancellationToken);
         var items = rows.Take(parameters.PageSize).Select(x => new
         {
             x.EventId,
@@ -140,7 +145,10 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
             x.SubProgram,
             x.SubProgramVersion,
             x.PartNo,
-            x.PartName
+            x.PartName,
+            MesStatus = deliveries.GetValueOrDefault(x.Id)?.State,
+            MesDetail = deliveries.GetValueOrDefault(x.Id)?.Detail,
+            MesDeliveryId = deliveries.GetValueOrDefault(x.Id)?.Id
         }).ToList();
         var last = rows.Take(parameters.PageSize).LastOrDefault();
 
@@ -155,6 +163,8 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
             items
         };
     }
+
+    private sealed record DeliveryStatusRow(long Id, string State, string? Detail);
 
     private static string EncodeCursor(DateTimeOffset resultAt, long id) =>
         Convert.ToBase64String(Encoding.UTF8.GetBytes($"{resultAt.UtcTicks}:{id}"))

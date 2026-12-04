@@ -26,9 +26,48 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
     public DbSet<ProductionIssue> ProductionIssues => Set<ProductionIssue>();
     public DbSet<ProductionIssueAction> ProductionIssueActions => Set<ProductionIssueAction>();
     public DbSet<MesSessionLease> MesSessionLeases => Set<MesSessionLease>();
+    public DbSet<ModelProfile> ModelProfiles => Set<ModelProfile>();
+    public DbSet<ModelProfileRoute> ModelProfileRoutes => Set<ModelProfileRoute>();
+    public DbSet<MesGroupCatalog> MesGroupCatalog => Set<MesGroupCatalog>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<ModelProfile>(entity =>
+        {
+            entity.ToTable("model_profiles");
+            entity.Property(x => x.ModelName).HasMaxLength(200);
+            entity.Property(x => x.ModelDescription).HasMaxLength(500);
+            entity.Property(x => x.ProcessType).HasMaxLength(50);
+            entity.Property(x => x.Status).HasMaxLength(30);
+            entity.Property(x => x.SourceType).HasMaxLength(30);
+            entity.Property(x => x.SourceWorkOrder).HasMaxLength(100);
+            entity.Property(x => x.CreatedBy).HasMaxLength(200);
+            entity.Property(x => x.ConfirmedBy).HasMaxLength(200);
+            entity.HasIndex(x => new { x.ModelName, x.ProcessType }).IsUnique();
+            entity.HasIndex(x => new { x.Status, x.IsActive });
+        });
+        modelBuilder.Entity<MesGroupCatalog>(entity =>
+        {
+            entity.ToTable("mes_group_catalog");
+            entity.Property(x => x.GroupName).HasMaxLength(100);
+            entity.Property(x => x.ProcessType).HasMaxLength(50);
+            entity.Property(x => x.Status).HasMaxLength(20);
+            entity.Property(x => x.UpdatedBy).HasMaxLength(200);
+            entity.HasIndex(x => x.GroupName).IsUnique();
+            entity.HasIndex(x => new { x.Status, x.ProcessType });
+        });
+        modelBuilder.Entity<ModelProfileRoute>(entity =>
+        {
+            entity.ToTable("model_profile_routes");
+            entity.Property(x => x.GroupName).HasMaxLength(100);
+            entity.Property(x => x.RouteCode).HasMaxLength(100);
+            entity.Property(x => x.RouteName).HasMaxLength(300);
+            entity.Property(x => x.PartNoCondition).HasMaxLength(100);
+            entity.Property(x => x.PartNameCondition).HasMaxLength(300);
+            entity.HasIndex(x => new { x.ModelProfileId, x.GroupName, x.RouteCode, x.LineName, x.PartNoCondition }).HasDatabaseName("ux_rotor_part_route").IsUnique();
+            entity.HasOne(x => x.ModelProfile).WithMany(x => x.Routes)
+                .HasForeignKey(x => x.ModelProfileId).OnDelete(DeleteBehavior.Cascade);
+        });
         modelBuilder.Entity<MachineProcessState>(entity =>
         {
             entity.ToTable("machine_process_states");

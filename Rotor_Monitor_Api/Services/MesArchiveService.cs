@@ -95,19 +95,27 @@ public sealed class MesArchiveService(
     }
 
     private sealed record ArchiveScope(string Id, string GroupName, string StationName, string LineName,
-        string MachineId, string MachineName, DateTimeOffset FirstResultAt, DateTimeOffset LastResultAt, long ResultCount);
+        string MachineId, string MachineName, DateTimeOffset FirstResultAt, DateTimeOffset LastResultAt,
+        long ResultCount, string TimeSource);
 
     private async Task<List<ArchiveScope>> ReadArchiveScopesAsync(string workOrder, CancellationToken token)
     {
         // New results carry the confirmed destination on the delivery record.
         var delivered = await db.Database.SqlQuery<ArchiveScope>($"""
+            WITH sent AS (
+                SELECT result_id,min(changed_at) AS sent_at
+                FROM mes_delivery_history
+                WHERE state=mes_delivery_state_code('SENT')
+                GROUP BY result_id
+            )
             SELECT jsonb_build_array(min(d.result_id), route.value->>'Group',
                 COALESCE(route.value->>'Station',''), route.value->>'Line')::text AS "Id",
                 route.value->>'Group' AS "GroupName", COALESCE(route.value->>'Station','') AS "StationName",
                 route.value->>'Line' AS "LineName", m."MachineId", m."MachineName",
-                min(e."ResultAt") AS "FirstResultAt", max(e."ResultAt") AS "LastResultAt",
-                count(DISTINCT d.result_id) AS "ResultCount"
+                min(sent.sent_at) AS "FirstResultAt", max(sent.sent_at) AS "LastResultAt",
+                count(DISTINCT d.result_id) AS "ResultCount",'MES_SENT'::text AS "TimeSource"
             FROM mes_delivery d
+            JOIN sent ON sent.result_id=d.result_id
             JOIN production_result_events e ON e."Id"=d.result_id
             JOIN machines m ON m."Id"=e."MachineRefId"
             CROSS JOIN LATERAL jsonb_array_elements(
@@ -124,9 +132,11 @@ public sealed class MesArchiveService(
         var historical = await db.WorkOrderProductionScopes.AsNoTracking()
             .Where(x => x.WorkOrderRecord.WorkOrderNumber == workOrder && x.GroupName != "" && x.LineName != "")
             .Select(x => new ArchiveScope(x.Id.ToString(), x.GroupName, x.StationName, x.LineName,
-                x.Machine.MachineId, x.Machine.MachineName, x.FirstResultAt, x.LastResultAt, x.ResultCount))
+                x.Machine.MachineId, x.Machine.MachineName, x.FirstResultAt, x.LastResultAt, x.ResultCount,
+                "PRODUCTION_FALLBACK"))
             .ToListAsync(token);
-        return historical.Concat(delivered).OrderBy(x => x.FirstResultAt).ThenBy(x => x.Id).ToList();
+        var scopes = delivered.Count > 0 ? delivered : historical;
+        return scopes.OrderBy(x => x.FirstResultAt).ThenBy(x => x.Id).ToList();
     }
 
     private async Task<List<MesArchiveResult>> LoadFromMesAsync(string workOrder, MesArchiveSearchRequest request,

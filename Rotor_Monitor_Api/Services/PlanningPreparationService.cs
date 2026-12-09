@@ -21,6 +21,7 @@ public sealed class PlanningPreparationService(
             .Where(x => x.SourceScheduleId == source.SourceScheduleId || x.WorkOrderNumber == source.WorkOrderNumber)
             .Select(x => new { x.SourceUpdatedAt, x.PreparationStatus }).SingleOrDefaultAsync(token);
         var schedule = await UpsertDiscoveryAsync(source, token);
+        if (schedule is null) return false;
         return schedule.SourceUpdatedAt == source.SourceUpdatedAt &&
             (before is null || before.SourceUpdatedAt != source.SourceUpdatedAt || before.PreparationStatus != schedule.PreparationStatus);
     }
@@ -41,7 +42,7 @@ public sealed class PlanningPreparationService(
         var source = await db.PlanningSchedules.AsNoTracking().Where(x => x.Id == scheduleId)
             .Select(x => new PlanningScheduleSource(x.SourceScheduleId, x.ScheduleNo,
                 x.WorkOrderNumber, x.Model, x.TargetQtySnapshot,
-                x.LineCode, x.RouteCode, x.MesTargetDate, x.MesStartDate, x.SourceUpdatedAt)).SingleAsync(token);
+                x.LineCode, x.RouteCode, x.DpsStartDate, x.MesStartDate, x.SourceUpdatedAt)).SingleAsync(token);
         try
         {
             var detail = await LoadWorkOrderDetailAsync(source.WorkOrderNumber, source.Model, session.AccessToken!, token);
@@ -79,6 +80,7 @@ public sealed class PlanningPreparationService(
         PlanningScheduleSource source, StoredMesSession session, CancellationToken token)
     {
         var schedule = await UpsertDiscoveryAsync(source, token);
+        if (schedule is null) return false;
         // A previous page/run can arrive after a newer planning snapshot. Never prepare
         // (or overwrite WO metadata) from that stale snapshot.
         if (schedule.SourceUpdatedAt > source.SourceUpdatedAt) return false;
@@ -118,11 +120,35 @@ public sealed class PlanningPreparationService(
         }
     }
 
-    private async Task<PlanningSchedule> UpsertDiscoveryAsync(PlanningScheduleSource source, CancellationToken token)
+    private async Task<PlanningSchedule?> UpsertDiscoveryAsync(PlanningScheduleSource source, CancellationToken token)
     {
+        // Discovery is an upsert boundary. Bulk worker updates do not refresh EF's
+        // tracked instances, so always decide revisions from committed database state.
+        db.ChangeTracker.Clear();
         var now = clock.GetUtcNow();
         await using var transaction = await db.Database.BeginTransactionAsync(token);
         await ProductionConcurrency.LockWorkOrderAsync(db, source.WorkOrderNumber, token);
+        var receipt = await db.PlanningScheduleReceipts.AsNoTracking().FirstOrDefaultAsync(
+            x => x.SourceScheduleId == source.SourceScheduleId || x.WorkOrderNumber == source.WorkOrderNumber, token);
+        if (receipt is not null)
+        {
+            var hasProduction = await db.ProductionResultEvents.AsNoTracking().AnyAsync(
+                x => x.WorkOrderRecord!.WorkOrderNumber == source.WorkOrderNumber, token);
+            if (receipt.Outcome == PlanningScheduleReceiptOutcomes.Consumed || hasProduction ||
+                !IsNewPlanningRevision(source, receipt))
+            {
+                if (hasProduction && receipt.Outcome != PlanningScheduleReceiptOutcomes.Consumed)
+                    await db.PlanningScheduleReceipts.Where(x => x.SourceScheduleId == receipt.SourceScheduleId)
+                        .ExecuteUpdateAsync(setters => setters
+                            .SetProperty(x => x.Outcome, PlanningScheduleReceiptOutcomes.Consumed)
+                            .SetProperty(x => x.ClosedAt, now)
+                            .SetProperty(x => x.PurgeAfter, now.AddDays(options.Value.ReceiptRetentionDays)), token);
+                await transaction.CommitAsync(token);
+                return null;
+            }
+            await db.PlanningScheduleReceipts.Where(x => x.SourceScheduleId == receipt.SourceScheduleId)
+                .ExecuteDeleteAsync(token);
+        }
         var order = await db.WorkOrders.SingleOrDefaultAsync(x => x.WorkOrderNumber == source.WorkOrderNumber, token);
         var schedule = await db.PlanningSchedules.SingleOrDefaultAsync(
             x => x.SourceScheduleId == source.SourceScheduleId, token);
@@ -133,11 +159,13 @@ public sealed class PlanningPreparationService(
             schedule = new PlanningSchedule { PreparationStatus = "DISCOVERED" };
             db.PlanningSchedules.Add(schedule);
         }
-        else if (schedule.SourceType == "PLANNING" && schedule.SourceUpdatedAt > source.SourceUpdatedAt)
+        else if (schedule.SourceType == "PLANNING" && IsLater(schedule.SourceUpdatedAt, source.SourceUpdatedAt))
         {
             await transaction.CommitAsync(token);
             return schedule;
         }
+        var reactivatesExpired = schedule.PreparationStatus == "EXPIRED_UNUSED" &&
+            IsNewPlanningRevision(source, schedule);
         var missingPartNames = order is not null && schedule.PreparationStatus == "READY" &&
             await db.Database.SqlQuery<int>($"""
                 SELECT count(*)::integer AS "Value" FROM work_order_part_targets t
@@ -156,10 +184,21 @@ public sealed class PlanningPreparationService(
             !string.IsNullOrWhiteSpace(source.RouteCode);
         schedule.LineCode = source.LineCode;
         schedule.RouteCode = source.RouteCode;
-        schedule.MesTargetDate = source.MesTargetDate;
+        schedule.DpsStartDate = source.DpsStartDate;
         schedule.MesStartDate = source.MesStartDate;
         schedule.SourceUpdatedAt = source.SourceUpdatedAt;
         schedule.LastSyncedAt = now;
+        if (reactivatesExpired)
+        {
+            schedule.PreparationStatus = "DISCOVERED";
+            schedule.ExpiredAt = null;
+            schedule.PreparedAt = null;
+            schedule.NextRetryAt = null;
+            schedule.LastError = null;
+            schedule.AttemptCount = 0;
+        }
+        if (schedule.PreparationStatus == "OVERDUE_WAITING" && source.DpsStartDate > now)
+            schedule.PreparationStatus = "READY";
         if (routeOpened || schedule.PreparationStatus is "WAITING_TARGET" or "PARTS_READY" ||
             missingPartNames && schedule.PreparationStatus == "READY")
         {
@@ -171,6 +210,20 @@ public sealed class PlanningPreparationService(
         await transaction.CommitAsync(token);
         return schedule;
     }
+
+    private static bool IsNewPlanningRevision(PlanningScheduleSource source, PlanningScheduleReceipt receipt) =>
+        IsLater(source.SourceUpdatedAt, receipt.SourceUpdatedAt) &&
+        !PlanningRevisionFingerprint.Create(source).AsSpan().SequenceEqual(receipt.RevisionFingerprint);
+
+    private static bool IsNewPlanningRevision(PlanningScheduleSource source, PlanningSchedule schedule) =>
+        IsLater(source.SourceUpdatedAt, schedule.SourceUpdatedAt) &&
+        !PlanningRevisionFingerprint.Create(source).AsSpan()
+            .SequenceEqual(PlanningRevisionFingerprint.Create(schedule));
+
+    private static bool IsLater(DateTimeOffset left, DateTimeOffset right) =>
+        DatabaseTicks(left) > DatabaseTicks(right);
+
+    private static long DatabaseTicks(DateTimeOffset value) => value.UtcTicks / 10;
 
     private sealed record PreparedPart(int PlanQty, string PartName);
     private sealed record WorkOrderPreparation(int TargetQty, string Model, Dictionary<string, PreparedPart> Parts);

@@ -61,13 +61,13 @@ public static class SystemJobEndpoints
             SELECT 'MES_DELIVERY_FAILED',count(*)::bigint,min(updated_at)
             FROM mes_delivery WHERE state IN (5,6,10,11)
             UNION ALL
-            SELECT 'PLANNING_ACTIVE',count(*)::bigint,min("MesTargetDate")
+            SELECT 'PLANNING_ACTIVE',count(*)::bigint,min("DpsStartDate")
             FROM planning_schedules WHERE "PreparationStatus" IN ('WAITING_TARGET','PARTS_READY','DISCOVERED','PREPARING')
             UNION ALL
-            SELECT 'PLANNING_RETRY',count(*)::bigint,min("MesTargetDate")
+            SELECT 'PLANNING_RETRY',count(*)::bigint,min("DpsStartDate")
             FROM planning_schedules WHERE "PreparationStatus"='RETRY_PENDING'
             UNION ALL
-            SELECT 'PLANNING_ATTENTION',count(*)::bigint,min("MesTargetDate")
+            SELECT 'PLANNING_ATTENTION',count(*)::bigint,min("DpsStartDate")
             FROM planning_schedules WHERE "PreparationStatus" IN ('AUTH_REQUIRED','NEEDS_REVIEW','WORK_NOT_OPENED')
             UNION ALL
             SELECT 'PRODUCTION_DATA_INCOMPLETE',count(*)::bigint,min(w."FirstResultAt")
@@ -173,7 +173,10 @@ public static class SystemJobEndpoints
             "ACTIVE" => new[] { "WAITING_TARGET", "PARTS_READY", "DISCOVERED", "PREPARING" },
             "RETRY" => new[] { "RETRY_PENDING" },
             "ATTENTION" => new[] { "AUTH_REQUIRED", "NEEDS_REVIEW", "WORK_NOT_OPENED" },
-            _ => new[] { "WAITING_TARGET", "PARTS_READY", "DISCOVERED", "PREPARING", "RETRY_PENDING", "AUTH_REQUIRED", "NEEDS_REVIEW", "WORK_NOT_OPENED" }
+            "OVERDUE" => new[] { "OVERDUE_WAITING" },
+            "EXPIRED" => new[] { "EXPIRED_UNUSED" },
+            _ => new[] { "WAITING_TARGET", "PARTS_READY", "DISCOVERED", "PREPARING", "RETRY_PENDING",
+                "AUTH_REQUIRED", "NEEDS_REVIEW", "WORK_NOT_OPENED", "OVERDUE_WAITING" }
         };
         var run = await db.Database.SqlQuery<PlanningRunWindow>($"""
             SELECT id AS "Id",sync_type AS "Type",status AS "Status",started_at AS "StartedAt",
@@ -183,30 +186,44 @@ public static class SystemJobEndpoints
             WHERE completed_at IS NOT NULL
             ORDER BY started_at DESC,id DESC LIMIT 1
             """).SingleOrDefaultAsync(token);
-        if (run is null)
-            return Results.Ok(new { items = Array.Empty<PlanningPreparationRow>(), syncRun = (object?)null,
-                pagination = Page(currentPage, size, 0, 0) });
-        // LastSyncedAt is written only by planning discovery. Restricting it to
-        // this execution window prevents unresolved rows from older runs being
-        // presented as problems found by the latest synchronization.
-        var runEnd = run.CompletedAt!.Value.AddSeconds(1);
+        // This is an operational backlog, not a report for only the latest sync.
+        // Keep every unresolved schedule visible until preparation succeeds.
         var total = await db.Database.SqlQuery<int>($"""
             SELECT count(*)::integer AS "Value" FROM planning_schedules
             WHERE "PreparationStatus"=ANY({statuses})
-              AND "LastSyncedAt">={run.StartedAt} AND "LastSyncedAt"<={runEnd}
             """).SingleAsync(token);
+        var statusCounts = await db.Database.SqlQuery<PlanningStatusCount>($"""
+            SELECT "PreparationStatus" AS "Status",count(*)::integer AS "Count"
+            FROM planning_schedules
+            WHERE "PreparationStatus" IN ('WAITING_TARGET','PARTS_READY','DISCOVERED','PREPARING',
+                'RETRY_PENDING','AUTH_REQUIRED','NEEDS_REVIEW','WORK_NOT_OPENED')
+                OR "PreparationStatus" IN ('OVERDUE_WAITING','EXPIRED_UNUSED')
+            GROUP BY "PreparationStatus"
+            """).ToArrayAsync(token);
         var items = await db.Database.SqlQuery<PlanningPreparationRow>($"""
             SELECT "Id" AS "Id","WorkOrderNumber" AS "WorkOrder","Model" AS "Model",
-                "LineCode" AS "LineCode","SourceType" AS "SourceType","MesTargetDate" AS "ProductionDate",
+                "LineCode" AS "LineCode","SourceType" AS "SourceType","DpsStartDate" AS "ProductionDate",
                 "PreparationStatus" AS "Status","AttemptCount" AS "AttemptCount",
                 "NextRetryAt" AS "NextRetryAt","LastError" AS "LastError","LastSyncedAt" AS "LastSyncedAt"
+                ,"ExpiredAt" AS "ExpiredAt"
             FROM planning_schedules WHERE "PreparationStatus"=ANY({statuses})
-              AND "LastSyncedAt">={run.StartedAt} AND "LastSyncedAt"<={runEnd}
-            ORDER BY "MesTargetDate" ASC,"Id" ASC
+            ORDER BY CASE "PreparationStatus"
+                WHEN 'AUTH_REQUIRED' THEN 0 WHEN 'NEEDS_REVIEW' THEN 0
+                WHEN 'WORK_NOT_OPENED' THEN 1 WHEN 'RETRY_PENDING' THEN 2 ELSE 3 END,
+                "DpsStartDate" ASC,"Id" ASC
             OFFSET {(currentPage - 1) * size} LIMIT {size}
             """).ToArrayAsync(token);
         var totalPages = total == 0 ? 0 : (int)Math.Ceiling(total / (double)size);
+        var counts = statusCounts.ToDictionary(x => x.Status, x => x.Count);
+        var active = new[] { "WAITING_TARGET", "PARTS_READY", "DISCOVERED", "PREPARING" }
+            .Sum(status => counts.GetValueOrDefault(status));
+        var retry = counts.GetValueOrDefault("RETRY_PENDING");
+        var attention = new[] { "AUTH_REQUIRED", "NEEDS_REVIEW", "WORK_NOT_OPENED" }
+            .Sum(status => counts.GetValueOrDefault(status));
+        var expired = counts.GetValueOrDefault("EXPIRED_UNUSED");
+        var overdue = counts.GetValueOrDefault("OVERDUE_WAITING");
         return Results.Ok(new { items, syncRun = run,
+            summary = new { total = active + retry + attention + overdue, active, retry, attention, overdue, expired },
             pagination = Page(currentPage,size,total,totalPages) });
     }
 
@@ -227,7 +244,8 @@ public static class SystemJobEndpoints
         bool MissingPartTarget,bool MissingPartName,string? PartNumbers,string? LastError);
     private sealed record PlanningPreparationRow(long Id,string WorkOrder,string Model,string LineCode,
         string SourceType,DateTimeOffset ProductionDate,string Status,int AttemptCount,
-        DateTimeOffset? NextRetryAt,string? LastError,DateTimeOffset LastSyncedAt);
+        DateTimeOffset? NextRetryAt,string? LastError,DateTimeOffset LastSyncedAt,DateTimeOffset? ExpiredAt);
     private sealed record PlanningRunWindow(long Id,string Type,string Status,DateTimeOffset StartedAt,
         DateTimeOffset? CompletedAt,int ScheduleCount,int PreparedCount,string? Error);
+    private sealed record PlanningStatusCount(string Status,int Count);
 }

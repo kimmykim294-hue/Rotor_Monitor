@@ -262,7 +262,10 @@ public static class WorkOrderEndpoints
                 }
                 processes.Add(WorkOrderYieldProcess.FromCounts(processType,
                     counts.Sum(x => x.PassQty), counts.Sum(x => x.FailQty), counts.Sum(x => x.TestFailQty),
-                    order.TargetQty, machines, "FULL", parts.OrderBy(x => x.PartNo).ToArray()));
+                    order.TargetQty, machines, "FULL", parts.OrderBy(x => x.PartNo).ToArray(),
+                    parts.Count > 0 && parts.All(x => x.TargetQty > 0)
+                        ? parts.Sum(x => x.TargetQty!.Value)
+                        : null));
             }
         }
         var timedProcesses = processes.Select(process => process with
@@ -337,13 +340,17 @@ public static class WorkOrderEndpoints
     {
         public static WorkOrderYieldProcess FromCounts(string processType, int passQty, int failQty, int testFailQty,
             int targetQty, WorkOrderYieldMachine[] machines, string machineData,
-            WorkOrderYieldPart[]? parts = null)
+            WorkOrderYieldPart[]? parts = null, int? materialTargetQty = null)
         {
             var inputQty = passQty + failQty + testFailQty;
             return inputQty == 0 ? new(processType, "NO_DATA")
                 : new(processType, "AVAILABLE", inputQty, passQty, failQty, testFailQty,
                     passQty * 100m / inputQty,
-                    targetQty > 0 ? (targetQty - failQty) * 100m / targetQty : null,
+                    materialTargetQty.HasValue
+                        ? (materialTargetQty.Value - failQty) * 100m / materialTargetQty.Value
+                        : machineData == "PASS_ONLY" && targetQty > 0
+                            ? (targetQty - failQty) * 100m / targetQty
+                            : null,
                     machines, machineData, Parts: parts);
         }
     }

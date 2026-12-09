@@ -81,8 +81,11 @@ ProductionResultService Ingestion(RotorMonitorDbContext context) => new(context,
     new ShiftResolver(Options.Create(new ShiftScheduleOptions()),Options.Create(new TimeOptions())),
     new MachineRegistrationService(context,clock),new MachineProductionHistoryService(context),
     new MachineActivityTimelineService(context,clock),new ProductionHourlySummaryService(context,Options.Create(new TimeOptions())),
-    new ProductionIssueService(context),new WorkOrderAutoProvisionService(context,null!,clock),null!,policy,clock,
+    new ProductionIssueService(context),new WorkOrderAutoProvisionService(context,null!,clock),null!,policy,
+    Options.Create(new PlanningOptions()),clock,
     new PerformanceMetrics(),NullLogger<ProductionResultService>.Instance);
+PlanningPreparationService Planning(RotorMonitorDbContext context) => new(context,null!,clock,
+    Options.Create(new PlanningOptions()),NullLogger<PlanningPreparationService>.Instance);
 if (args.Contains("--check-mes-flow"))
 {
     await MesFlowCheck.RunAsync(settings, Ingestion);
@@ -278,6 +281,41 @@ try
     var old=now.AddDays(-100);
     var balance=ProductionProcesses.ActiveBalance;
     var insert=ProductionProcesses.AutoInsertMagnetRubber;
+    var revisionWo=prefix+"_PLAN_REVISION";
+    var revisionId=Math.Abs(BitConverter.ToInt64(Guid.NewGuid().ToByteArray(),0));
+    var originalPlan=new PlanningScheduleSource(revisionId,"TEST",revisionWo,"MODEL-A",0,"AMF-01",null,
+        now.AddDays(-70),null,now.AddDays(-80));
+    db.PlanningScheduleReceipts.Add(new(){SourceScheduleId=revisionId,WorkOrderNumber=revisionWo,
+        Outcome=PlanningScheduleReceiptOutcomes.ExpiredUnused,
+        RevisionFingerprint=PlanningRevisionFingerprint.Create(originalPlan),
+        SourceUpdatedAt=originalPlan.SourceUpdatedAt,ClosedAt=now.AddDays(-10),PurgeAfter=now.AddDays(80)});
+    await db.SaveChangesAsync();
+    Check(!await Planning(db).DiscoverAsync(originalPlan,default) &&
+        !await db.PlanningSchedules.AnyAsync(x=>x.WorkOrderNumber==revisionWo),
+        "An unchanged expired planning revision cannot recreate its schedule");
+    var movedPlan=originalPlan with { DpsStartDate=now.AddDays(7),SourceUpdatedAt=now };
+    Check(await Planning(db).DiscoverAsync(movedPlan,default) &&
+        !await db.PlanningScheduleReceipts.AnyAsync(x=>x.WorkOrderNumber==revisionWo) &&
+        await db.PlanningSchedules.AnyAsync(x=>x.WorkOrderNumber==revisionWo && x.PreparationStatus=="DISCOVERED"),
+        "A newer rescheduled planning revision reactivates an expired unused WO");
+    await db.PlanningSchedules.Where(x=>x.WorkOrderNumber==revisionWo).ExecuteUpdateAsync(s=>s
+        .SetProperty(x=>x.PreparationStatus,"EXPIRED_UNUSED").SetProperty(x=>x.ExpiredAt,now));
+    var movedAgain=movedPlan with { DpsStartDate=now.AddDays(10),SourceUpdatedAt=now.AddMinutes(1) };
+    Check(await Planning(db).DiscoverAsync(movedAgain,default) &&
+        await db.PlanningSchedules.AnyAsync(x=>x.WorkOrderNumber==revisionWo &&
+            x.PreparationStatus=="DISCOVERED" && x.ExpiredAt==null),
+        "A newer planning revision safely reopens an expired schedule before cleanup");
+    await db.PlanningSchedules.Where(x=>x.WorkOrderNumber==revisionWo).ExecuteDeleteAsync();
+    db.PlanningScheduleReceipts.Add(new(){SourceScheduleId=revisionId,WorkOrderNumber=revisionWo,
+        Outcome=PlanningScheduleReceiptOutcomes.Consumed,
+        RevisionFingerprint=PlanningRevisionFingerprint.Create(movedAgain),SourceUpdatedAt=movedAgain.SourceUpdatedAt,
+        ClosedAt=now,PurgeAfter=now.AddDays(90)});
+    await db.SaveChangesAsync();
+    var afterConsumed=movedAgain with { DpsStartDate=now.AddDays(20),SourceUpdatedAt=now.AddDays(1) };
+    Check(!await Planning(db).DiscoverAsync(afterConsumed,default) &&
+        !await db.PlanningSchedules.AnyAsync(x=>x.WorkOrderNumber==revisionWo),
+        "A consumed planning WO cannot be reopened by a later planning sync");
+    await db.PlanningScheduleReceipts.Where(x=>x.WorkOrderNumber==revisionWo).ExecuteDeleteAsync();
     var mac=Guid.NewGuid().ToString("N")[..12].ToUpperInvariant();
     var machine=new Machine { MachineId=mac,MachineName=prefix,MacAddress=mac,IsActive=false,
         CreatedAt=old,UpdatedAt=old,FirstSeenAt=old,LastSeenAt=old };
@@ -338,6 +376,8 @@ try
         liveParts["PART-REAR"].GetProperty("TestFailQty").GetInt32()==1 &&
         liveParts["PART-REAR"].GetProperty("Machines").GetArrayLength()==1,
         "Live Yield returns target, result totals and machines separately for each Part No");
+    Check(decimal.Round(liveProcess.GetProperty("NgYieldPercent").GetDecimal(),2)==99.55m,
+        "Live process Material Yield uses the sum of available Part No targets instead of the WO target");
     await db.WorkOrderProcessSummaries.Where(x=>x.Id==summary.Id).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.PassAttemptQty,99));
     try { await Service(db).ArchiveDetailsBatchAsync(summary.Id,default);throw new Exception("Mismatched totals were accepted."); }
     catch(InvalidOperationException ex) when(ex.Message.Contains("Source totals disagree"))

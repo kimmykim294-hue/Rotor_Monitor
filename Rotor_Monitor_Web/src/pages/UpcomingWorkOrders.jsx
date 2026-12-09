@@ -67,7 +67,7 @@ export default function UpcomingWorkOrders() {
       <colgroup><col className="col-schedule"/><col className="col-wo"/><col className="col-model"/><col className="col-part"/><col className="col-wo-target"/><col className="col-progress"/><col className="col-readiness"/></colgroup>
       <thead><tr><th>Production date</th><th>Work order</th><th>Model</th><th>Rotor parts</th><th>WO target</th><th>Production</th><th>Status</th></tr></thead>
       <tbody>{items.map(item => { const current = progress(item); return <tr key={item.id} className={item.preparationStatus === 'WORK_NOT_OPENED' ? 'work-not-opened-row' : undefined}>
-        <td className="schedule-cell"><time dateTime={item.mesTargetDate}>{productionDate(item.mesTargetDate)}</time></td>
+        <td className="schedule-cell"><time dateTime={item.dpsStartDate}>{productionDate(item.dpsStartDate)}</time></td>
         <td className="wo-cell"><strong>{item.workOrder}</strong></td><td className="model-cell">{item.model || '—'}</td>
         <td><div className="parts-list">{item.partTargets?.length ? item.partTargets.map(part => <div className="part-line" key={part.partNo}><strong>{part.partNo}</strong>{part.partName && <span>{part.partName}</span>}<small>Part target: <b>{part.planQty.toLocaleString()} pcs</b></small></div>) : <span className="no-parts">Waiting for part details</span>}</div></td>
         <td className="wo-target-value"><strong>{item.targetQty?.toLocaleString() ?? '—'}</strong><small>units</small></td>

@@ -88,6 +88,10 @@ public sealed class PlanningOptions
     public int RetryMinutes { get; set; } = 60;
     public int PreparationBatchSize { get; set; } = 50;
     public int PreparationParallelism { get; set; } = 4;
+    public int IncompleteExpirationDays { get; set; } = 14;
+    public int ReadyUnusedRetentionDays { get; set; } = 60;
+    public int ReceiptRetentionDays { get; set; } = 90;
+    public int CleanupBatchSize { get; set; } = 100;
 }
 
 public sealed class JobControlOptions

@@ -7,7 +7,7 @@ namespace RotorMonitor.Api.Services;
 
 public sealed record PlanningScheduleSource(
     long SourceScheduleId, string ScheduleNo, string WorkOrderNumber, string Model,
-    int TargetQty, string LineCode, string? RouteCode, DateTimeOffset MesTargetDate,
+    int TargetQty, string LineCode, string? RouteCode, DateTimeOffset DpsStartDate,
     DateTimeOffset? MesStartDate, DateTimeOffset SourceUpdatedAt);
 
 public sealed class PlanningApiException(string message, Exception? inner = null) : Exception(message, inner);
@@ -56,7 +56,7 @@ public sealed class PlanningApiClient(HttpClient client, IOptions<PlanningOption
                 logger.LogInformation("Planning WO search skipped an invalid schedule: {Reason}", exception.Message);
             }
         }
-        return results.OrderBy(x => x.MesTargetDate).ThenBy(x => x.SourceScheduleId).ToArray();
+        return results.OrderBy(x => x.DpsStartDate).ThenBy(x => x.SourceScheduleId).ToArray();
     }
 
     public async Task<PlanningScheduleSource[]> GetSchedulesAsync(
@@ -124,7 +124,7 @@ public sealed class PlanningApiClient(HttpClient client, IOptions<PlanningOption
                         if (invalidRows > 0)
                             logger.LogWarning("Planning sync skipped {InvalidRows} invalid rows. Samples: {Samples}",
                                 invalidRows, string.Join(" | ", invalidSamples));
-                        return values.Values.OrderBy(x => x.MesTargetDate).ThenBy(x => x.SourceScheduleId).ToArray();
+                        return values.Values.OrderBy(x => x.DpsStartDate).ThenBy(x => x.SourceScheduleId).ToArray();
                     }
                 }
             }

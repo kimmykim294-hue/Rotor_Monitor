@@ -87,7 +87,7 @@ function YieldSummary({ title, result }) {
       </div>
       <div className={`wo-yield-rate wo-yield-ng-rate ${result?.ngYieldPercent != null ? 'has-results' : ''}`}
         style={{ '--yield-share': `${ngYieldShare}%` }}>
-        <div><span>Pass Yield</span>
+        <div><span>Material Yield</span>
           <strong>{result?.ngYieldPercent != null ? percent.format(result.ngYieldPercent) + '%' : '—'}</strong>
         </div>
       </div>
@@ -111,7 +111,7 @@ function YieldSummary({ title, result }) {
               <b>{formatQty(part.mesSentQty)} pcs</b></span></span>
           <span className="wo-yield-part-quick-rates">
             <span><small>Test Yield</small><strong>{percent.format(part.yieldPercent)}%</strong></span>
-            <span><small>Pass Yield</small><strong>{part.ngYieldPercent == null
+            <span><small>Material Yield</small><strong>{part.ngYieldPercent == null
               ? '—' : `${percent.format(part.ngYieldPercent)}%`}</strong></span>
           </span><b aria-hidden="true">›</b></button>)}
       </div>
@@ -136,6 +136,8 @@ function PartYieldModal({ part, processTitle, close }) {
   }, [close])
   const testShare = Math.min(Math.max(part.yieldPercent ?? 0, 0), 100)
   const passShare = Math.min(Math.max(part.ngYieldPercent ?? 0, 0), 100)
+  const productionShare = part.targetQty > 0
+    ? Math.min(Math.max(part.passQty * 100 / part.targetQty, 0), 100) : 0
   const mesShare = part.targetQty > 0
     ? Math.min(Math.max(part.mesSentQty * 100 / part.targetQty, 0), 100) : 0
   return <div className="wo-yield-modal-backdrop" role="presentation" onMouseDown={event => {
@@ -148,31 +150,43 @@ function PartYieldModal({ part, processTitle, close }) {
       <div className="wo-yield-modal-overview">
         <div className="wo-yield-part-target"><span><small>PRODUCTION PLAN</small>PART TARGET</span>
           <strong>{part.targetQty == null ? 'Unavailable' : <>{formatQty(part.targetQty)} <small>pcs</small></>}</strong></div>
-        <div className="wo-yield-mes-progress">
-          <div><span><i/>MES successfully sent</span><strong>{formatQty(part.mesSentQty)}
-            {part.targetQty != null && <small> / {formatQty(part.targetQty)} pcs</small>}</strong></div>
-          <div className="wo-yield-mes-track" aria-label={`${percent.format(mesShare)}% sent to MES`}>
-            <i style={{ width: `${mesShare}%` }}/></div>
-          <div className="wo-yield-mes-meta">
-            <span><small>MES GROUP</small>{part.mesGroups?.length
-              ? <span className="wo-yield-mes-groups">{part.mesGroups.map(group => <b key={group}>{group}</b>)}</span>
-              : <em>Not available</em>}</span>
-            <small>{part.targetQty > 0 ? `${percent.format(mesShare)}% of Part Target confirmed by MES`
-              : 'Part Target is required to calculate MES progress'}</small>
-          </div>
-        </div>
       </div>
       <div className="wo-yield-modal-rates">
+        <div className="wo-yield-modal-section-label"><span>QUALITY</span>
+          <small>Latest result per serial</small></div>
         <div className="wo-yield-modal-rate-card"><div className="wo-yield-modal-rate"
           style={{ '--part-share': `${testShare}%` }}><div>
           <span>Test Yield</span><strong>{percent.format(part.yieldPercent)}%</strong>
           <small>PASS ÷ Total Test</small></div></div><p>Testing performance</p></div>
         <div className="wo-yield-modal-rate-card pass"><div className="wo-yield-modal-rate pass"
           style={{ '--part-share': `${passShare}%` }}><div>
-          <span>Pass Yield</span><strong>{part.ngYieldPercent == null
+          <span>Material Yield</span><strong>{part.ngYieldPercent == null
             ? '—' : `${percent.format(part.ngYieldPercent)}%`}</strong>
-          <small>Based on Part Target</small></div></div><p>Target performance</p></div>
+          <small>Target − Material Fail</small></div></div><p>Material quality</p></div>
       </div>
+      <section className="wo-yield-progress-section">
+        <div className="wo-yield-modal-section-label"><span>PROGRESS</span>
+          <small>Compared with Part Target</small></div>
+        <div className="wo-yield-progress-grid">
+          <div className="wo-yield-progress-card production">
+            <div><span><i/>Production PASS</span><strong>{formatQty(part.passQty)}
+              {part.targetQty != null && <small> / {formatQty(part.targetQty)} pcs</small>}</strong></div>
+            <div className="wo-yield-progress-track"><i style={{ width: `${productionShare}%` }}/></div>
+            <p><strong>{part.targetQty > 0 ? `${percent.format(part.passQty * 100 / part.targetQty)}%` : '—'}</strong>
+              <span>of target produced</span></p>
+          </div>
+          <div className="wo-yield-progress-card mes">
+            <div><span><i/>MES Confirmed</span><strong>{formatQty(part.mesSentQty)}
+              {part.targetQty != null && <small> / {formatQty(part.targetQty)} pcs</small>}</strong></div>
+            <div className="wo-yield-progress-track"><i style={{ width: `${mesShare}%` }}/></div>
+            <p><strong>{part.targetQty > 0 ? `${percent.format(part.mesSentQty * 100 / part.targetQty)}%` : '—'}</strong>
+              <span>successfully sent</span></p>
+            <div className="wo-yield-progress-groups"><small>MES GROUP</small>{part.mesGroups?.length
+              ? <span>{part.mesGroups.map(group => <b key={group}>{group}</b>)}</span>
+              : <em>Not available</em>}</div>
+          </div>
+        </div>
+      </section>
       <dl className="wo-yield-modal-metrics">
         <div><dt>Total Test</dt><dd>{formatQty(part.inputQty)}</dd></div>
         <div><dt><i className="wo-yield-dot pass"/>PASS</dt><dd>{formatQty(part.passQty)}</dd></div>
@@ -269,7 +283,7 @@ export default function WorkOrderYield() {
       <div className="wo-yield-definition">Yield uses one latest result per serial within each process.
         <span>PASS ÷ tested pieces × 100</span></div>
       <div className="wo-yield-definition wo-yield-ng-definition">
-        <span>Pass Yield = (Target − Material Fail) ÷ Target × 100</span>
+        <span>Material Yield = (Σ Part Target − Σ Material Fail) ÷ Σ Part Target × 100</span>
       </div>
       <div className="wo-yield-summary-grid">
         {processes.map(({ type, title }) => <YieldSummary key={type} title={title}

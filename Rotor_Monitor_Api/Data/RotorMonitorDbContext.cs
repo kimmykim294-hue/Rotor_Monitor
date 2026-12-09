@@ -30,9 +30,23 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
     public DbSet<ModelProfileRoute> ModelProfileRoutes => Set<ModelProfileRoute>();
     public DbSet<MesGroupCatalog> MesGroupCatalog => Set<MesGroupCatalog>();
     public DbSet<PlanningSchedule> PlanningSchedules => Set<PlanningSchedule>();
+    public DbSet<PlanningScheduleReceipt> PlanningScheduleReceipts => Set<PlanningScheduleReceipt>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<PlanningScheduleReceipt>(entity =>
+        {
+            entity.ToTable("planning_schedule_receipts");
+            entity.HasKey(x => x.SourceScheduleId);
+            entity.Property(x => x.SourceScheduleId).ValueGeneratedNever();
+            entity.Property(x => x.WorkOrderNumber).HasMaxLength(100);
+            entity.Property(x => x.RevisionFingerprint).HasMaxLength(32);
+            entity.HasIndex(x => x.WorkOrderNumber).IsUnique();
+            entity.HasIndex(x => x.WorkOrderRefId);
+            entity.HasIndex(x => x.PurgeAfter);
+            entity.HasOne(x => x.WorkOrderRecord).WithMany().HasForeignKey(x => x.WorkOrderRefId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
         modelBuilder.Entity<PlanningSchedule>(entity =>
         {
             entity.ToTable("planning_schedules");
@@ -47,8 +61,9 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
             entity.HasIndex(x => x.SourceScheduleId).IsUnique();
             entity.HasIndex(x => x.WorkOrderRefId).IsUnique();
             entity.HasIndex(x => x.WorkOrderNumber).IsUnique();
-            entity.HasIndex(x => new { x.MesTargetDate, x.LineCode });
+            entity.HasIndex(x => new { x.DpsStartDate, x.LineCode });
             entity.HasIndex(x => new { x.PreparationStatus, x.NextRetryAt });
+            entity.HasIndex(x => x.ExpiredAt);
             entity.HasOne(x => x.WorkOrderRecord).WithMany().HasForeignKey(x => x.WorkOrderRefId)
                 .OnDelete(DeleteBehavior.Restrict);
         });

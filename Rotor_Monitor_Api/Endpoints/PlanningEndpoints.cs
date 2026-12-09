@@ -37,11 +37,11 @@ public static class PlanningEndpoints
             .Where(x => x.WorkOrderRecord == null || x.WorkOrderRecord.Status == "ACTIVE");
         query = !string.IsNullOrWhiteSpace(exactWorkOrder)
             ? query.Where(x => x.WorkOrderNumber == exactWorkOrder)
-            : query.Where(x => x.MesTargetDate >= now && x.MesTargetDate <= to && x.LineCode == lineCode!.Trim());
-        var rows = await query.OrderBy(x => x.MesTargetDate).ThenBy(x => x.SourceScheduleId).Take(1000)
+            : query.Where(x => x.DpsStartDate >= now && x.DpsStartDate <= to && x.LineCode == lineCode!.Trim());
+        var rows = await query.OrderBy(x => x.DpsStartDate).ThenBy(x => x.SourceScheduleId).Take(1000)
             .Select(x => new
             {
-                x.Id, x.WorkOrderRefId, x.SourceScheduleId, x.ScheduleNo, x.LineCode, x.MesTargetDate, x.MesStartDate,
+                x.Id, x.WorkOrderRefId, x.SourceScheduleId, x.ScheduleNo, x.LineCode, x.DpsStartDate, x.MesStartDate,
                 workOrder = x.WorkOrderNumber, x.Model,
                 targetQty = x.WorkOrderRefId == null ? x.TargetQtySnapshot : x.WorkOrderRecord!.TargetQty, x.PreparationStatus,
                 x.PartTargetsReady, x.ModelProfileFound, x.ProfileRouteReady,
@@ -102,7 +102,7 @@ public static class PlanningEndpoints
                 names.GetValueOrDefault((model.ToUpper(), x.PartNo.ToUpper())) }).ToArray();
         var items = rows.Select(x => new
         {
-            x.Id, x.SourceScheduleId, x.ScheduleNo, x.LineCode, x.MesTargetDate, x.MesStartDate,
+            x.Id, x.SourceScheduleId, x.ScheduleNo, x.LineCode, x.DpsStartDate, x.MesStartDate,
             x.workOrder, x.Model, x.targetQty, x.PreparationStatus, x.PartTargetsReady,
             x.ModelProfileFound, x.ProfileRouteReady, x.ReadyForProduction, x.ReadyForMesDelivery,
             x.LastError, x.PreparedAt, x.LastSyncedAt,
@@ -142,7 +142,7 @@ public static class PlanningEndpoints
     {
         var now = clock.GetUtcNow();
         var lines = await db.PlanningSchedules.AsNoTracking()
-            .Where(x => x.MesTargetDate >= now && x.MesTargetDate <= now.AddDays(14))
+            .Where(x => x.DpsStartDate >= now && x.DpsStartDate <= now.AddDays(14))
             .Select(x => x.LineCode).Where(x => x != "").Distinct().OrderBy(x => x).ToArrayAsync(token);
         return Results.Ok(new { lines });
     }
@@ -150,7 +150,7 @@ public static class PlanningEndpoints
     private static async Task<IResult> StatusAsync(RotorMonitorDbContext db, TimeProvider clock, CancellationToken token)
     {
         var preparation = await db.PlanningSchedules.AsNoTracking().GroupBy(x => x.PreparationStatus)
-            .Select(x => new { status = x.Key, count = x.Count(), oldestTargetAt = x.Min(y => y.MesTargetDate) })
+            .Select(x => new { status = x.Key, count = x.Count(), oldestDpsStartAt = x.Min(y => y.DpsStartDate) })
             .OrderBy(x => x.status).ToListAsync(token);
         var runs = await db.Database.SqlQuery<RunRow>($"""
             SELECT sync_type AS "SyncType",slot_key AS "SlotKey",status AS "Status",started_at AS "StartedAt",

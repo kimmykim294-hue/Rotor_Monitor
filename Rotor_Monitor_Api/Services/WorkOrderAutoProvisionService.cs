@@ -67,7 +67,7 @@ public sealed class WorkOrderAutoProvisionService(
             INSERT INTO work_order_part_targets(work_order_id,part_no,plan_qty,first_result_at,resolved_at,lookup_status)
             SELECT {workOrderId},t.part_no,t.plan_qty,{now},{now},{(short)PartTargetLookupStatus.Ready}
             FROM planning_schedule_part_targets t JOIN planning_schedules p ON p."Id"=t.planning_schedule_id
-            WHERE p."WorkOrderNumber"={workOrder}
+            WHERE p."WorkOrderNumber"={workOrder} AND p."PreparationStatus"<>'EXPIRED_UNUSED'
             ON CONFLICT(work_order_id,part_no) DO UPDATE SET plan_qty=EXCLUDED.plan_qty,
                 resolved_at=EXCLUDED.resolved_at,lookup_status=EXCLUDED.lookup_status,
                 last_lookup_error=NULL,next_retry_at=NULL
@@ -75,13 +75,15 @@ public sealed class WorkOrderAutoProvisionService(
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO work_order_part_catalogs(work_order_id,loaded_at,part_count)
             SELECT {workOrderId},{now},count(*)::integer FROM planning_schedule_part_targets t
-            JOIN planning_schedules p ON p."Id"=t.planning_schedule_id WHERE p."WorkOrderNumber"={workOrder}
+            JOIN planning_schedules p ON p."Id"=t.planning_schedule_id
+            WHERE p."WorkOrderNumber"={workOrder} AND p."PreparationStatus"<>'EXPIRED_UNUSED'
             HAVING count(*)>0 ON CONFLICT(work_order_id) DO UPDATE SET
                 loaded_at=EXCLUDED.loaded_at,part_count=EXCLUDED.part_count
             """, token);
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             UPDATE planning_schedules SET "WorkOrderRefId"={workOrderId},"PreparationStatus"='DISCOVERED',
-                "LastError"=NULL,"LastSyncedAt"={now} WHERE "WorkOrderNumber"={workOrder} AND "WorkOrderRefId" IS NULL
+                "LastError"=NULL,"LastSyncedAt"={now} WHERE "WorkOrderNumber"={workOrder}
+                AND "WorkOrderRefId" IS NULL AND "PreparationStatus"<>'EXPIRED_UNUSED'
             """, token);
     }
 }

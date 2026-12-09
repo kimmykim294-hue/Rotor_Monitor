@@ -170,12 +170,12 @@ public sealed class DatabaseDiagnosticsService(
                WHERE "Status"={WorkOrderStatusValueConverter.ToCode("COMPLETED")} AND "PurgeAfter" < now()) AS "OldestRetentionDueAt",
               (SELECT min("LastSyncedAt") FROM planning_schedules
                WHERE "PreparationStatus" IN ('AUTH_REQUIRED','RETRY_PENDING','NEEDS_REVIEW')
-                 AND "MesTargetDate" >= now()
-                 AND "MesTargetDate" <= now()+interval '3 days') AS "OldestPlanningProblemAt"
+                 AND "DpsStartDate" >= now()
+                 AND "DpsStartDate" <= now()+interval '3 days') AS "OldestPlanningProblemAt"
               ,(SELECT min("LastSyncedAt") FROM planning_schedules
                 WHERE "PreparationStatus" IN ('WAITING_TARGET','PARTS_READY','DISCOVERED','PREPARING')
-                  AND "MesTargetDate" >= now()
-                  AND "MesTargetDate" <= now()+interval '6 hours'
+                  AND "DpsStartDate" >= now()
+                  AND "DpsStartDate" <= now()+interval '6 hours'
                   AND "LastSyncedAt" < now()-interval '2 hours') AS "OldestPlanningTargetMissingAt"
             """).SingleAsync(token);
         var now = DateTimeOffset.UtcNow;

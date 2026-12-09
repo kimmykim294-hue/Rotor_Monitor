@@ -68,7 +68,10 @@ function MesArchiveContent({ workOrder }) {
       {error && <div className="mes-form-error">{error}</div>}
       {scope && !scope.scopes?.length && <p className="mes-state">No permanent production scope is available for this work order.</p>}
       {selected && <>
-        <div className="mes-period-note"><strong>Available production period</strong><span>{formatDateTime(selected.firstResultAt)} – {formatDateTime(selected.lastResultAt)}</span><small>Each request is limited to {scope.maximumWindowMinutes} minutes.</small></div>
+        <div className="mes-period-note"><strong>{selected.timeSource === 'MES_SENT'
+          ? 'MES sent period' : 'Available production period (legacy fallback)'}</strong>
+          <span>{formatDateTime(selected.firstResultAt)} – {formatDateTime(selected.lastResultAt)}</span>
+          <small>{selected.timeSource === 'MES_SENT' ? 'Search uses the time MES confirmed the send.' : 'MES sent time is unavailable for these legacy records.'} Each request is limited to {scope.maximumWindowMinutes} minutes.</small></div>
         <form className="mes-search-form" onSubmit={event=>{event.preventDefault();execute(1)}}>
           <label>Production scope<select value={scopeIndex} onChange={event=>setScopeIndex(Number(event.target.value))}>{scope.scopes.map((item,index)=><option value={index} key={item.id}>{item.groupName} / {item.stationName||'—'} / {item.lineName} · {item.machineName||item.machineId}</option>)}</select></label>
           <label>Production time<select value={windowIndex} onChange={event=>selectWindow(Number(event.target.value))}>{windows.map((item,index)=><option value={index} key={item.from}>{windowLabel(item.from,item.to)}</option>)}</select></label>

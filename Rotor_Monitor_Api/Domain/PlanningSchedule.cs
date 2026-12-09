@@ -13,7 +13,7 @@ public sealed class PlanningSchedule
     public int TargetQtySnapshot { get; set; }
     public string LineCode { get; set; } = "";
     public string? RouteCode { get; set; }
-    public DateTimeOffset MesTargetDate { get; set; }
+    public DateTimeOffset DpsStartDate { get; set; }
     public DateTimeOffset? MesStartDate { get; set; }
     public DateTimeOffset SourceUpdatedAt { get; set; }
     public DateTimeOffset LastSyncedAt { get; set; }
@@ -26,5 +26,6 @@ public sealed class PlanningSchedule
     public string? LastError { get; set; }
     public DateTimeOffset? PreparedAt { get; set; }
     public DateTimeOffset? NextRetryAt { get; set; }
+    public DateTimeOffset? ExpiredAt { get; set; }
     public int AttemptCount { get; set; }
 }

@@ -722,6 +722,12 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<int>("AttemptCount")
                         .HasColumnType("integer");
 
+                    b.Property<DateTimeOffset>("DpsStartDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("ExpiredAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("LastError")
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
@@ -735,9 +741,6 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .HasColumnType("character varying(100)");
 
                     b.Property<DateTimeOffset?>("MesStartDate")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<DateTimeOffset>("MesTargetDate")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Model")
@@ -804,6 +807,8 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ExpiredAt");
+
                     b.HasIndex("SourceScheduleId")
                         .IsUnique();
 
@@ -813,11 +818,53 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.HasIndex("WorkOrderRefId")
                         .IsUnique();
 
-                    b.HasIndex("MesTargetDate", "LineCode");
+                    b.HasIndex("DpsStartDate", "LineCode");
 
                     b.HasIndex("PreparationStatus", "NextRetryAt");
 
                     b.ToTable("planning_schedules", (string)null);
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.PlanningScheduleReceipt", b =>
+                {
+                    b.Property<long>("SourceScheduleId")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset>("ClosedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<short>("Outcome")
+                        .HasColumnType("smallint");
+
+                    b.Property<DateTimeOffset>("PurgeAfter")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<byte[]>("RevisionFingerprint")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("bytea");
+
+                    b.Property<DateTimeOffset>("SourceUpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("WorkOrderNumber")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<long?>("WorkOrderRefId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("SourceScheduleId");
+
+                    b.HasIndex("PurgeAfter");
+
+                    b.HasIndex("WorkOrderNumber")
+                        .IsUnique();
+
+                    b.HasIndex("WorkOrderRefId");
+
+                    b.ToTable("planning_schedule_receipts", (string)null);
                 });
 
             modelBuilder.Entity("RotorMonitor.Api.Domain.ProductionDailySummary", b =>
@@ -1682,6 +1729,16 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .WithMany()
                         .HasForeignKey("WorkOrderRefId")
                         .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("WorkOrderRecord");
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.PlanningScheduleReceipt", b =>
+                {
+                    b.HasOne("RotorMonitor.Api.Domain.WorkOrder", "WorkOrderRecord")
+                        .WithMany()
+                        .HasForeignKey("WorkOrderRefId")
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("WorkOrderRecord");
                 });

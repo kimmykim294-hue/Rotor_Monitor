@@ -111,7 +111,11 @@ public static class ServiceCollectionExtensions
                 x.PageSize is >= 1 and <= 500 && x.MaximumPagesPerRun is >= 1 and <= 1000 &&
                 x.MaximumSchedulesPerRun is >= 1 and <= 100000 && x.RequestTimeoutSeconds is >= 5 and <= 120 &&
                 x.FullSyncHour is >= 0 and <= 23 && x.RetryMinutes is >= 1 and <= 1440 &&
-                x.PreparationBatchSize is >= 1 and <= 500 && x.PreparationParallelism is >= 1 and <= 16,
+                x.PreparationBatchSize is >= 1 and <= 500 && x.PreparationParallelism is >= 1 and <= 16 &&
+                x.IncompleteExpirationDays is >= 1 and <= 365 &&
+                x.ReadyUnusedRetentionDays is >= 1 and <= 730 &&
+                x.ReceiptRetentionDays is >= 1 and <= 730 &&
+                x.CleanupBatchSize is >= 1 and <= 1000,
                 "Invalid planning synchronization settings.")
             .ValidateOnStart();
         services.AddOptions<JobControlOptions>()

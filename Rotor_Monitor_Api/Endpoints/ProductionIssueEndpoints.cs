@@ -19,7 +19,8 @@ public static class ProductionIssueEndpoints
     }
 
     private static async Task<IResult> ListAsync([FromQuery] bool includeResolved,
-        [FromQuery] int page, [FromQuery] string? processType, RotorMonitorDbContext db, CancellationToken cancellationToken)
+        [FromQuery] int page, [FromQuery] string? cursor, [FromQuery] string? processType,
+        RotorMonitorDbContext db, CancellationToken cancellationToken)
     {
         if (page < 1) page = 1;
         var query = db.ProductionIssues.AsNoTracking();
@@ -28,9 +29,38 @@ public static class ProductionIssueEndpoints
             query=query.Where(x=>x.ProcessType==processType || (x.ProcessType==null && db.Machines.Any(m=>m.MachineId==x.MachineId&&m.ProcessType==processType)));
         }
         if (!includeResolved) query = query.Where(x => x.ActiveKey != null);
+        if (!string.IsNullOrWhiteSpace(cursor))
+        {
+            if (!TryDecodeCursor(cursor, out var at, out var id))
+                return Results.BadRequest(new { error = "Invalid issue cursor." });
+            query = query.Where(x => x.LastSeenAt < at || (x.LastSeenAt == at && x.Id < id));
+        }
         var items = await query.OrderByDescending(x => x.LastSeenAt)
-            .Skip((page - 1) * 50).Take(50).ToListAsync(cancellationToken);
-        return Results.Ok(new { page, pageSize = 50, items });
+            .ThenByDescending(x => x.Id).Take(51).ToListAsync(cancellationToken);
+        var hasMore = items.Count > 50;
+        if (hasMore) items.RemoveAt(50);
+        var last = items.LastOrDefault();
+        var nextCursor = hasMore && last is not null ? EncodeCursor(last.LastSeenAt, last.Id) : null;
+        return Results.Ok(new { page, pageSize = 50, hasMore, nextCursor, items });
+    }
+
+    private static string EncodeCursor(DateTimeOffset at, long id) =>
+        Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes($"{at.UtcTicks}:{id}"))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    private static bool TryDecodeCursor(string value, out DateTimeOffset at, out long id)
+    {
+        at = default; id = 0;
+        try
+        {
+            var normalized = value.Replace('-', '+').Replace('_', '/');
+            normalized += new string('=', (4 - normalized.Length % 4) % 4);
+            var parts = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(normalized)).Split(':');
+            return parts.Length == 2 && long.TryParse(parts[0], out var ticks) &&
+                   long.TryParse(parts[1], out id) &&
+                   (at = new DateTimeOffset(ticks, TimeSpan.Zero)) != default;
+        }
+        catch { return false; }
     }
 
     private static async Task<IResult> GetAsync(long id, RotorMonitorDbContext db,

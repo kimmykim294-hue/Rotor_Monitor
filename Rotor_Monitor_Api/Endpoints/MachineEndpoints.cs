@@ -18,6 +18,8 @@ public static class MachineEndpoints
 
     public static RouteGroupBuilder MapMachineEndpoints(this RouteGroupBuilder group)
     {
+        group.MapDelete("/machines/{machineId}", DeleteOfflineMachineAsync)
+            .RequireAuthorization(PermissionCatalog.DeleteMachine).WithTags("Machines");
         group.MapGet("/machines/{machineId}/process-history", async (string machineId, int? page,
             RotorMonitor.Api.Data.RotorMonitorDbContext db, CancellationToken cancellationToken) =>
         {
@@ -98,6 +100,38 @@ public static class MachineEndpoints
         group.MapGet("/machines/{machineId}/activity-timeline", GetActivityTimelineAsync)
             .WithTags("Machines").WithSummary("Get result-derived work order and operator timeline");
         return group;
+    }
+
+    private static async Task<IResult> DeleteOfflineMachineAsync(string machineId, RotorMonitorDbContext db,
+        TimeProvider clock, CancellationToken token)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(token);
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(741902, hashtext({machineId}))", token);
+        var id = await db.Machines.Where(x => x.MachineId == machineId)
+            .Select(x => (long?)x.Id).SingleOrDefaultAsync(token);
+        if (id is null) return Results.NotFound(new { error = "Machine was not found." });
+        var cutoff = clock.GetUtcNow() - MachineStatus.HeartbeatTimeout;
+        if (await db.MachineStates.AnyAsync(x => x.MachineRefId == id &&
+            x.LastHeartbeatAt >= cutoff && x.Status != MachineStatus.Offline, token))
+            return Results.Conflict(new { error = "Only offline machines can be deleted." });
+
+        try
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"""DELETE FROM machine_status_spans WHERE "MachineRefId" = {id.Value}""", token);
+            await db.MachineStatusEvents.Where(x => x.MachineRefId == id).ExecuteDeleteAsync(token);
+            await db.MachineProcessChanges.Where(x => x.MachineRefId == id).ExecuteDeleteAsync(token);
+            await db.MachineProcessStates.Where(x => x.MachineRefId == id).ExecuteDeleteAsync(token);
+            await db.MachineStates.Where(x => x.MachineRefId == id).ExecuteDeleteAsync(token);
+            await db.Machines.Where(x => x.Id == id).ExecuteDeleteAsync(token);
+            await transaction.CommitAsync(token);
+            return Results.NoContent();
+        }
+        catch (Npgsql.PostgresException ex) when (ex.SqlState is Npgsql.PostgresErrorCodes.ForeignKeyViolation or "23001")
+        {
+            return Results.Conflict(new { error = "This machine has linked production records or history and cannot be deleted." });
+        }
     }
 
     private static async Task<IResult> GetSummaryAsync(

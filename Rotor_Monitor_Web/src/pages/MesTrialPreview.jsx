@@ -35,7 +35,14 @@ export default function MesTrialPreview({ workOrder, processType, confirmRoute }
     setRows([])
     setStations(attempts[id]?.rows.map(rowKey) ?? [])
     if (id) load(async () => {
-      const available = await rotorApi.mesTrialStations(id)
+      const all = await rotorApi.mesTrialStations(id)
+      const seen = new Set()
+      const available = all.filter(row => {
+        const group = row.group.toUpperCase()
+        if (seen.has(group)) return false
+        seen.add(group)
+        return true
+      })
       setRows(available)
       if (!attempts[id] && available.length === 1) setStations([rowKey(available[0])])
     })
@@ -58,7 +65,7 @@ export default function MesTrialPreview({ workOrder, processType, confirmRoute }
     <button type="button" className="mp-check-mes" aria-expanded={open} disabled={busy}
       onClick={toggle}>{open ? 'Hide trial preview' : 'Preview single-piece trial'}</button>
     {open && <>
-      <p>Review the selected stations before sending the production result to MES.</p>
+      <p>Try one group at a time using its first station. The first successful response is checked against WO history before it is counted.</p>
       {busy && <p role="status">Loading…</p>}
       {error && <p role="alert">{error}</p>}
       {!busy && !error && results.length === 0 && <p>No production results found for this WO.</p>}
@@ -95,7 +102,8 @@ export default function MesTrialPreview({ workOrder, processType, confirmRoute }
         {attempt.outcome.canRetry && <p>WO is full. MES did not record this result. You can retry when the WO can accept results.</p>}
         <p><strong>MES response</strong> · {attempt.outcome.status == null ? 'Delivery unverified' : `HTTP ${attempt.outcome.status}`}</p>
         <pre>{attempt.outcome.body}</pre>
-        <p><strong>Profile status</strong> · Needs review</p>
+        <p><strong>Delivery status</strong> · {attempt.outcome.state?.replaceAll('_', ' ') || 'Needs review'}</p>
+        {attempt.outcome.detail && <p>{attempt.outcome.detail}</p>}
         {attempt.history && <p>{attempt.history.routes.length
           ? `Found in MES history: ${attempt.history.routes.map(route => route.groupName).join(', ')}.`
           : 'No selected groups found in MES history.'}</p>}

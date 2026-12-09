@@ -10,16 +10,19 @@ async function request(path, options) {
     headers: { Accept: 'application/json', ...(requestToken ? { Authorization: `Bearer ${requestToken}` } : {}), ...options?.headers },
     credentials: 'include',
   })
-  if (response.status === 404) return null
+  if (response.status === 404 && options?.method !== 'DELETE') return null
   if (!response.ok) {
     const problem = await response.json().catch(() => null)
     const error = new Error(problem?.error || problem?.detail || problem?.message || problem?.title || `API request failed (${response.status})`)
     error.status = response.status
+    error.code = problem?.code || null
+    error.detail = problem
     const mesOnlyRequest = path.startsWith('/mes-session') || path.includes('/mes-archive/')
     if (response.status === 401 && path !== '/auth/login' && !mesOnlyRequest && requestToken && auth.token()===requestToken) auth.clear()
     throw error
   }
   if (response.status === 204) return null
+  if (options?.method === 'DELETE') throw new Error(`Deletion was not confirmed by the API (HTTP ${response.status}).`)
   return response.json()
 }
 
@@ -47,8 +50,17 @@ function queryString(values) {
 }
 
 export const rotorApi = {
+  systemJobs: (filters, options) => request(`/system/jobs${queryString(filters)}`, options),
+  databaseStorage: (filters, options) => request(`/system/database/storage${queryString(filters)}`, options),
+  mesDeliveryFailures: (filters, options) => request(`/system/mes-delivery-failures${queryString(filters)}`, options),
+  incompleteProductionData: (filters, options) => request(`/system/production-data-incomplete${queryString(filters)}`, options),
+  planningPreparation: (filters, options) => request(`/system/planning-preparation${queryString(filters)}`, options),
   machineDurations: (filters, options) => request(`/dashboard/machine-durations${queryString(filters)}`, options),
-  syncMachineWorkOrder: (workOrder, options) => request(`/dashboard/work-orders/${encodeURIComponent(workOrder)}/sync-mes`, { ...options, method: 'POST' }),
+  upcomingPlanning: (filters, options) => request(`/planning/upcoming${queryString(filters)}`, options),
+  planningLines: options => request('/planning/lines', options),
+  planningStatus: options => request('/planning/status', options),
+  syncPlanning: (days = 7) => request(`/planning/sync${queryString({ days })}`, { method: 'POST' }),
+  searchPlanningWorkOrder: workOrder => request(`/planning/search-work-order${queryString({ workOrder })}`, { method: 'POST' }),
   login: (username, password) => request('/auth/login', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }),
   }),
@@ -64,7 +76,7 @@ export const rotorApi = {
   }),
   profilePhoto: (options) => request('/auth/profile-photo',options),
   overview: (days = 1, processType = 'ACTIVE_BALANCE', options) => request(`/dashboard/overview${queryString({ days, processType })}`, options),
-  productionIssues: (includeResolved = false, page = 1, options, processType) => request(`/production-issues${queryString({ includeResolved, page, processType })}`, options),
+  productionIssues: (includeResolved = false, page = 1, options, processType, cursor) => request(`/production-issues${queryString({ includeResolved, page, processType, cursor })}`, options),
   issueActions: (id, options) => request(`/production-issues/${id}/actions`, options),
   acknowledgeIssue: (id, lastSeenAt) => request(`/production-issues/${id}/acknowledge`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lastSeenAt }),
@@ -73,6 +85,7 @@ export const rotorApi = {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ correctedWorkOrder, note }),
   }),
   machines: (filters, options) => request(`/dashboard/machines${queryString(filters)}`, options),
+  deleteMachine: id => request(`/machines/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   workOrderRetention: (filters, options) => request(`/work-orders/retention${queryString(filters)}`, options),
   statusStatistics: (machineId, status, days, options, processType) => request(`/machines/${encodeURIComponent(machineId)}/status-statistics${queryString({ status, days, processType })}`, options),
   machineProcessHistory: (machineId, page, options) => request(`/machines/${encodeURIComponent(machineId)}/process-history${queryString({ page })}`, options),
@@ -91,7 +104,7 @@ export const rotorApi = {
   modelProfileInventory: (filters, options) => request(`/model-profiles/inventory${queryString(filters)}`, options),
   mesGroupCatalog: (filters, options) => request(`/model-profiles/group-catalog${queryString(filters)}`, options),
   mesTrialResults: (filters, options) => request(`/model-profiles/trial-results${queryString(filters)}`, options),
-  mesTrialStations: (id, options) => request(`/model-profiles/trial-stations/${encodeURIComponent(id)}`, options),
+  mesTrialStations: (id, options) => request(`/model-profiles/trial-stations/${encodeURIComponent(id)}?configuring=true`, options),
   profileDetail: (id, options) => request(`/model-profiles/${encodeURIComponent(id)}`, options),
   profileStationOptions: id => request(`/model-profiles/trial-stations/${encodeURIComponent(id)}?configuring=true`),
   profileParts: (id, workOrder) => request(`/model-profiles/${id}/parts${queryString({workOrder})}`),
@@ -102,14 +115,10 @@ export const rotorApi = {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   }),
   rotorHistory: workOrder => request(`/model-profiles/rotor-history${queryString({workOrder})}`),
-  partTargets: (workOrder, partNos, options) => {
-    const query = new URLSearchParams({ workOrder })
-    for (const partNo of partNos) query.append('partNo', partNo)
-    return request(`/model-profiles/part-targets?${query}`, options)
-  },
   deliveries: (workOrder,before,options) => request(`/model-profiles/deliveries${queryString({workOrder,before})}`,options),
   retryDelivery: id => request(`/model-profiles/deliveries/${id}/retry`,{method:'POST'}),
   deliveryHistory: (id,options) => request(`/model-profiles/deliveries/${id}/history`,options),
+  deliveryPlan: (id,options) => request(`/model-profiles/deliveries/${id}/plan`,options),
   sendMesTrial: (id, stations) => request(`/model-profiles/trial-send/${encodeURIComponent(id)}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(stations),
   }),

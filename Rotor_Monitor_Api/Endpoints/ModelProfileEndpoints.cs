@@ -9,12 +9,33 @@ public static class ModelProfileEndpoints
 {
     private sealed record DeliveryRow(long Id,string Barcode,string? Part,string Process,string Result,string State,string? Detail,string? Destination);
     private sealed record AttemptRow(int Attempt,string State,string? Detail,string? Destination,DateTimeOffset ChangedAt);
+    private sealed record PlanRouteRow(string Group, string Section, string Station, int Ordinal, bool Verified, bool Rejected, long Sent, long Reserved);
     public static IEndpointRouteBuilder MapModelProfileEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/model-profiles").WithTags("Model Profiles");
+        group.MapGet("/deliveries/{id:long}/plan", async (long id, RotorMonitorDbContext db, CancellationToken token) =>
+        {
+            var result = await db.ProductionResultEvents.AsNoTracking().Where(x => x.Id == id)
+                .Select(x => new { Wo = x.WorkOrderRecord!.WorkOrderNumber, x.WorkOrderRefId, x.ProcessType, x.PartNo, x.LineName }).SingleOrDefaultAsync(token);
+            if (result == null) return Results.NotFound();
+            var plan = await db.Database.SqlQuery<WorkOrderDeliveryPlanService.Plan>($"""
+                SELECT id AS "Id",{result.Wo}::text AS "Wo",{result.ProcessType}::text AS "Process",part AS "Part",line AS "Line",part_target AS "PartTarget",wo_target AS "WoTarget"
+                FROM mes_wo_plan WHERE work_order_id={result.WorkOrderRefId} AND process={ProductionProcessValueConverter.ToCode(result.ProcessType)} AND part={result.PartNo} AND line={result.LineName}
+                """).SingleOrDefaultAsync(token);
+            if (plan == null) return Results.Ok(new { plan = (object?)null, routes = Array.Empty<object>() });
+            var routes = await db.Database.SqlQuery<PlanRouteRow>($"""
+                SELECT r.group_name AS "Group",r.section AS "Section",r.station AS "Station",r.ordinal AS "Ordinal",
+                    r.verified AS "Verified",r.rejected AS "Rejected",
+                    count(a.id) FILTER(WHERE a.state=mes_attempt_state_code('ACCEPTED')) AS "Sent",
+                    count(a.id) FILTER(WHERE a.state IN (mes_attempt_state_code('RESERVED'),mes_attempt_state_code('VERIFYING'),mes_attempt_state_code('UNKNOWN'))) AS "Reserved"
+                FROM mes_wo_route r LEFT JOIN mes_wo_attempt a ON a.route_id=r.id
+                WHERE r.plan_id={plan.Id} GROUP BY r.id ORDER BY r.ordinal,r.id
+                """).ToArrayAsync(token);
+            return Results.Ok(new { plan, routes });
+        });
         group.MapGet("/deliveries/{id:long}/history",async (long id,RotorMonitorDbContext db,CancellationToken token) =>
             Results.Ok(await db.Database.SqlQuery<AttemptRow>($"""
-                SELECT attempt AS "Attempt",state AS "State",detail AS "Detail",destination AS "Destination",
+                SELECT attempt AS "Attempt",mes_delivery_state_name(state) AS "State",detail AS "Detail",destination::text AS "Destination",
                 changed_at AS "ChangedAt" FROM mes_delivery_history WHERE result_id={id} ORDER BY id DESC
                 """).ToListAsync(token)));
         group.MapGet("/part-targets", async (string workOrder,
@@ -36,13 +57,13 @@ public static class ModelProfileEndpoints
             var cursor = before ?? long.MaxValue;
             var rows = await db.Database.SqlQuery<DeliveryRow>($"""
                 SELECT result_id AS "Id",barcode AS "Barcode",part AS "Part",process AS "Process",result AS "Result",
-                state AS "State",detail AS "Detail",destination AS "Destination" FROM mes_delivery
+                state AS "State",detail AS "Detail",destination AS "Destination" FROM mes_delivery_read
                 WHERE wo={workOrder} AND result_id<{cursor} ORDER BY result_id DESC LIMIT 101
                 """).ToListAsync(token);
             return Results.Ok(new { parts,items=rows.Take(100),more=rows.Count>100 });
         });
         group.MapPost("/deliveries/{id:long}/retry", async (long id,RotorMonitorDbContext db,CancellationToken token) =>
-            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE mes_delivery SET state='QUEUED',updated_at=now() WHERE result_id={id} AND state IN ('WAITING_PROFILE','WO_FULL','NEEDS_REVIEW') AND result <> 'NG'",token)==1
+            await WorkOrderDeliveryPlanService.QueueRetryAsync(db, id, token)
                 ? Results.Ok() : Results.Conflict()).RequireAuthorization();
         group.MapGet("/{id:long}", async (long id, ModelProfileService service, CancellationToken token) =>
             await service.DetailAsync(id, token) is { } profile ? Results.Ok(profile) : Results.NotFound());
@@ -84,12 +105,32 @@ public static class ModelProfileEndpoints
             try { return Results.Ok(await service.SendManualAsync(id, stations, token)); }
             catch (ModelProfileException ex) { return Results.Problem(ex.Message, statusCode: ex.StatusCode); }
         }).RequireAuthorization();
-        group.MapGet("/", async (string? search, string? processType, string? sort, ModelProfileService service, CancellationToken token) =>
-            Results.Ok(await service.ListAsync(search, processType, sort, token)));
-        group.MapGet("/inventory", async (string? processType, string? sort, bool includeReviewed, ModelProfileService service, CancellationToken token) =>
-            Results.Ok(await service.InventoryAsync(processType, sort, includeReviewed, token)));
-        group.MapGet("/group-catalog", async (string? processType, string? sort, ModelProfileService service, CancellationToken token) =>
-            Results.Ok(await service.GroupCatalogAsync(processType, sort, token)));
+        group.MapGet("/", async (string? search, string? processType, string? sort, int? page, int? pageSize,
+            ModelProfileService service, CancellationToken token) =>
+        {
+            var requestedPage = page ?? 1; var requestedSize = pageSize ?? 10;
+            if (requestedPage < 1 || requestedSize is < 1 or > 100)
+                return Results.BadRequest(new { error = "page must be at least 1 and pageSize must be between 1 and 100." });
+            return Results.Ok(await service.ListAsync(search, processType, sort, requestedPage, requestedSize, token));
+        });
+        group.MapGet("/inventory", async (string? processType, string? sort, bool includeReviewed,
+            int? page, int? pageSize, ModelProfileService service, CancellationToken token) =>
+        {
+            var requestedPage = page ?? 1;
+            var requestedSize = pageSize ?? 10;
+            if (requestedPage < 1) return Results.BadRequest(new { error = "page must be at least 1." });
+            if (requestedSize is < 1 or > 100) return Results.BadRequest(new { error = "pageSize must be between 1 and 100." });
+            return Results.Ok(await service.InventoryAsync(processType, sort, includeReviewed,
+                requestedPage, requestedSize, token));
+        });
+        group.MapGet("/group-catalog", async (string? processType, string? sort, int? page, int? pageSize,
+            ModelProfileService service, CancellationToken token) =>
+        {
+            var requestedPage = page ?? 1; var requestedSize = pageSize ?? 10;
+            if (requestedPage < 1 || requestedSize is < 1 or > 100)
+                return Results.BadRequest(new { error = "page must be at least 1 and pageSize must be between 1 and 100." });
+            return Results.Ok(await service.GroupCatalogAsync(processType, sort, requestedPage, requestedSize, token));
+        });
         group.MapPut("/group-catalog/{groupName}", Run(async (HttpContext context, string groupName, UpdateMesGroupRequest input, ModelProfileService service, CancellationToken token) =>
             Results.Ok(await service.UpdateGroupCatalogAsync(groupName, input, UserIdentity.Actor(context.User) ?? "unknown", token))));
         group.MapPost("/discover", Run(async (HttpContext context, DiscoverModelProfileRequest input, ModelProfileService service, CancellationToken token) =>

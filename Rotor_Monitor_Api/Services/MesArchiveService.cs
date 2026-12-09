@@ -46,22 +46,7 @@ public sealed class MesArchiveService(
     {
         var wo = await db.WorkOrders.AsNoTracking().SingleOrDefaultAsync(x => x.WorkOrderNumber == workOrder, cancellationToken);
         if (wo is null) return null;
-        var scopes = await db.WorkOrderProductionScopes.AsNoTracking()
-            .Where(x => x.WorkOrderRecord!.WorkOrderNumber == workOrder)
-            .OrderBy(x => x.FirstResultAt)
-            .Select(x => new
-            {
-                x.Id,
-                x.GroupName,
-                x.StationName,
-                x.LineName,
-                MachineId = x.Machine.MachineId,
-                MachineName = db.Machines.Where(machine => machine.MachineId == x.Machine.MachineId)
-                    .Select(machine => machine.MachineName).FirstOrDefault(),
-                x.FirstResultAt,
-                x.LastResultAt,
-                x.ResultCount
-            }).ToListAsync(cancellationToken);
+        var scopes = await ReadArchiveScopesAsync(workOrder, cancellationToken);
         return new
         {
             workOrder,
@@ -84,10 +69,9 @@ public sealed class MesArchiveService(
             throw new MesArchiveException("The MES session token has expired. Please sign in again.", StatusCodes.Status401Unauthorized);
 
         ValidateSearch(request);
-        var scopes = await db.WorkOrderProductionScopes.AsNoTracking().Where(x =>
-            x.WorkOrderRecord!.WorkOrderNumber == workOrder && x.GroupName == request.GroupName && x.LineName == request.LineName)
-            .ToListAsync(cancellationToken);
-        if (scopes.Count == 0)
+        var scopes = (await ReadArchiveScopesAsync(workOrder, cancellationToken))
+            .Where(x => x.GroupName == request.GroupName && x.LineName == request.LineName).ToArray();
+        if (scopes.Length == 0)
             throw new MesArchiveException("The selected group, line, or time range is outside this work order's recorded production scope.", StatusCodes.Status400BadRequest);
         var availableFrom = scopes.Min(x => x.FirstResultAt);
         var availableTo = scopes.Max(x => x.LastResultAt);
@@ -108,6 +92,41 @@ public sealed class MesArchiveService(
         var totalPages = Math.Max(1, (int)Math.Ceiling(total / (double)request.PageSize));
         var items = filtered.Skip((request.Page - 1) * request.PageSize).Take(request.PageSize).ToList();
         return new { page = request.Page, pageSize = request.PageSize, total, totalPages, source = "MES_ARCHIVE", items };
+    }
+
+    private sealed record ArchiveScope(string Id, string GroupName, string StationName, string LineName,
+        string MachineId, string MachineName, DateTimeOffset FirstResultAt, DateTimeOffset LastResultAt, long ResultCount);
+
+    private async Task<List<ArchiveScope>> ReadArchiveScopesAsync(string workOrder, CancellationToken token)
+    {
+        // New results carry the confirmed destination on the delivery record.
+        var delivered = await db.Database.SqlQuery<ArchiveScope>($"""
+            SELECT jsonb_build_array(min(d.result_id), route.value->>'Group',
+                COALESCE(route.value->>'Station',''), route.value->>'Line')::text AS "Id",
+                route.value->>'Group' AS "GroupName", COALESCE(route.value->>'Station','') AS "StationName",
+                route.value->>'Line' AS "LineName", m."MachineId", m."MachineName",
+                min(e."ResultAt") AS "FirstResultAt", max(e."ResultAt") AS "LastResultAt",
+                count(DISTINCT d.result_id) AS "ResultCount"
+            FROM mes_delivery d
+            JOIN production_result_events e ON e."Id"=d.result_id
+            JOIN machines m ON m."Id"=e."MachineRefId"
+            CROSS JOIN LATERAL jsonb_array_elements(
+                CASE jsonb_typeof(d.destination)
+                    WHEN 'array' THEN d.destination
+                    WHEN 'object' THEN jsonb_build_array(d.destination)
+                    ELSE '[]'::jsonb END) route
+            WHERE d.wo={workOrder} AND d.state=mes_delivery_state_code('SENT') AND d.destination IS NOT NULL
+                AND NULLIF(route.value->>'Group','') IS NOT NULL AND NULLIF(route.value->>'Line','') IS NOT NULL
+            GROUP BY route.value->>'Group', COALESCE(route.value->>'Station',''), route.value->>'Line',
+                m."MachineId", m."MachineName"
+            """).ToListAsync(token);
+        // Older machines supplied Group/Station themselves. Keep those windows searchable.
+        var historical = await db.WorkOrderProductionScopes.AsNoTracking()
+            .Where(x => x.WorkOrderRecord.WorkOrderNumber == workOrder && x.GroupName != "" && x.LineName != "")
+            .Select(x => new ArchiveScope(x.Id.ToString(), x.GroupName, x.StationName, x.LineName,
+                x.Machine.MachineId, x.Machine.MachineName, x.FirstResultAt, x.LastResultAt, x.ResultCount))
+            .ToListAsync(token);
+        return historical.Concat(delivered).OrderBy(x => x.FirstResultAt).ThenBy(x => x.Id).ToList();
     }
 
     private async Task<List<MesArchiveResult>> LoadFromMesAsync(string workOrder, MesArchiveSearchRequest request,

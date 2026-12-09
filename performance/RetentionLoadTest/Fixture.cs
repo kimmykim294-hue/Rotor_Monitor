@@ -16,10 +16,10 @@ static class Fixture
               INSERT INTO work_orders ("Id","WorkOrderNumber","Model","TargetQty","Status","CompletedAt","PurgeAfter","CreatedAt","UpdatedAt")
               SELECT 100000+h,'HISTORY-'||h,'LOAD_MODEL',3500,3,now()-(100+h%300)*interval '1 day',
                 now()-(10+h%300)*interval '1 day',now(),now() FROM generate_series(1,7500) h;
-              INSERT INTO work_order_process_summaries ("WorkOrderRefId","ProcessType","OperationCode",
+              INSERT INTO work_order_process_summaries ("WorkOrderRefId","ProcessType",
                 "CurrentPassQty","CurrentFailQty","CurrentTestFailQty","PassAttemptQty","FailAttemptQty","TestFailAttemptQty",
                 "Status","CompletedAt","PurgeAfter","DetailRetentionStartedAt","DetailRetentionCompletedAt","FirstResultAt","LastResultAt","UpdatedAt")
-              SELECT w."Id",p,CASE p WHEN 1 THEN 'ACTIVE_BALANCE' ELSE 'AUTO_INSERT_MAGNET_RUBBER' END,
+              SELECT w."Id",p,
                 2975,350,175,2975,350,175,3,w."CompletedAt",w."PurgeAfter",w."PurgeAfter",w."PurgeAfter",
                 w."CompletedAt"-interval '4 hours',w."CompletedAt",now()
               FROM work_orders w CROSS JOIN generate_series(1,2) p WHERE w."Id" BETWEEN 100001 AND 107500;
@@ -27,7 +27,7 @@ static class Fixture
               SELECT "WorkOrderRefId","ProcessType",CASE "ProcessType" WHEN 1 THEN 'BALANCING' ELSE 'MAGNET_ASSY' END,2975,"CompletedAt"
               FROM work_order_process_summaries WHERE "WorkOrderRefId" BETWEEN 100001 AND 107500;
               CREATE TEMP TABLE history_pieces ON COMMIT DROP AS
-                SELECT s."WorkOrderRefId",s."ProcessType",s."OperationCode",s."CompletedAt",n,
+                SELECT s."WorkOrderRefId",s."ProcessType",s."CompletedAt",n,
                   ((s."ProcessType"-1)*50+(s."WorkOrderRefId"*4+n)%50+1) AS machine,
                   CASE WHEN n<3 THEN 744 ELSE 743 END AS pass,
                   CASE WHEN n<2 THEN 87 ELSE 88 END AS fail,
@@ -37,9 +37,9 @@ static class Fixture
                 WHERE s."WorkOrderRefId" BETWEEN 100001 AND 107500;
               INSERT INTO work_order_group_machines ("WorkOrderRefId","ProcessType","GroupName","MachineRefId","LastEventId","PassQty")
               SELECT "WorkOrderRefId","ProcessType",grp,machine,0,pass FROM history_pieces;
-              INSERT INTO production_daily_summaries ("ProductionDate","MachineRefId","WorkOrderRefId","ProcessType","OperationCode",
+              INSERT INTO production_daily_summaries ("ProductionDate","MachineRefId","WorkOrderRefId","ProcessType",
                 "PassAttempts","FailAttempts","TestFailAttempts","Output","CycleTimeTotalSeconds","CycleTimeSamples","RpmTotal","RpmSamples","UpdatedAt")
-              SELECT ("CompletedAt" AT TIME ZONE 'Asia/Bangkok')::date,machine,"WorkOrderRefId","ProcessType","OperationCode",
+              SELECT ("CompletedAt" AT TIME ZONE 'Asia/Bangkok')::date,machine,"WorkOrderRefId","ProcessType",
                 pass,fail,ng,pass,10500,875,CASE "ProcessType" WHEN 1 THEN 1312500 ELSE 0 END,
                 CASE "ProcessType" WHEN 1 THEN 875 ELSE 0 END,now() FROM history_pieces;
               INSERT INTO work_order_production_scopes ("WorkOrderRefId","GroupName","StationName","LineName","MachineRefId","FirstResultAt","LastResultAt","ResultCount","UpdatedAt")
@@ -80,13 +80,13 @@ static class Fixture
             UPDATE work_orders w SET "CompletedAt"=w."CompletedAt"+t.delta,"PurgeAfter"=w."PurgeAfter"+t.delta
               FROM load_rearm t WHERE w."Id"=t."Id";
             DELETE FROM production_hourly_summaries WHERE "WorkOrderRefId" IN (SELECT "Id" FROM load_rearm);
-            INSERT INTO production_hourly_summaries ("BucketStart","MachineRefId","WorkOrderRefId","ProcessType","OperationCode",
+            INSERT INTO production_hourly_summaries ("BucketStart","MachineRefId","WorkOrderRefId","ProcessType",
               "PassAttempts","FailAttempts","TestFailAttempts","Output","CycleTimeTotalSeconds","CycleTimeSamples","RpmTotal","RpmSamples","UpdatedAt")
-            SELECT date_trunc('hour',"ResultAt"),"MachineRefId","WorkOrderRefId","ProcessType","OperationCode",
+            SELECT date_trunc('hour',"ResultAt"),"MachineRefId","WorkOrderRefId","ProcessType",
               count(*) FILTER(WHERE "Result"=1),count(*) FILTER(WHERE "Result"=2),count(*) FILTER(WHERE "Result"=3),
               count(*) FILTER(WHERE "Result"=1),count(*)*12,count(*),CASE "ProcessType" WHEN 1 THEN count(*)*1500 ELSE 0 END,
               CASE "ProcessType" WHEN 1 THEN count(*) ELSE 0 END,now()
-            FROM production_result_events WHERE "WorkOrderRefId" IN (SELECT "Id" FROM load_rearm) GROUP BY 1,2,3,4,5;
+            FROM production_result_events WHERE "WorkOrderRefId" IN (SELECT "Id" FROM load_rearm) GROUP BY 1,2,3,4;
             COMMIT;
             """,sql){CommandTimeout=300};
         await command.ExecuteNonQueryAsync();
@@ -136,16 +136,15 @@ static class Fixture
                 var end=Math.Min(rows,offset+250000);
                 await Run($$"""
                     INSERT INTO production_result_events
-                      ("Id","EventId","SchemaVersion","ProcessType","OperationCode","ResultAt","ReceivedAt","MachineRefId",
+                      ("Id","EventId","SchemaVersion","ProcessType","ResultAt","ReceivedAt","MachineRefId",
                        "GroupName","LineName","StationName","OperatorId","WorkOrderRefId","SerialNumber","AttemptNo","Result",
-                       "Disposition","CycleTimeSeconds","PartNo","PartName","JigIdsJson","SourceLogId","Shift")
+                       "Disposition","CycleTimeSeconds","PartNo","PartName","Shift")
                     SELECT g,md5('LOAD-EVENT-'||g)::uuid,1,p,
-                      CASE p WHEN 1 THEN 'ACTIVE_BALANCE' ELSE 'AUTO_INSERT_MAGNET_RUBBER' END,
                       w."CompletedAt"-interval '4 hours'+(g%3500)*interval '1 second',
                       w."CompletedAt"-interval '4 hours'+(g%3500)*interval '1 second',m,
                       CASE p WHEN 1 THEN 'BALANCING' ELSE 'MAGNET_ASSY' END,'LOAD_LINE','ST-'||m,'8660001',wo,
                       'LOAD-SN-'||wo||'-'||(g%3500),1,CASE WHEN g%20=0 THEN 3 WHEN g%20<3 THEN 2 ELSE 1 END,
-                      1,12,'PART-LOAD','Synthetic production part','[]'::jsonb,'SEED-'||g,1
+                      1,12,'PART-LOAD','Synthetic production part',1
                     FROM (SELECT g,((g-1)/3500%2+1)::smallint AS p,((g-1)/7000+1) AS wo,
                       (((g-1)/3500%2)*50+(((g-1)/7000*4+g%4)%50)+1) AS m
                       FROM generate_series({{offset+1}}::bigint,{{end}}::bigint) g) s
@@ -159,8 +158,8 @@ static class Fixture
                   SELECT "Id",1500,0.12,180,0.15,90 FROM production_result_events WHERE "ProcessType"=1 ON CONFLICT DO NOTHING
                   """),
                 ("serial_latest", """
-                  INSERT INTO serial_latest_results ("WorkOrderRefId","SerialNumber","ProcessType","OperationCode","ProductionResultEventId")
-                  SELECT "WorkOrderRefId","SerialNumber","ProcessType","OperationCode","Id" FROM production_result_events
+                  INSERT INTO serial_latest_results ("WorkOrderRefId","SerialNumber","ProcessType","ProductionResultEventId")
+                  SELECT "WorkOrderRefId","SerialNumber","ProcessType","Id" FROM production_result_events
                   WHERE NOT EXISTS(SELECT 1 FROM serial_latest_results) 
                   """),
                 ("group_serials", """
@@ -177,22 +176,22 @@ static class Fixture
                   FROM production_result_events GROUP BY 1,2,3,4 ON CONFLICT DO NOTHING;
                   """),
                 ("hourly", """
-                  INSERT INTO production_hourly_summaries ("BucketStart","MachineRefId","WorkOrderRefId","ProcessType","OperationCode",
+                  INSERT INTO production_hourly_summaries ("BucketStart","MachineRefId","WorkOrderRefId","ProcessType",
                     "PassAttempts","FailAttempts","TestFailAttempts","Output","CycleTimeTotalSeconds","CycleTimeSamples","RpmTotal","RpmSamples","UpdatedAt")
-                  SELECT date_trunc('hour',"ResultAt"),"MachineRefId","WorkOrderRefId","ProcessType","OperationCode",
+                  SELECT date_trunc('hour',"ResultAt"),"MachineRefId","WorkOrderRefId","ProcessType",
                     count(*) FILTER(WHERE "Result"=1),count(*) FILTER(WHERE "Result"=2),count(*) FILTER(WHERE "Result"=3),
                     count(*) FILTER(WHERE "Result"=1),count(*)*12,count(*),CASE "ProcessType" WHEN 1 THEN count(*)*1500 ELSE 0 END,
                     CASE "ProcessType" WHEN 1 THEN count(*) ELSE 0 END,max("ResultAt")
-                  FROM production_result_events GROUP BY 1,2,3,4,5 ON CONFLICT DO NOTHING
+                   FROM production_result_events GROUP BY 1,2,3,4 ON CONFLICT DO NOTHING
                   """),
                 ("process_summaries", """
-                  INSERT INTO work_order_process_summaries ("WorkOrderRefId","ProcessType","OperationCode",
+                  INSERT INTO work_order_process_summaries ("WorkOrderRefId","ProcessType",
                     "CurrentPassQty","CurrentFailQty","CurrentTestFailQty","PassAttemptQty","FailAttemptQty","TestFailAttemptQty",
                     "Status","CompletedAt","PurgeAfter","FirstResultAt","LastResultAt","UpdatedAt")
-                  SELECT e."WorkOrderRefId",e."ProcessType",e."OperationCode",count(*) FILTER(WHERE "Result"=1),count(*) FILTER(WHERE "Result"=2),
+                  SELECT e."WorkOrderRefId",e."ProcessType",count(*) FILTER(WHERE "Result"=1),count(*) FILTER(WHERE "Result"=2),
                     count(*) FILTER(WHERE "Result"=3),count(*) FILTER(WHERE "Result"=1),count(*) FILTER(WHERE "Result"=2),count(*) FILTER(WHERE "Result"=3),
                     2,max(w."CompletedAt"),max(w."PurgeAfter"),min("ResultAt"),max("ResultAt"),now()
-                  FROM production_result_events e JOIN work_orders w ON w."Id"=e."WorkOrderRefId" GROUP BY 1,2,3 ON CONFLICT DO NOTHING
+                  FROM production_result_events e JOIN work_orders w ON w."Id"=e."WorkOrderRefId" GROUP BY 1,2 ON CONFLICT DO NOTHING
                   """),
                 ("production_scopes", """
                   INSERT INTO work_order_production_scopes ("WorkOrderRefId","GroupName","StationName","LineName","MachineRefId","FirstResultAt","LastResultAt","ResultCount","UpdatedAt")

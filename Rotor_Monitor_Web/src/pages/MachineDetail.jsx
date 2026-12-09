@@ -83,7 +83,7 @@ function MachineDetailContent({ machineId, system, systemKey, goBack, revision, 
     </section>
     {showProcessHistory && <div id="machine-process-history" className="machine-process-history"><ProcessHistory machineId={machineId}/></div>}
     <section className="overview-period machine-period"><div><strong>Production period</strong><p>{period.from.slice(0, 10)} — {period.to.slice(0, 10)} · Machine status is live</p></div><div role="group" aria-label="Machine production period">{[[1, 'Today'], [7, 'Last 7 days'], [30, 'Last 30 days']].map(([value, label]) => <button key={value} aria-pressed={days === value} onClick={() => setDays(value)}>{label}</button>)}</div></section>
-    <section className="machine-hero"><div className="machine-identity"><div className="big-machine"><div className="disc"/><i/></div><div><span className={'badge ' + machine.status.toLowerCase()}><i/>{machine.status}</span><h2>{machine.name}</h2><p>M/C ID: <strong>{machine.id}</strong></p></div></div><div className="current-job"><small>GROUP / STATION / LINE</small><strong>{live.machine.groupName || '—'}</strong><span>{live.machine.stationName || '—'} · {live.machine.lineName || '—'}</span></div><div className="hero-metric"><small>PROGRAM VERSION</small><strong>{live.machine.programVersion || '—'}</strong><span>Machine program</span></div><div className="hero-metric"><small>OUTPUT PERIOD</small><strong>{Number(production.output || 0).toLocaleString()} <em>pcs</em></strong><span>{periodLabel} · Target {workOrder?.targetQty?.toLocaleString() || '—'} pcs</span></div></section>
+    <section className="machine-hero"><div className="machine-identity"><div className="big-machine"><div className="disc"/><i/></div><div><span className={'badge ' + machine.status.toLowerCase()}><i/>{machine.status}</span><h2>{machine.name}</h2><p>M/C ID: <strong>{machine.id}</strong></p></div></div><div className="current-job"><small>GROUP / STATION / LINE</small><strong>{live.machine.groupName || '—'}</strong><span>{live.machine.stationName || '—'} · {live.machine.lineName || '—'}</span></div><div className="hero-metric"><small>PROGRAM VERSION</small><strong>{live.machine.programVersion || '—'}</strong><span>Machine program</span></div><div className="hero-metric"><small>OUTPUT PERIOD</small><strong>{Number(production.output || 0).toLocaleString()} <em>pcs</em></strong><span>{periodLabel} · Part target {workOrder?.partTargetQty?.toLocaleString() ?? '—'} pcs</span></div></section>
     {hasStatusMessage && <div className={`machine-alarm-reason ${machine.status === 'Maintenance' ? 'maintenance-reason' : machine.status === 'CALCULATE' ? 'calculate-reason' : ''}`} role="status"><strong>{machine.status} reason</strong><span>{statusSummary || 'No reason provided'}{statusReason && statusSummary !== statusReason && <details><summary>Technical details</summary><pre>{statusReason}</pre></details>}</span></div>}
     <div className="detail-stats">{isBalance?<Stat label="Average Speed" value={production.averageRpm == null ? '—' : Math.round(production.averageRpm).toLocaleString()} unit="RPM" trend={periodLabel} icon="bolt"/>:<Stat label="Output" value={Number(production.output || 0).toLocaleString()} unit="pcs" trend={periodLabel} icon="bolt"/>}<Stat label="Pass Rate" value={Number(production.yieldPercent || 0).toFixed(1)} unit="%" trend={`${production.passAttempts || 0} pass attempts`} icon="check"/><Stat label="Avg. Cycle Time" value={production.averageCycleTimeSeconds == null ? '—' : Number(production.averageCycleTimeSeconds).toFixed(1)} unit={production.averageCycleTimeSeconds == null ? '' : 'sec'} trend={periodLabel} icon="clock"/><Stat label="Total Run" value={Number(production.totalAttempts || 0).toLocaleString()} unit="cycles" trend={`${production.failAttempts || 0} fail attempts`} icon="machine"/></div>
     <div className="detail-grid">
@@ -98,14 +98,20 @@ function MachineDetailContent({ machineId, system, systemKey, goBack, revision, 
           <div><dt>Latest Part No.</dt><dd>{workOrder?.partNo || '—'}</dd></div>
           <div><dt>Latest Part Name</dt><dd>{workOrder?.partName || '—'}</dd></div>
           <div><dt>Operator ID</dt><dd>{live?.machine?.currentOperatorId || '—'}</dd></div>
-          <div><dt>Target</dt><dd>{workOrder?.targetQty?.toLocaleString() || '—'}</dd></div>
-          <div><dt>Actual</dt><dd>{workOrder?.actualQty?.toLocaleString() || machine.output.toLocaleString()}</dd></div>
+          <div><dt>Part target</dt><dd>{workOrder?.partTargetQty?.toLocaleString() ?? '—'}</dd></div>
+          <div><dt>Part PASS</dt><dd>{workOrder?.partActualQty?.toLocaleString() ?? '—'}</dd></div>
           <div><dt>Status</dt><dd>{workOrder?.status || machine.status}</dd></div>
           <div><dt>Latest Serial Number</dt><dd>{workOrder?.latestSerialNumber || '—'}</dd></div>
           <div><dt>Latest Result</dt><dd>{formatDateTime(workOrder?.latestResultAt)}</dd></div>
           <div><dt>Avg. cycle time · This machine</dt><dd>{workOrder?.averageCycleTimeSeconds == null ? '—' : `${Number(workOrder.averageCycleTimeSeconds).toFixed(1)} sec`}</dd></div>
         </dl>
-        {workOrder && <div className="job-progress"><span>Work order progress <b>{workOrder.actualQty.toLocaleString()} / {workOrder.targetQty.toLocaleString()} pcs</b></span><i><b style={{ width: `${Math.min(100, workOrder.progressPercent)}%` }}/></i><small>{Number(workOrder.progressPercent).toFixed(1)}% completed</small></div>}
+        {workOrder && <div className="job-progress">
+          <span>Part progress <b>{workOrder.partActualQty?.toLocaleString() ?? '—'} / {workOrder.partTargetQty?.toLocaleString() ?? '—'} pcs</b></span>
+          {workOrder.partTargetQty > 0 && workOrder.partActualQty != null ? <>
+            <i><b style={{ width: `${Math.min(100, workOrder.partActualQty * 100 / workOrder.partTargetQty)}%` }}/></i>
+            <small>{(workOrder.partActualQty * 100 / workOrder.partTargetQty).toFixed(1)}% completed</small>
+          </> : <small>{workOrder.partTargetError ?? (workOrder.partTargetQty === 0 ? 'Part target is 0' : workOrder.partNo ? 'No valid planQty for this Part No in WO detail' : 'Waiting for Part No')}</small>}
+        </div>}
         <button className="production-history-link" onClick={() => navigate(`/${systemKey}/machine/${encodeURIComponent(machineId)}/production-history`)}>Work Order &amp; Operator History <Icon name="chev" size={16}/></button>
       </article>
     </div>

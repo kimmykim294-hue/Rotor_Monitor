@@ -26,6 +26,8 @@ export function parseRoute(path) {
   path=path.split('?')[0]
   if(/^\/wo-yield\/?$/.test(path))return {systemKey:null,page:'wo-yield',id:null}
   if(/^\/model-profiles\/?$/.test(path))return {systemKey:null,page:'model-profiles',id:null}
+  if(/^\/upcoming-wo\/?$/.test(path))return {systemKey:null,page:'upcoming-wo',id:null}
+  if(/^\/system-jobs\/?$/.test(path))return {systemKey:null,page:'system-jobs',id:null}
   if(/^\/retention\/?$/.test(path))return {systemKey:null,page:'retention',id:null}
   const retention=/^\/(balance|magnet)\/retention\/?$/.exec(path)
   if(retention)return {systemKey:null,page:'retention',id:null}

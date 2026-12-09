@@ -24,6 +24,8 @@ public sealed record MesGroupCatalogItem(string GroupName, int WorkOrderCount, s
 public sealed record ModelInventoryItem(string ModelName, string ProcessType, int WorkOrderCount,
     string SourceWorkOrder, string[] GroupNames, string MesStatus, string? MesError,
     long? ProfileId, string? ProfileStatus, DateTimeOffset LastUpdatedAt);
+public sealed record ModelInventoryPage(ModelInventoryItem[] Items, int Page, int PageSize,
+    int TotalItems, int TotalPages, bool HasPreviousPage, bool HasNextPage);
 
 public sealed record MesTrialStation(string Line, string Section, string Group, string Station);
 
@@ -34,14 +36,15 @@ public sealed class ModelProfileService(
     public Task<ModelProfile?> DetailAsync(long id, CancellationToken token) =>
         db.ModelProfiles.AsNoTracking().Include(x => x.Routes).SingleOrDefaultAsync(x => x.Id == id, token);
 
-    public async Task<object> ListAsync(string? search, string? processType, string? sort, CancellationToken token)
+    public async Task<object> ListAsync(string? search, string? processType, string? sort,
+        int page, int pageSize, CancellationToken token)
     {
         var query = db.ModelProfiles.AsNoTracking().Include(x => x.Routes).AsQueryable();
         if (!string.IsNullOrWhiteSpace(search))
         {
             var term = search.Trim().ToUpper();
             query = query.Where(x => x.ModelName.ToUpper().Contains(term) ||
-                (x.SourceWorkOrder != null && x.SourceWorkOrder.ToUpper().Contains(term)));
+                (x.SourceWorkOrderFallback ?? x.SourceOrder!.WorkOrderNumber).ToUpper().Contains(term));
         }
         if (!string.IsNullOrWhiteSpace(processType))
         {
@@ -56,12 +59,18 @@ public sealed class ModelProfileService(
             "process-asc" => query.OrderBy(x => x.ProcessType).ThenBy(x => x.ModelName),
             _ => query.OrderByDescending(x => x.UpdatedAt).ThenBy(x => x.ModelName)
         };
-        return await query.Select(x => new { x.Id, x.ModelName, x.ModelDescription, x.ProcessType,
-            x.SourceWorkOrder, x.Status, x.IsActive, x.UpdatedAt,
-            groupNames = x.Routes.Select(r => r.GroupName).ToArray() }).ToListAsync(token);
+        var totalItems = await query.CountAsync(token);
+        var totalPages = totalItems == 0 ? 0 : (int)Math.Ceiling(totalItems / (double)pageSize);
+        var items = await query.Skip((page - 1) * pageSize).Take(pageSize).Select(x => new { x.Id, x.ModelName, x.ModelDescription, x.ProcessType,
+            SourceWorkOrder = x.SourceWorkOrderFallback ?? x.SourceOrder!.WorkOrderNumber,
+            x.Status, IsActive = x.Status != "INACTIVE", x.UpdatedAt,
+            groupNames = x.Routes.Select(r => r.GroupNameFallback ?? r.MesGroup!.GroupName).ToArray() }).ToListAsync(token);
+        return new { items, page, pageSize, totalItems, totalPages,
+            hasPreviousPage = page > 1, hasNextPage = page < totalPages };
     }
 
-    public async Task<ModelInventoryItem[]> InventoryAsync(string? processType, string? sort, bool includeReviewed, CancellationToken token)
+    public async Task<ModelInventoryPage> InventoryAsync(string? processType, string? sort,
+        bool includeReviewed, int page, int pageSize, CancellationToken token)
     {
         var workOrders = await db.WorkOrders.AsNoTracking()
             .Where(x => x.Model != "")
@@ -103,14 +112,19 @@ public sealed class ModelProfileService(
                     successfulGroups, mesStatus, error, profile?.Id, profile?.Status, modelGroup.Max(x => x.UpdatedAt)));
             }
         }
-        return (sort?.ToLowerInvariant() switch
+        var ordered = (sort?.ToLowerInvariant() switch
         {
-            "model-desc" => result.OrderByDescending(x => x.ModelName),
-            "process-asc" => result.OrderBy(x => x.ProcessType).ThenBy(x => x.ModelName),
+            "review-first" => result.OrderBy(x => x.MesStatus == "NEEDS_REVIEW" ? 0 :
+                x.MesStatus == "NOT_CHECKED" ? 1 : x.MesStatus == "READY" ? 2 : 3)
+                .ThenByDescending(x => x.LastUpdatedAt).ThenBy(x => x.ModelName),
             "wo-desc" => result.OrderByDescending(x => x.WorkOrderCount).ThenBy(x => x.ModelName),
             "wo-asc" => result.OrderBy(x => x.WorkOrderCount).ThenBy(x => x.ModelName),
             _ => result.OrderBy(x => x.ModelName)
         }).ToArray();
+        var totalItems = ordered.Length;
+        var totalPages = totalItems == 0 ? 0 : (int)Math.Ceiling(totalItems / (double)pageSize);
+        var items = ordered.Skip((page - 1) * pageSize).Take(pageSize).ToArray();
+        return new(items, page, pageSize, totalItems, totalPages, page > 1, page < totalPages);
     }
 
     public async Task<object> ImportExistingAsync(string? modelName, string? processType, string actor, CancellationToken token)
@@ -159,7 +173,8 @@ public sealed class ModelProfileService(
 
     private sealed record ImportCandidate(string ModelName, string ProcessType, string SourceWorkOrder, string[] Groups);
 
-    public async Task<MesGroupCatalogItem[]> GroupCatalogAsync(string? processType, string? sort, CancellationToken token)
+    public async Task<object> GroupCatalogAsync(string? processType, string? sort,
+        int page, int pageSize, CancellationToken token)
     {
         var query = db.MesGroupCatalog.AsNoTracking().Where(x => x.Status != "UNMAPPED");
         if (!string.IsNullOrWhiteSpace(processType))
@@ -174,7 +189,7 @@ public sealed class ModelProfileService(
             .ToDictionaryAsync(x => x.GroupName, x => x.Count, StringComparer.OrdinalIgnoreCase, token);
         var result = configured.Select(x => new MesGroupCatalogItem(x.GroupName,
             counts.GetValueOrDefault(x.GroupName), x.ProcessType, x.Status, x.UpdatedBy, x.UpdatedAt));
-        return (sort?.ToLowerInvariant() switch
+        var ordered = (sort?.ToLowerInvariant() switch
         {
             "group-desc" => result.OrderByDescending(x => x.GroupName),
             "process-asc" => result.OrderBy(x => x.ProcessType).ThenBy(x => x.GroupName),
@@ -182,6 +197,10 @@ public sealed class ModelProfileService(
             "wo-asc" => result.OrderBy(x => x.WorkOrderCount).ThenBy(x => x.GroupName),
             _ => result.OrderBy(x => x.GroupName)
         }).ToArray();
+        var totalItems = ordered.Length;
+        var totalPages = totalItems == 0 ? 0 : (int)Math.Ceiling(totalItems / (double)pageSize);
+        return new { items = ordered.Skip((page - 1) * pageSize).Take(pageSize).ToArray(),
+            page, pageSize, totalItems, totalPages, hasPreviousPage = page > 1, hasNextPage = page < totalPages };
     }
 
     public async Task<object> UpdateGroupCatalogAsync(string groupName, UpdateMesGroupRequest input, string actor, CancellationToken token)
@@ -207,8 +226,6 @@ public sealed class ModelProfileService(
         {
             if (await db.MesGroupCatalog.AnyAsync(x => x.GroupName == newGroupName && x.Id != entity.Id, token))
                 throw new ModelProfileException($"MES group '{newGroupName}' already exists in the catalog.", 409);
-            var profileRoutes = await db.ModelProfileRoutes.Where(x => x.GroupName == groupName).ToListAsync(token);
-            foreach (var route in profileRoutes) route.GroupName = newGroupName;
             entity.GroupName = newGroupName;
         }
         entity.ProcessType = process; entity.Status = status; entity.UpdatedBy = actor; entity.UpdatedAt = now;
@@ -254,7 +271,7 @@ public sealed class ModelProfileService(
             {
                 ModelName = model, ModelDescription = Clean(input.ModelDescription), ProcessType = process,
                 SourceType = "MES_HISTORY", SourceWorkOrder = input.SourceWorkOrder.Trim(), CreatedBy = actor,
-                CreatedAt = now, IsActive = true
+                CreatedAt = now
             };
             db.ModelProfiles.Add(profile);
         }
@@ -388,9 +405,10 @@ public sealed class ModelProfileService(
         }
         if (configuring) return available;
         var routes = await db.ModelProfileRoutes.AsNoTracking().Where(x => x.ModelProfile!.ModelName == part.Model &&
-            x.ModelProfile.ProcessType == part.ProcessType && x.ModelProfile.IsActive && x.ModelProfile.Status == "CONFIRMED" &&
+            x.ModelProfile.ProcessType == part.ProcessType && x.ModelProfile.Status == "CONFIRMED" &&
             x.IsActive && x.LineName == part.LineName && x.PartNoCondition == part.PartNo && x.StationName != null)
-            .Select(x => new MesTrialStation(x.LineName!, x.SectionName!, x.GroupName, x.StationName!)).ToArrayAsync(token);
+            .Select(x => new MesTrialStation(x.LineName!, x.SectionName!,
+                x.GroupNameFallback ?? x.MesGroup!.GroupName, x.StationName!)).ToArrayAsync(token);
         return routes.Length == 0 ? available : available.Intersect(routes).ToArray();
     }
 
@@ -541,33 +559,50 @@ public sealed class ModelProfileService(
         return "UNVERIFIED";
     }
 
-    public async Task<DeliveryResponse> SendManualAsync(long id, MesTrialStation[] stations, CancellationToken token)
+    public async Task<object> SendManualAsync(long id, MesTrialStation[] stations, CancellationToken token)
     {
-        var claimed = await db.Database.ExecuteSqlInterpolatedAsync($"""
-            UPDATE mes_delivery SET state='SENDING',attempts=attempts+1,updated_at=now()
-            WHERE result_id={id} AND result <> 'NG' AND state IN ('QUEUED','WO_FULL','NEEDS_REVIEW')
-            """,token);
-        if (claimed == 0 && await db.Database.SqlQuery<int>($"SELECT 1 AS \"Value\" FROM mes_delivery WHERE result_id={id}").AnyAsync(token))
-            throw new ModelProfileException("This result cannot be sent in its current delivery state.",409);
-        var state = "UNVERIFIED";
-        string? detail = null;
+        var result = await db.ProductionResultEvents.AsNoTracking().Where(x => x.Id == id)
+            .Select(x => new { Wo = x.WorkOrderRecord!.WorkOrderNumber, x.ProcessType }).SingleOrDefaultAsync(token)
+            ?? throw new ModelProfileException("Production result not found.", 404);
+        var key = $"mes-delivery:{result.Wo}:{result.ProcessType}";
+        await db.Database.OpenConnectionAsync(token);
+        var locked = false;
         try
         {
-            var reply = await SendTrialAsync(id,stations,token);
-            state = DeliveryState(reply);
-            detail = reply.Body;
-            return reply;
+            locked = await db.Database.SqlQuery<bool>($"SELECT pg_try_advisory_lock(hashtextextended({key},0)) AS \"Value\"").SingleAsync(token);
+            if (!locked) throw new ModelProfileException("This WO is being processed. Wait for the current delivery to finish.", 409);
+            var claimed = await db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE mes_delivery SET state=mes_delivery_state_code('SENDING'),detail=NULL,attempts=attempts+1,updated_at=now()
+                WHERE result_id={id} AND result<>{ProductionResultValueConverter.ToCode("NG")} AND state IN (mes_delivery_state_code('QUEUED'),mes_delivery_state_code('WO_FULL'),mes_delivery_state_code('NEEDS_REVIEW'),mes_delivery_state_code('WAITING_PROFILE'))
+                """, token);
+            if (claimed != 1) throw new ModelProfileException("This result cannot be sent in its current delivery state.", 409);
+            WorkOrderDeliveryPlanService.Outcome outcome;
+            try { outcome = await new WorkOrderDeliveryPlanService(db, this).ProcessAsync(id, false, token, stations); }
+            catch (ModelProfileException ex)
+            {
+                var pending = await db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM mes_wo_attempt WHERE result_id={id} AND state IN (mes_attempt_state_code('VERIFYING'),mes_attempt_state_code('ACCEPTED'))) AS \"Value\"").SingleAsync(CancellationToken.None);
+                outcome = new(pending ? "VERIFYING_GROUP" : "NEEDS_REVIEW", ex.Message);
+            }
+            catch (Exception) { outcome = new("UNVERIFIED", "Delivery was interrupted. Verify the recorded attempt before retrying."); }
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE mes_delivery SET state=mes_delivery_state_code({outcome.State}),detail={outcome.Detail},
+                    destination=COALESCE({outcome.Destination}::jsonb,destination),updated_at=now() WHERE result_id={id}
+                """, CancellationToken.None);
+            var reply = await db.Database.SqlQuery<ManualAttemptReply>($"""
+                SELECT http_status AS "Status",response AS "Body" FROM mes_wo_attempt
+                WHERE result_id={id} ORDER BY id DESC LIMIT 1
+                """).SingleOrDefaultAsync(token);
+            return new { status = reply?.Status, body = reply?.Body ?? outcome.Detail,
+                state = outcome.State, detail = outcome.Detail, canRetry = outcome.State == "WO_FULL" };
         }
-        catch (ModelProfileException ex) { state="NEEDS_REVIEW";detail=ex.Message;throw; }
         finally
         {
-            if (claimed == 1)
-                await db.Database.ExecuteSqlInterpolatedAsync($"""
-                    UPDATE mes_delivery SET state={state},detail={detail},destination={JsonSerializer.Serialize(stations)},updated_at=now()
-                    WHERE result_id={id} AND state='SENDING'
-                    """,CancellationToken.None);
+            if (locked) await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_unlock(hashtextextended({key},0))", CancellationToken.None);
+            await db.Database.CloseConnectionAsync();
         }
     }
+
+    private sealed record ManualAttemptReply(int? Status, string? Body);
 
     public async Task<object> PartTargetsAsync(string wo, IReadOnlyCollection<string> partNos, CancellationToken token,
         AuthenticationHeaderValue? authorization = null)
@@ -613,15 +648,20 @@ public sealed class ModelProfileService(
     }
 
     public async Task<DeliveryResponse> SendTrialAsync(long id, MesTrialStation[] stations, CancellationToken token,
-        bool tryNextGroup = false)
+        bool tryNextGroup = false, bool automaticPlan = false)
     {
         var result = await db.ProductionResultEvents.AsNoTracking().Include(x => x.WorkOrderRecord)
             .Include(x => x.BalanceDetails).SingleOrDefaultAsync(x => x.Id == id, token)
             ?? throw new ModelProfileException("Production result not found.", 404);
         if (result.Result == "NG" || result.Disposition != "PRODUCTION")
             throw new ModelProfileException("This production result is excluded from MES delivery.", 422);
-        var allowed = await TrialStationsAsync(id, token);
-        if (stations.Length == 0 || stations.Distinct().Count() != stations.Length || stations.Except(allowed).Any())
+        // Automatic-plan stations are already persisted from either a confirmed profile
+        // or the catalog-filtered MES line discovery. Re-reading line info here would
+        // defeat the profile-first path and can reject a valid saved route before its
+        // required post-send history verification.
+        var allowed = automaticPlan ? null : await TrialStationsAsync(id, token);
+        if (stations.Length == 0 || stations.Distinct().Count() != stations.Length ||
+            (allowed != null && stations.Except(allowed).Any()))
             throw new ModelProfileException("Select valid stations from MES line info.", 400);
         var session = await sessions.GetLatestActiveAsync(token)
             ?? throw new ModelProfileException("MES login is required to send a result.", 409);
@@ -672,7 +712,11 @@ public sealed class ModelProfileService(
                     previousStatus = Int(previous.RootElement, "status");
                 }
                 catch (JsonException) { }
-                if (!IsWorkOrderFull(previousBody) && !(tryNextGroup && previousStatus is int statusCode &&
+                var verifiedAbsent = automaticPlan && await db.Database.SqlQuery<bool>($"""
+                    SELECT EXISTS(SELECT 1 FROM mes_wo_attempt WHERE result_id={id}
+                        AND state=mes_attempt_state_code('REJECTED') AND response={previousBody} AND http_status={previousStatus}) AS "Value"
+                    """).SingleAsync(token);
+                if (!verifiedAbsent && !IsWorkOrderFull(previousBody) && !(tryNextGroup && previousStatus is int statusCode &&
                     DeliveryState(new(statusCode, previousBody ?? "", false)) != "SENT"))
                     throw new ModelProfileException("This result already has a send attempt. Check MES before taking further action.", 409);
             }
@@ -697,7 +741,7 @@ public sealed class ModelProfileService(
             {
                 var state = "unknown";
                 if (outcome.CanRetry) state = "full";
-                else if (DeliveryState(outcome) == "SENT") state = "accepted";
+                else if (DeliveryState(outcome) == "SENT" && !automaticPlan) state = "accepted";
                 await quota.FinishAsync(wo.WorkOrderNumber, result.SerialNumber, state);
             }
             receipt.SetLength(0);
@@ -836,6 +880,10 @@ public sealed class ModelProfileService(
         using (document)
         {
             var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                throw new ModelProfileException("MES history response must be an object.", 502);
+            if (root.TryGetProperty("success", out var success) && success.ValueKind == JsonValueKind.False)
+                throw new ModelProfileException("MES history query was unsuccessful. Verification will be retried without resending.", 502);
             if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
                 throw new ModelProfileException("MES returned no route history for this work order.", 404);
             var rows = data.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Object).ToArray();
@@ -907,7 +955,8 @@ public sealed class ModelProfileService(
         entity.ModelDescription = Clean(input.ModelDescription);
         entity.ProcessType = process;
         entity.SourceWorkOrder = Clean(input.SourceWorkOrder);
-        entity.Status = entity.Status == "CONFIRMED" ? "DRAFT" : input.Routes.Count == 0 ? "INCOMPLETE" : "DRAFT";
+        if (entity.IsActive)
+            entity.Status = entity.Status == "CONFIRMED" || input.Routes.Count > 0 ? "DRAFT" : "INCOMPLETE";
         entity.ConfirmedAt = null;
         entity.ConfirmedBy = null;
         entity.UpdatedAt = timeProvider.GetUtcNow();
@@ -935,7 +984,7 @@ public sealed class ModelProfileService(
             entity.Status = "CONFIRMED"; entity.ConfirmedBy = actor; entity.ConfirmedAt = now;
         }
         else if (status == "INACTIVE")
-        { entity.Status = "INACTIVE"; entity.IsActive = false; }
+        { entity.Status = "INACTIVE"; }
         else throw new ModelProfileException("Unsupported profile status.", 400);
         entity.UpdatedAt = now;
         await db.SaveChangesAsync(token);
@@ -949,9 +998,7 @@ public sealed class ModelProfileService(
             throw new ModelProfileException("Unsupported process type.", 400);
         if (input.Routes.Any(x => string.IsNullOrWhiteSpace(x.GroupName)))
             throw new ModelProfileException("Every route must have a group name.", 400);
-        if (input.Routes.Count > 1)
-            throw new ModelProfileException("A model can have only one MES group per process type.", 400);
-        if (input.Routes.GroupBy(x => $"{x.GroupName.Trim()}\u001f{x.RouteCode?.Trim()}", StringComparer.OrdinalIgnoreCase).Any(x => x.Count() > 1))
+        if (input.Routes.GroupBy(x => $"{x.GroupName.Trim()}\u001f{x.PartNoCondition?.Trim()}\u001f{x.LineName?.Trim()}", StringComparer.OrdinalIgnoreCase).Any(x => x.Count() > 1))
             throw new ModelProfileException("Duplicate group and route entries are not allowed.", 400);
     }
     private static List<ModelProfileRoute> BuildRoutes(IEnumerable<ModelProfileRouteInput> routes) => routes.Select(x => new ModelProfileRoute

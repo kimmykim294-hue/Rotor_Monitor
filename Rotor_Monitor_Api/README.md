@@ -205,6 +205,6 @@ common colon, hyphen, and letter-case differences resolve to the same machine.
 Later results update its metadata and `lastSeenAt`; blank metadata does not overwrite
 an existing value. A heartbeat received before the first result creates a minimal
 record, which is enriched when a balance result later arrives.
-Each accepted balance result also updates `machine_states.CurrentWorkOrder` and,
-when supplied, maps `program.subProgramVersion` to `machine_states.ProgramVersion`.
+Each accepted balance result also updates `machine_states.CurrentWorkOrder`.
+Machine program metadata is no longer accepted by the production-results endpoint.
 Existing heartbeat status and timestamp values are not overwritten by a result.

@@ -47,7 +47,7 @@ CROSS JOIN generate_series(1, 100) m;
 INSERT INTO production_result_events
     ("EventId", "ResultAt", "SentAt", "ReceivedAt", "MachineId", "MachineName", "GroupName",
      "LineName", "StationName", "WorkOrder", "SerialNumber", "AttemptNo", "Result", "Disposition",
-     "CycleTimeSeconds", "JigIdsJson", "Shift", "RPM_Ref")
+     "CycleTimeSeconds", "Shift", "RPM_Ref")
 SELECT md5(g::text)::uuid,
        now() - ((g % 2592000) || ' seconds')::interval,
        now() - ((g % 2592000) || ' seconds')::interval,
@@ -58,7 +58,7 @@ SELECT md5(g::text)::uuid,
        'LOAD-WO-' || lpad(((g - 1) % 100 + 1)::text, 3, '0'),
        'LOAD-SERIAL-' || g, 1,
        CASE WHEN g % 10 = 0 THEN 'FAIL' ELSE 'PASS' END, 'PRODUCTION',
-       12.0, '[]'::jsonb, CASE WHEN g % 2 = 0 THEN 'DAY' ELSE 'NIGHT' END, 1500
+       12.0, CASE WHEN g % 2 = 0 THEN 'DAY' ELSE 'NIGHT' END, 1500
 FROM generate_series(1, 1000000) g;
 
 INSERT INTO production_issues

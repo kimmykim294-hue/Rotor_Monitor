@@ -11,7 +11,7 @@ let recordProcess='ACTIVE_BALANCE'
 globalThis.processTestApi = {
   result:()=>({processType:recordProcess,disposition:'PRODUCTION',resultAt:new Date().toISOString(),
     balanceResult:{result:'PASS',measurements:null,cycleTimeSeconds:5},machine:{machineId:'MC',groupName:'G'},
-    production:{serialNumber:'SERIAL',attemptNo:1,workOrder:'WO'},program:{}}),
+    production:{serialNumber:'SERIAL',attemptNo:1,workOrder:'WO'}}),
   me: () => ({ canEditMachineLocation: false }),
   machineDashboard: (id, filters) => {
     calls.push(['dashboard', filters.processType])

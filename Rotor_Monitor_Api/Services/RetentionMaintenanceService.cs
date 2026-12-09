@@ -236,7 +236,7 @@ public sealed class RetentionMaintenanceService(
             summary.DetailRetentionStartedAt = now;
             summary.UpdatedAt = now;
             await db.ProductionHourlySummaries.Where(x => x.WorkOrderRefId == summary.WorkOrderRefId &&
-                x.ProcessType == summary.ProcessType && x.OperationCode == summary.OperationCode).ExecuteDeleteAsync(ct);
+                x.ProcessType == summary.ProcessType).ExecuteDeleteAsync(ct);
             await db.SaveChangesAsync(ct);
             if (!await db.WorkOrderProcessSummaries.AnyAsync(x => x.WorkOrderRefId == summary.WorkOrderRefId &&
                 x.Status != "ARCHIVED", ct))
@@ -251,7 +251,7 @@ public sealed class RetentionMaintenanceService(
         else if (summary.Status != "ARCHIVED") return new(false, false, "WO is not closed.");
         summary.DetailRetentionStartedAt ??= now;
         var source = db.ProductionResultEvents.Where(x => x.WorkOrderRefId == summary.WorkOrderRefId &&
-            x.ProcessType == summary.ProcessType && x.OperationCode == summary.OperationCode &&
+            x.ProcessType == summary.ProcessType &&
             x.ReceivedAt <= summary.DetailRetentionStartedAt);
         var ids = await source.OrderBy(x => x.Id).Select(x => x.Id).Take(BatchSize).ToArrayAsync(ct);
         var deleted = await DeleteResultEventsAsync(ids, ct);
@@ -259,7 +259,7 @@ public sealed class RetentionMaintenanceService(
         if (finished)
         {
             await db.SerialLatestResults.Where(x => x.WorkOrderRefId == summary.WorkOrderRefId &&
-                x.ProcessType == summary.ProcessType && x.OperationCode == summary.OperationCode).ExecuteDeleteAsync(ct);
+                x.ProcessType == summary.ProcessType).ExecuteDeleteAsync(ct);
             summary.DetailRetentionCompletedAt = now;
         }
         await db.SaveChangesAsync(ct);
@@ -271,8 +271,7 @@ public sealed class RetentionMaintenanceService(
     {
         var offset = TimeZoneInfo.FindSystemTimeZoneById(timeOptions.Value.PlantTimeZoneId).BaseUtcOffset.TotalHours;
         var groups = await db.ProductionResultEvents.AsNoTracking().Where(x =>
-            x.WorkOrderRefId == summary.WorkOrderRefId && x.ProcessType == summary.ProcessType &&
-            x.OperationCode == summary.OperationCode && x.Disposition == "PRODUCTION")
+            x.WorkOrderRefId == summary.WorkOrderRefId && x.ProcessType == summary.ProcessType && x.Disposition == "PRODUCTION")
             .GroupBy(x => new { x.MachineRefId, Year=x.ResultAt.AddHours(offset).Year,
                 Month=x.ResultAt.AddHours(offset).Month, Day=x.ResultAt.AddHours(offset).Day })
             .Select(g => new {
@@ -282,8 +281,7 @@ public sealed class RetentionMaintenanceService(
                 Rpm=g.Sum(x=>x.BalanceDetails!.RpmRef ?? 0), Rpms=g.Count(x=>x.BalanceDetails!.RpmRef != null)
             }).ToListAsync(ct);
         var outputs = await db.SerialLatestResults.AsNoTracking().Where(x =>
-            x.WorkOrderRefId == summary.WorkOrderRefId && x.ProcessType == summary.ProcessType &&
-            x.OperationCode == summary.OperationCode && x.ProductionResultEvent.Result == "PASS")
+            x.WorkOrderRefId == summary.WorkOrderRefId && x.ProcessType == summary.ProcessType && x.ProductionResultEvent.Result == "PASS")
             .GroupBy(x => new { x.ProductionResultEvent.MachineRefId,
                 Year=x.ProductionResultEvent.ResultAt.AddHours(offset).Year,
                 Month=x.ProductionResultEvent.ResultAt.AddHours(offset).Month,
@@ -294,11 +292,11 @@ public sealed class RetentionMaintenanceService(
             var date = new DateTime(group.Key.Year,group.Key.Month,group.Key.Day);
             var daily = await db.ProductionDailySummaries.SingleOrDefaultAsync(x =>
                 x.WorkOrderRefId == summary.WorkOrderRefId && x.MachineRefId == group.Key.MachineRefId &&
-                x.ProductionDate == date && x.ProcessType == summary.ProcessType && x.OperationCode == summary.OperationCode,ct);
+                x.ProductionDate == date && x.ProcessType == summary.ProcessType,ct);
             if (daily == null)
             {
                 daily = new() { WorkOrderRefId=summary.WorkOrderRefId,MachineRefId=group.Key.MachineRefId,
-                    ProductionDate=date,ProcessType=summary.ProcessType,OperationCode=summary.OperationCode };
+                    ProductionDate=date,ProcessType=summary.ProcessType };
                 db.ProductionDailySummaries.Add(daily);
             }
             daily.PassAttempts=group.Pass; daily.FailAttempts=group.Fail; daily.TestFailAttempts=group.Ng;
@@ -307,7 +305,7 @@ public sealed class RetentionMaintenanceService(
         }
         // The WO lock prevents ingestion between aggregation and this conservation check.
         var rawCount = await db.ProductionResultEvents.CountAsync(x => x.WorkOrderRefId == summary.WorkOrderRefId &&
-            x.ProcessType == summary.ProcessType && x.OperationCode == summary.OperationCode && x.Disposition == "PRODUCTION",ct);
+            x.ProcessType == summary.ProcessType && x.Disposition == "PRODUCTION",ct);
         if (groups.Sum(x=>x.Pass+x.Fail+x.Ng) != rawCount)
             throw new InvalidOperationException("Daily summary conservation check failed.");
         if (rawCount != summary.PassAttemptQty + summary.FailAttemptQty + summary.TestFailAttemptQty ||

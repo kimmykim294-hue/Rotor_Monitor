@@ -38,7 +38,6 @@ foreach (var (environment, enabled) in new[] { ("Production", true), ("Developme
             ValidateIssuer = false, ValidateAudience = false, ValidateLifetime = true,
             IssuerSigningKey = new RsaSecurityKey(key), ValidateIssuerSigningKey = true, ClockSkew = TimeSpan.Zero
         };
-        options.Events = new JwtBearerEvents { OnMessageReceived = context => { SwaggerAccess.ReadDocumentationToken(context); return Task.CompletedTask; } };
     });
     builder.Services.AddAuthorization(options => options.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
     await using var app = builder.Build();

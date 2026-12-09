@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json.Serialization;
 
@@ -8,13 +9,9 @@ public sealed record ProductionResultRequest(
     DateTimeOffset ResultAt,
     [Required] MachinePayload Machine,
     [Required] ProductionPayload Production,
-    ProgramPayload? Program,
     [Required] ProductionResultPayload BalanceResult,
-    TraceabilityPayload? Traceability,
-    SourcePayload? Source,
     [MaxLength(50)] string? ProcessType = null,
-    [MaxLength(100)] string? OperationCode = null,
-    [Range(1, int.MaxValue)] int SchemaVersion = 1);
+    [DefaultValue(1), Range(1, 1, ErrorMessage = "schemaVersion must be 1.")] int SchemaVersion = 1);
 
 public sealed record MachinePayload(
     [Required, MaxLength(100)] string MachineId,
@@ -28,10 +25,6 @@ public sealed record ProductionPayload(
     [Required, MaxLength(200)] string SerialNumber,
     [MaxLength(100)] string? PartNo,
     [MaxLength(300)] string? PartName);
-
-public sealed record ProgramPayload(
-    [MaxLength(100)] string? SubProgram,
-    [MaxLength(100)] string? SubProgramVersion);
 
 public sealed record ProductionResultPayload(
     [Required] string Result,
@@ -56,24 +49,17 @@ public sealed record MeasurementsPayload(
 
 public sealed record FailurePayload(string? Code, string? Message, string? FailedStep);
 
-public sealed record TraceabilityPayload(
-    string? ItemLogId,
-    string? InlineCkbmId,
-    string? KpidCkbmId,
-    IReadOnlyList<string?>? JigIds,
-    string? PointInspection);
-
-public sealed record SourcePayload(
-    string? SourceLogId,
-    string? TestItemFilePath,
-    string? LogDataFilePath);
-
 public sealed record ProductionResultAcceptedResponse(
     Guid EventId,
     bool Accepted,
     bool Duplicate,
     int AttemptNo,
-    DateTimeOffset ReceivedAt);
+    DateTimeOffset ReceivedAt,
+    string Code = "ACCEPTED",
+    string? WorkOrder = null,
+    string? PartNo = null,
+    int? PassQty = null,
+    int? TargetQty = null);
 
 public sealed record BatchProductionResultRequest(
     [Required, MinLength(1), MaxLength(500)] IReadOnlyList<ProductionResultRequest> Items);
@@ -87,4 +73,9 @@ public sealed record BatchProductionResultItemResponse(
     DateTimeOffset? ReceivedAt,
     int Status,
     bool Retryable,
-    string? Error);
+    string? Error,
+    string? Code = null,
+    string? WorkOrder = null,
+    string? PartNo = null,
+    int? PassQty = null,
+    int? TargetQty = null);

@@ -6,5 +6,6 @@ public static class PermissionCatalog
     public const string RotorAdminRole = "Rotor_Admin";
     public const string EditMachineLocation = "rotor.machines.location.edit";
 
-    public static readonly IReadOnlyList<string> All = [EditMachineLocation];
+    public const string DeleteMachine = "rotor.machines.delete";
+    public static readonly IReadOnlyList<string> All = [EditMachineLocation, DeleteMachine];
 }

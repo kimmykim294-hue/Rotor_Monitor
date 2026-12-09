@@ -14,7 +14,11 @@ public sealed class DashboardQueryService(
     RotorMonitorDbContext db,
     IMemoryCache cache,
     TimeProvider timeProvider,
-    IOptions<TimeOptions> timeOptions)
+    IOptions<TimeOptions> timeOptions,
+    IHttpClientFactory? clients = null, IHttpContextAccessor? httpContext = null,
+    ILogger<DashboardQueryService>? logger = null, IServiceScopeFactory? scopes = null,
+    IOptions<RetentionOptions>? retentionOptions = null,
+    WorkOrderCompletionNotifier? completionNotifier = null)
 {
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> OverviewLocks = new();
     private static readonly TimeSpan OverviewCacheDuration = TimeSpan.FromSeconds(2);
@@ -142,6 +146,7 @@ public sealed class DashboardQueryService(
         var processType = ProductionProcesses.Normalize(requestedProcessType);
         if(days is not (1 or 7 or 30) || !ProductionProcesses.All.Contains(processType))
             throw new ArgumentException("Unsupported overview process or period.");
+        await ResolvePendingPartTargetsAsync(db, [], cancellationToken);
         var cacheKey = $"dashboard-overview:{processType}:{days}";
         if (cache.TryGetValue(cacheKey, out object? cached) && cached is not null)
             return cached;
@@ -176,10 +181,10 @@ public sealed class DashboardQueryService(
         var fromPlantDate = from.ToOffset(_plantOffset).Date;
         var toPlantDate = now.ToOffset(_plantOffset).Date;
         var machines = await GetOverviewMachineRowsAsync(
-            now.AddMinutes(-2), processType, cancellationToken);
+            now - MachineStatus.HeartbeatTimeout, processType, cancellationToken);
         var processMachineIds = await db.Machines.AsNoTracking()
             .Where(x => x.ProcessType == processType).Select(x => x.MachineId).ToListAsync(cancellationToken);
-        var heartbeatCutoff = now.AddMinutes(-2);
+        var heartbeatCutoff = now - MachineStatus.HeartbeatTimeout;
         var totalMachines = processMachineIds.Count;
         // Preserve the existing status definitions while calculating every live bucket
         // from one consistent database snapshot instead of five sequential queries.
@@ -238,9 +243,8 @@ public sealed class DashboardQueryService(
                                           order.TargetQty,
                                           ActualQty = process.CurrentPassQty,
                                           LocalActualQty = process.CurrentPassQty,
-                                          process.MesSyncedAt,
                                           progressPercent = order.TargetQty <= 0 ? 0 :
-                                              Math.Min(100m, (process.MesPassQty ?? process.CurrentPassQty) * 100m / order.TargetQty),
+                                              Math.Min(100m, process.CurrentPassQty * 100m / order.TargetQty),
                                           process.LastResultAt
                                       })
             .ToListAsync(cancellationToken);
@@ -253,7 +257,6 @@ public sealed class DashboardQueryService(
             x.TargetQty,
             x.ActualQty,
             x.LocalActualQty,
-            x.MesSyncedAt,
             x.progressPercent,
             machineCount = activeMachineCounts[x.WorkOrderRefId].MachineCount,
             LastResultAt = activeMachineCounts[x.WorkOrderRefId].LastProductionAt
@@ -492,7 +495,7 @@ public sealed class DashboardQueryService(
         var allCount = await query.CountAsync(cancellationToken);
         var movedCount = await query.CountAsync(x => x.ProcessType != processType, cancellationToken);
         var activeQuery = query.Where(x => x.ProcessType == processType);
-        var heartbeatCutoff = timeProvider.GetUtcNow().AddMinutes(-2);
+        var heartbeatCutoff = timeProvider.GetUtcNow() - MachineStatus.HeartbeatTimeout;
         var onlineCount = await activeQuery.CountAsync(machine => db.MachineStates.Any(state =>
             state.MachineRefId == machine.Id && state.LastHeartbeatAt >= heartbeatCutoff &&
             state.Status == MachineStatus.Run), cancellationToken);
@@ -540,10 +543,28 @@ public sealed class DashboardQueryService(
         var totalPages = Math.Max(1, (int)Math.Ceiling(total / (double)parameters.PageSize));
         // MachineName is the operator-facing identifier (for example MC-2). Sort
         // naturally before paging so MC-10 does not appear between MC-1 and MC-2.
-        var machineDirectory = await query.Select(x => new { x.MachineId, x.MachineName })
+        var sortByStatus = string.IsNullOrWhiteSpace(parameters.Status);
+        var machineDirectory = await (
+            from machine in query
+            join state in db.MachineStates.AsNoTracking() on machine.Id equals state.MachineRefId into states
+            from state in states.DefaultIfEmpty()
+            select new { machine.MachineId, machine.MachineName, machine.ProcessType,
+                Status = state == null ? null : state.Status,
+                LastHeartbeatAt = state == null ? (DateTimeOffset?)null : state.LastHeartbeatAt })
             .ToListAsync(cancellationToken);
         var machineIds = machineDirectory
-            .OrderBy(x => x.MachineName, NaturalMachineNameComparer.Instance)
+            .OrderBy(x => sortByStatus
+                ? x.ProcessType != processType ? 6 : EffectiveStatus(x.Status, x.LastHeartbeatAt, heartbeatCutoff) switch
+                {
+                    MachineStatus.Calculate => 0,
+                    MachineStatus.Run => 1,
+                    MachineStatus.Error => 2,
+                    MachineStatus.Standby => 3,
+                    MachineStatus.Maintenance => 4,
+                    _ => 5
+                }
+                : 0)
+            .ThenBy(x => x.MachineName, NaturalMachineNameComparer.Instance)
             .ThenBy(x => x.MachineId, StringComparer.OrdinalIgnoreCase)
             .Skip((parameters.Page - 1) * parameters.PageSize).Take(parameters.PageSize)
             .Select(x => x.MachineId).ToList();
@@ -613,7 +634,7 @@ public sealed class DashboardQueryService(
             .Where(workOrder => workOrderNumbers.Contains(workOrder.WorkOrderNumber))
             .ToDictionaryAsync(workOrder => workOrder.WorkOrderNumber, cancellationToken);
         var actualByWorkOrder = await WorkOrderGroupQuery.LoadAsync(db, workOrderNumbers.ToArray(), processType, cancellationToken);
-        var heartbeatCutoff = timeProvider.GetUtcNow().AddMinutes(-2);
+        var heartbeatCutoff = timeProvider.GetUtcNow() - MachineStatus.HeartbeatTimeout;
 
         var items = workOrderNumbers.Select(number =>
         {
@@ -639,13 +660,10 @@ public sealed class DashboardQueryService(
                 model = workOrder?.Model,
                 targetQty = workOrder?.TargetQty ?? 0,
                 actualQty = quantities?.LocalActualQty ?? 0,
-                knownMesQty = quantities?.KnownMesQty ?? 0,
                 groups = quantities?.Groups ?? [],
                 historyReady = quantities?.HistoryReady ?? false,
                 localActualQty = quantities?.LocalActualQty ?? 0,
                 quantitySource = "LOCAL",
-                mesSyncedAt = quantities?.Groups.Min(x => x.MesSyncedAt),
-                mesSyncFailed = quantities?.Groups.Any(x => x.MesSyncError != null) ?? false,
                 machineCount = assignedMachines.Count,
                 onlineCount = assignedMachines.Count(machine => machine.status == MachineStatus.Run),
                 offlineCount = assignedMachines.Count(machine => machine.status == MachineStatus.Offline),
@@ -793,19 +811,30 @@ public sealed class DashboardQueryService(
             await db.ProductionResultEvents.AsNoTracking()
                 .Where(x => x.ProcessType == processType && x.Disposition == "PRODUCTION" && x.Machine!.MachineId == machineId && x.WorkOrderRecord!.WorkOrderNumber == currentWorkOrder)
                 .OrderByDescending(x => x.ResultAt).ThenByDescending(x => x.Id)
-                .Select(x => new { x.PartNo, x.PartName, x.SerialNumber, x.ResultAt, x.OperationCode })
+                .Select(x => new { x.PartNo, x.PartName, x.SerialNumber, x.ResultAt })
                 .FirstOrDefaultAsync(cancellationToken);
         var workOrderEntity = currentWorkOrder is null ? null :
             await db.WorkOrders.AsNoTracking().SingleOrDefaultAsync(
                 x => x.WorkOrderNumber == currentWorkOrder, cancellationToken);
         var processSummary = currentWorkOrder is null ? null :
             await db.WorkOrderProcessSummaries.Include(x => x.WorkOrderRecord).AsNoTracking()
-                .Where(x => x.WorkOrderRecord!.WorkOrderNumber == currentWorkOrder && x.ProcessType == processType &&
-                    (latestResult == null || x.OperationCode == latestResult.OperationCode))
+                .Where(x => x.WorkOrderRecord!.WorkOrderNumber == currentWorkOrder && x.ProcessType == processType)
                 .OrderByDescending(x => x.LastResultAt)
                 .FirstOrDefaultAsync(cancellationToken);
         var localActualQty = processSummary?.CurrentPassQty ?? 0;
         var actualQty = localActualQty;
+        int? partActualQty = null;
+        int? partTargetQty = null;
+        string? partTargetError = null;
+        if (workOrderEntity != null && latestResult?.PartNo is { Length: > 0 } partNo)
+        {
+            partActualQty = await PartTargetProgress.CountPassAsync(db, workOrderEntity.Id, processType,
+                PartTargetProgress.Normalize(partNo), cancellationToken);
+            var targets = await LoadCardTargetsAsync([(workOrderEntity.WorkOrderNumber, partNo)], cancellationToken);
+            if (targets.Values.TryGetValue((workOrderEntity.WorkOrderNumber, partNo.Trim().ToUpperInvariant()), out var target))
+                partTargetQty = target;
+            partTargetError = targets.Errors.GetValueOrDefault(workOrderEntity.WorkOrderNumber);
+        }
         var workOrder = workOrderEntity is null ? null : new
         {
             workOrder = workOrderEntity.WorkOrderNumber,
@@ -818,10 +847,9 @@ public sealed class DashboardQueryService(
             workOrderEntity.TargetQty,
             actualQty,
             localActualQty,
-            mesGroupName = processSummary?.MesGroupName,
-            mesSyncedAt = processSummary?.MesSyncedAt,
-            mesPassQty = processSummary?.MesPassQty,
-            mesSyncError = processSummary?.MesSyncError,
+            partActualQty,
+            partTargetQty,
+            partTargetError,
             remainingQty = Math.Max(workOrderEntity.TargetQty - actualQty, 0),
             progressPercent = workOrderEntity.TargetQty == 0 ? 0 : actualQty * 100m / workOrderEntity.TargetQty,
             status = processSummary?.Status ?? workOrderEntity.Status
@@ -829,7 +857,7 @@ public sealed class DashboardQueryService(
         var pass = attempts?.Pass ?? 0;
         var fail = attempts?.Fail ?? 0;
         var ng = attempts?.Ng ?? 0;
-        var offlineBefore = timeProvider.GetUtcNow().AddMinutes(-2);
+        var offlineBefore = timeProvider.GetUtcNow() - MachineStatus.HeartbeatTimeout;
         return new
         {
             generatedAt = timeProvider.GetUtcNow(),
@@ -971,16 +999,6 @@ public sealed class DashboardQueryService(
         var currentCycleTimes = await CurrentWorkOrderCycleTime.ReadAsync(db,
             machines.ToDictionary(x => x.MachineId, x => x.ProcessType == processType
                 ? profiles.GetValueOrDefault(x.MachineId)?.CurrentWorkOrder : null), processType, cancellationToken);
-        var orderSummaries = await db.WorkOrderProcessSummaries.Include(x => x.WorkOrderRecord).AsNoTracking()
-            .Where(x => currentOrders.Contains(x.WorkOrderRecord!.WorkOrderNumber) && x.ProcessType == processType)
-            .OrderByDescending(x => x.LastResultAt)
-            .Select(x => new WorkOrderProcessSummary { WorkOrderRecord=x.WorkOrderRecord,
-                CurrentPassQty=x.CurrentPassQty, MesPassQty=x.MesPassQty,
-                MesSyncedAt=x.MesSyncedAt, MesSyncError=x.MesSyncError })
-            .ToListAsync(cancellationToken);
-        var orderTargets = await db.WorkOrders.AsNoTracking()
-            .Where(x => currentOrders.Contains(x.WorkOrderNumber))
-            .ToDictionaryAsync(x => x.WorkOrderNumber, x => x.TargetQty, cancellationToken);
         var latestProducts = await db.ProductionResultEvents.AsNoTracking()
             .Where(x => x.ProcessType == processType && x.Disposition == "PRODUCTION" &&
                 machineIds.Contains(x.Machine!.MachineId) &&
@@ -991,9 +1009,22 @@ public sealed class DashboardQueryService(
                 group.Key.MachineId,
                 group.Key.WorkOrder,
                 Product = group.OrderByDescending(x => x.ResultAt).ThenByDescending(x => x.Id)
-                    .Select(x => new { x.PartNo, x.PartName }).FirstOrDefault()
+                    .Select(x => new { x.PartNo, x.PartName, x.LineName }).FirstOrDefault()
             })
             .ToDictionaryAsync(x => $"{x.MachineId}\u001f{x.WorkOrder}", x => x.Product, cancellationToken);
+        var partNumbers = latestProducts.Values.Select(x => x?.PartNo).OfType<string>()
+            .Where(x => !string.IsNullOrWhiteSpace(x)).Select(PartTargetProgress.Normalize).Distinct().ToArray();
+        var partTargets = await LoadCardTargetsAsync(latestProducts.Where(x => !string.IsNullOrWhiteSpace(x.Value?.PartNo))
+            .Select(x => (x.Key[(x.Key.IndexOf('\u001f') + 1)..], x.Value!.PartNo!)).ToArray(), cancellationToken);
+        var partTotals = await db.SerialLatestResults.AsNoTracking()
+            .Where(x => x.ProcessType == processType &&
+                currentOrders.Contains(x.ProductionResultEvent.WorkOrderRecord!.WorkOrderNumber) &&
+                x.ProductionResultEvent.PartNo != null && partNumbers.Contains(x.ProductionResultEvent.PartNo.Trim().ToUpper()) &&
+                x.ProductionResultEvent.Result == "PASS" && x.ProductionResultEvent.Disposition == "PRODUCTION")
+            .GroupBy(x => new { Wo = x.ProductionResultEvent.WorkOrderRecord!.WorkOrderNumber, PartNo = x.ProductionResultEvent.PartNo!.Trim().ToUpper() })
+            .Select(x => new { x.Key.Wo, x.Key.PartNo, Count = x.Select(row => row.SerialNumber).Distinct().Count() })
+            .ToDictionaryAsync(x => (x.Wo, x.PartNo), x => x.Count, cancellationToken);
+
         var latestKnownPartNames = await db.ProductionResultEvents.AsNoTracking()
             .Where(x => x.ProcessType == processType && x.Disposition == "PRODUCTION" &&
                 machineIds.Contains(x.Machine!.MachineId) &&
@@ -1066,9 +1097,11 @@ public sealed class DashboardQueryService(
                 machine.Location,
                 machine.ProcessType,
                 profile?.CurrentWorkOrder is string wo && machine.ProcessType == processType
-                    ? CreateMachineWorkOrder(wo, profile.Model, latestProduct?.PartNo, partName,
-                        orderSummaries.FirstOrDefault(x => x.WorkOrderRecord!.WorkOrderNumber == wo),
-                        orderTargets.GetValueOrDefault(wo)) : null);
+                    ? new MachineWorkOrder(wo, profile.Model, latestProduct?.PartNo, partName,
+                        latestProduct?.PartNo is { Length: > 0 } part ? partTotals.GetValueOrDefault((wo, PartTargetProgress.Normalize(part))) : null,
+                        latestProduct?.PartNo is { Length: > 0 } targetPart &&
+                            partTargets.Values.TryGetValue((wo, targetPart.Trim().ToUpperInvariant()), out var target) ? target : null,
+                        partTargets.Errors.GetValueOrDefault(wo)) : null);
         }).OrderBy(machine => requestedOrder.GetValueOrDefault(machine.MachineId, int.MaxValue)).ToList();
     }
 
@@ -1124,15 +1157,178 @@ public sealed class DashboardQueryService(
         }
     }
 
-    private static MachineWorkOrder CreateMachineWorkOrder(string wo, string? model, string? partNo, string? partName,
-        WorkOrderProcessSummary? summary, int target) =>
-        new(wo, model, partNo, partName, summary?.MesPassQty ?? summary?.CurrentPassQty ?? 0, target,
-            summary?.MesPassQty != null ? "MES" : "Local PASS", summary?.MesSyncedAt,
-            summary?.MesSyncError != null, summary?.MesSyncError);
+    private sealed record TargetRow(long Id, string Wo, string Part, int? Qty, string? Error);
+    private sealed record TargetOrder(long Id, string Wo);
+
+    private async Task<(Dictionary<(string, string), int> Values, Dictionary<string, string> Errors)> LoadCardTargetsAsync(
+        (string Wo, string Part)[] keys, CancellationToken token)
+    {
+        if (keys.Length == 0) return (new(), new());
+        var normalized = keys.Select(x => (x.Wo, Part: PartTargetProgress.Normalize(x.Part))).Distinct().ToArray();
+        var orders = normalized.Select(x => x.Wo).Distinct().ToArray();
+        var parts = normalized.Select(x => x.Part).Distinct().ToArray();
+        // Read and resolve targets outside the dashboard's repeatable-read snapshot.
+        using var scope = db.Database.CurrentTransaction == null ? null : scopes?.CreateScope();
+        var targetDb = scope?.ServiceProvider.GetRequiredService<RotorMonitorDbContext>() ?? db;
+        if (targetDb.Database.CurrentTransaction == null)
+        {
+            // Existing cards may show results received before targets were tracked.
+            foreach (var key in normalized)
+                await targetDb.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO work_order_part_targets(work_order_id,part_no,first_result_at)
+                    SELECT "Id",{key.Part},now() FROM work_orders WHERE "WorkOrderNumber"={key.Wo}
+                    ON CONFLICT DO NOTHING
+                    """, token);
+            await ResolvePendingPartTargetsAsync(targetDb, orders, token);
+        }
+        var rows = await targetDb.Database.SqlQuery<TargetRow>($"""
+            SELECT w."Id" AS "Id",w."WorkOrderNumber" AS "Wo",p.part_no AS "Part",
+                p.plan_qty AS "Qty",p.last_lookup_error AS "Error"
+            FROM work_order_part_targets p JOIN work_orders w ON w."Id"=p.work_order_id
+            WHERE w."WorkOrderNumber"=ANY({orders}) AND p.part_no=ANY({parts})
+            """).ToArrayAsync(token);
+        return (rows.Where(x => x.Qty.HasValue).ToDictionary(x => (x.Wo, x.Part), x => x.Qty!.Value),
+            rows.Where(x => x.Error != null).GroupBy(x => x.Wo).ToDictionary(x => x.Key, x => x.First().Error!));
+    }
+
+    private async Task ResolvePendingPartTargetsAsync(RotorMonitorDbContext targetDb, string[] orders, CancellationToken token)
+    {
+        var context = httpContext?.HttpContext;
+        if (clients == null || context?.User.Identity?.IsAuthenticated != true ||
+            !System.Net.Http.Headers.AuthenticationHeaderValue.TryParse(context.Request.Headers.Authorization, out var authorization) ||
+            !string.Equals(authorization.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(authorization.Parameter)) return;
+        var due = await targetDb.Database.SqlQuery<TargetOrder>($"""
+            SELECT w."Id" AS "Id",w."WorkOrderNumber" AS "Wo"
+            FROM work_orders w JOIN work_order_part_targets p ON p.work_order_id=w."Id"
+            WHERE p.lookup_status={(short)PartTargetLookupStatus.Pending} AND (p.next_retry_at IS NULL OR p.next_retry_at <= now())
+                AND (cardinality({orders})=0 OR w."WorkOrderNumber"=ANY({orders}))
+            GROUP BY w."Id",w."WorkOrderNumber" ORDER BY min(p.first_result_at) LIMIT 8
+            """).ToArrayAsync(token);
+        if (due.Length == 0) return;
+        using var client = clients.CreateClient("MesData");
+        foreach (var order in due)
+        {
+            // Claim due rows before the HTTP call so concurrent dashboard requests do not repeat it.
+            var claimed = await targetDb.Database.SqlQuery<string>($"""
+                UPDATE work_order_part_targets SET next_retry_at=now()+interval '1 minute'
+                WHERE work_order_id={order.Id} AND lookup_status={(short)PartTargetLookupStatus.Pending}
+                  AND (next_retry_at IS NULL OR next_retry_at<=now()) RETURNING part_no AS "Value"
+                """).ToListAsync(token);
+            if (claimed.Count == 0) continue;
+            var values = new Dictionary<string, int>();
+            string? error = null;
+            var catalogComplete = false;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(3));
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, $"workorder/{Uri.EscapeDataString(order.Wo)}/detail");
+                request.Headers.Authorization = authorization;
+                using var response = await client.SendAsync(request, timeout.Token);
+                if (!response.IsSuccessStatusCode) error = $"WO detail: HTTP {(int)response.StatusCode}";
+                else
+                {
+                    using var doc = await System.Text.Json.JsonDocument.ParseAsync(
+                        await response.Content.ReadAsStreamAsync(timeout.Token), cancellationToken: timeout.Token);
+                    var root = doc.RootElement;
+                    if (root.ValueKind == System.Text.Json.JsonValueKind.Object && root.TryGetProperty("data", out var data)) root = data;
+                    if (root.ValueKind != System.Text.Json.JsonValueKind.Object || !root.TryGetProperty("items", out var items) ||
+                        items.ValueKind != System.Text.Json.JsonValueKind.Array) error = "WO detail response has no items array";
+                    else
+                    {
+                        var groups = items.EnumerateArray().Where(x => x.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                            x.TryGetProperty("partNo", out var number) && number.ValueKind == System.Text.Json.JsonValueKind.String &&
+                            !string.IsNullOrWhiteSpace(number.GetString()))
+                            .GroupBy(x => PartTargetProgress.Normalize(x.GetProperty("partNo").GetString()!)).ToArray();
+                        foreach (var group in groups)
+                        {
+                            var plans = group.Select(x => x.TryGetProperty("planQty", out var value) &&
+                                TryReadPlanQty(value, out var qty) ? qty : -1).Distinct().ToArray();
+                            if (plans.Length == 1 && plans[0] >= 0) values[group.Key] = plans[0];
+                        }
+                        catalogComplete = groups.Length > 0 && values.Count == groups.Length;
+                        if (!catalogComplete) error = "WO detail contains a Part No without one valid planQty";
+                    }
+                }
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested &&
+                ex is HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
+            {
+                error = "Could not read WO detail";
+                logger?.LogWarning(ex, "Could not load WO detail for {WorkOrder}.", order.Wo);
+            }
+            await using var tx = await targetDb.Database.BeginTransactionAsync(token);
+            await ProductionConcurrency.LockWorkOrderAsync(targetDb, order.Wo, token);
+            var completed = new List<(string Process, int ActualQty, DateTimeOffset CompletedAt)>();
+            if (catalogComplete)
+            {
+                foreach (var item in values)
+                    await targetDb.Database.ExecuteSqlInterpolatedAsync($"""
+                        INSERT INTO work_order_part_targets(work_order_id,part_no,plan_qty,first_result_at,resolved_at,lookup_status)
+                        VALUES ({order.Id},{item.Key},{item.Value},now(),now(),{(short)PartTargetLookupStatus.Ready})
+                        ON CONFLICT(work_order_id,part_no) DO UPDATE SET plan_qty=EXCLUDED.plan_qty,
+                            resolved_at=EXCLUDED.resolved_at,lookup_status=EXCLUDED.lookup_status,
+                            last_lookup_error=NULL,next_retry_at=NULL
+                        """, token);
+                await targetDb.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO work_order_part_catalogs(work_order_id,loaded_at,part_count)
+                    VALUES ({order.Id},now(),{values.Count})
+                    ON CONFLICT(work_order_id) DO UPDATE SET loaded_at=EXCLUDED.loaded_at,part_count=EXCLUDED.part_count
+                    """, token);
+                var processes = await targetDb.WorkOrderProcessSummaries.AsNoTracking()
+                    .Where(x => x.WorkOrderRefId == order.Id && x.Status == "ACTIVE")
+                    .Select(x => x.ProcessType).ToArrayAsync(token);
+                foreach (var process in processes)
+                {
+                    var completedAt = timeProvider.GetUtcNow();
+                    var completedRetentionDays = retentionOptions?.Value.CompletedWorkOrderDays ?? RetentionOptions.MinimumCompletedWorkOrderDays;
+                    if (!await PartTargetProgress.CompleteProcessWhenCatalogReachedAsync(targetDb, order.Id, process,
+                            completedAt, completedRetentionDays, token)) continue;
+                    var actualQty = await targetDb.WorkOrderProcessSummaries.AsNoTracking()
+                        .Where(x => x.WorkOrderRefId == order.Id && x.ProcessType == process)
+                        .Select(x => x.CurrentPassQty).SingleAsync(token);
+                    completed.Add((process, actualQty, completedAt));
+                    if (process == ProductionProcesses.ActiveBalance)
+                        await targetDb.WorkOrders.Where(x => x.Id == order.Id && x.Status == "ACTIVE")
+                            .ExecuteUpdateAsync(setters => setters
+                                .SetProperty(x => x.Status, "COMPLETED")
+                                .SetProperty(x => x.CompletedAt, completedAt)
+                                .SetProperty(x => x.PurgeAfter, completedAt.AddDays(completedRetentionDays))
+                                .SetProperty(x => x.UpdatedAt, completedAt), token);
+                }
+            }
+            foreach (var part in claimed)
+            {
+                int? qty = values.TryGetValue(part, out var found) ? found : null;
+                var status = qty.HasValue ? PartTargetLookupStatus.Ready :
+                    error == null ? PartTargetLookupStatus.NeedsReview : PartTargetLookupStatus.Pending;
+                var reason = qty.HasValue ? null : error ?? "No valid planQty for this Part No in WO detail";
+                await targetDb.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE work_order_part_targets SET plan_qty={qty},lookup_status={(short)status},last_lookup_error={reason},
+                        resolved_at=CASE WHEN {qty}::integer IS NOT NULL THEN now() ELSE NULL END
+                    WHERE work_order_id={order.Id} AND part_no={part} AND lookup_status={(short)PartTargetLookupStatus.Pending}
+                    """, token);
+            }
+            await tx.CommitAsync(token);
+            foreach (var item in completed)
+                if (completionNotifier is not null)
+                    await completionNotifier.NotifyAsync(order.Wo, item.Process, item.ActualQty, item.CompletedAt, token);
+        }
+    }
+
+    private static bool TryReadPlanQty(System.Text.Json.JsonElement value, out int qty)
+    {
+        qty = 0;
+        if (!decimal.TryParse(value.ToString(), System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var number) ||
+            number < 0 || number > int.MaxValue || decimal.Truncate(number) != number) return false;
+        qty = (int)number;
+        return true;
+    }
 
     private sealed record MachineWorkOrder(string WorkOrder, string? Model, string? PartNo, string? PartName,
-        int ActualQty, int TargetQty,
-        string Source, DateTimeOffset? MesSyncedAt, bool MesSyncFailed, string? MesSyncError);
+        int? ActualQty, int? TargetQty, string? TargetError);
 
     private (DateTimeOffset From, DateTimeOffset To) ResolveRange(DashboardRangeParameters parameters)
     {

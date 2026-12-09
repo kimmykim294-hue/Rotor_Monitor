@@ -1,6 +1,6 @@
 import { toUiStatus } from '../api/rotorApi.js'
 
-const HEARTBEAT_TIMEOUT_MS = 2 * 60 * 1000
+const HEARTBEAT_TIMEOUT_MS = 15 * 60 * 1000
 
 export function effectiveMachineStatus(status, lastHeartbeatAt, now = Date.now()) {
   const heartbeatTime = Date.parse(lastHeartbeatAt || '')

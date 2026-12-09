@@ -10,17 +10,12 @@ export default function PartDeliveries({workOrder,processType}) {
 
   const {data,error,reload} = useApiResource(options=>rotorApi.deliveries(workOrder,null,options),[workOrder])
   const parts = (data?.parts ?? []).filter(part => !processType || part.processType === processType)
-  const partNos = [...new Set(parts.map(part => part.partNo?.trim()).filter(Boolean))].sort()
-  const plans = useApiResource(options => partNos.length
-    ? rotorApi.partTargets(workOrder, partNos, options)
-    : Promise.resolve({}), [workOrder, partNos])
   return <section className="panel mp-list"><header className="mp-list-head"><h2>Part production</h2>
-    <button onClick={() => { reload(); plans.reload() }}>Refresh</button></header>
+    <button onClick={reload}>Refresh</button></header>
     {error && <p role="alert">{String(error)}</p>}
-    {plans.error && <p role="status">Could not load part targets. {String(plans.error)}</p>}
-    <div className="mp-table-wrap"><table><thead><tr><th>Process</th><th>Part No</th><th>Received</th><th>Part target</th></tr></thead>
+    <div className="mp-table-wrap"><table><thead><tr><th>Process</th><th>Part No</th><th>Received</th></tr></thead>
       <tbody>{parts.map(p=><tr key={JSON.stringify([p.processType,p.partNo])}><td>{p.processType}</td><td>{p.partNo || 'Unknown'}</td>
-        <td>{p.received}</td><td>{plans.data?.[p.partNo?.trim()] ?? (plans.loading ? 'Loading…' : 'Unavailable')}</td></tr>)}</tbody></table></div>
+        <td>{p.received}</td></tr>)}</tbody></table></div>
   </section>
 }
 
@@ -28,12 +23,15 @@ export function DeliveryHistory({ row, close, retry, retrying, retryError }) {
   const dialog = useRef(null)
   const { data, error, loading } = useApiResource(
     options => rotorApi.deliveryHistory(row.mesDeliveryId, options), [row.mesDeliveryId])
+  const planResource = useApiResource(
+    options => rotorApi.deliveryPlan(row.mesDeliveryId, options), [row.mesDeliveryId])
   useEffect(() => {
     const element = dialog.current
     element.showModal()
     return () => element.close()
   }, [])
   const label = state => state?.replaceAll('_', ' ').toLowerCase()
+  const current = data?.[0]
   const time = new Intl.DateTimeFormat('en-GB', {
     dateStyle: 'medium', timeStyle: 'medium', timeZone: 'Asia/Bangkok',
   })
@@ -45,9 +43,23 @@ export function DeliveryHistory({ row, close, retry, retrying, retryError }) {
     </header>
     <div className="delivery-dialog-body">
       <section className="delivery-current" aria-label="Current MES status">
-        <strong>{label(row.mesStatus)}</strong>
-        {row.mesDetail && <p>{row.mesDetail}</p>}
+        <strong>{label(current?.state ?? row.mesStatus)}</strong>
+        {(current?.detail ?? row.mesDetail) && <p>{current?.detail ?? row.mesDetail}</p>}
       </section>
+      {planResource.error && <p role="alert">Could not load the WO delivery plan: {String(planResource.error)}</p>}
+      {planResource.data?.plan && <section className="delivery-plan" aria-label="Work order delivery plan">
+        <h3>WO delivery plan</h3>
+        <p>Part {planResource.data.plan.part} · Line {planResource.data.plan.line}</p>
+        <p>Part target <strong>{planResource.data.plan.partTarget.toLocaleString()}</strong> · WO target <strong>{planResource.data.plan.woTarget.toLocaleString()}</strong></p>
+        <small>{planResource.data.plan.partTarget > planResource.data.plan.woTarget
+          ? 'Groups are filled in sequence, up to the WO target per group. The final group receives the remainder.'
+          : 'One destination per part. Shared Twin groups also follow the F/R quota.'}</small>
+        <ol className="delivery-plan-routes">{planResource.data.routes.map(route => <li key={route.group}>
+          <div><strong>{route.group}</strong><span>{route.rejected ? 'Not confirmed' : route.verified ? 'Confirmed for this WO' : 'Awaiting first-send verification'}</span></div>
+          <small>{route.section} / {route.station}</small>
+          <p>{route.sent.toLocaleString()} sent · {route.reserved.toLocaleString()} reserved / awaiting verification</p>
+        </li>)}</ol>
+      </section>}
       {loading && <p role="status">Loading history…</p>}
       {error && <p role="alert">{error}</p>}
       {!loading && !error && !data?.length && <p>No delivery history recorded.</p>}

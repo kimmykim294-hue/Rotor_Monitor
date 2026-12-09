@@ -12,7 +12,7 @@ public static class WorkOrderEndpoints
     public static RouteGroupBuilder MapWorkOrderEndpoints(this RouteGroupBuilder group)
     {
         group.MapGet("/work-orders/retention", async (RotorMonitorDbContext db, TimeProvider clock,
-            string? status, string? search, int? page, string? processType, CancellationToken cancellationToken) =>
+            string? status, string? search, int? page, string? cursor, string? processType, CancellationToken cancellationToken) =>
         {
             var selected = (status ?? "ALL").ToUpperInvariant();
             var currentPage = page ?? 1;
@@ -38,28 +38,68 @@ public static class WorkOrderEndpoints
             const int pageSize = 20;
             var totalPages = Math.Max(1, (int)Math.Ceiling(total / (double)pageSize));
             currentPage = Math.Min(currentPage, totalPages);
-            var items = await query.OrderBy(x => x.Status == "ACTIVE" ? 0 : x.Status == "COMPLETED" ? 1 : 2)
+            if (!string.IsNullOrWhiteSpace(cursor))
+            {
+                if (!TryDecodeRetentionCursor(cursor, out var rank, out var sortAt, out var id))
+                    return Results.BadRequest(new { error = "Invalid retention cursor." });
+                query = query.Where(x =>
+                    (x.Status == "ACTIVE" ? 0 : x.Status == "COMPLETED" ? 1 : 2) > rank ||
+                    ((x.Status == "ACTIVE" ? 0 : x.Status == "COMPLETED" ? 1 : 2) == rank &&
+                     ((x.CompletedAt ?? x.UpdatedAt) < sortAt ||
+                      ((x.CompletedAt ?? x.UpdatedAt) == sortAt && x.Id > id))));
+            }
+            var rows = await query.OrderBy(x => x.Status == "ACTIVE" ? 0 : x.Status == "COMPLETED" ? 1 : 2)
                 .ThenByDescending(x => x.CompletedAt ?? x.UpdatedAt).ThenBy(x => x.Id)
-                .Skip((currentPage - 1) * pageSize).Take(pageSize)
+                .Skip(string.IsNullOrWhiteSpace(cursor) ? (currentPage - 1) * pageSize : 0).Take(pageSize + 1)
                 .Select(x => new
                 {
+                    x.Id,
                     workOrder = x.WorkOrderRecord!.WorkOrderNumber,
-                    model = db.WorkOrders.Where(w => w.WorkOrderNumber == x.WorkOrderRecord!.WorkOrderNumber)
-                        .Select(w => w.Model).FirstOrDefault(),
-                    actualQty = x.MesPassQty,
-                    quantitySource = x.MesPassQty != null ? "MES" : "PENDING",
-                    targetQty = db.WorkOrders.Where(w => w.WorkOrderNumber == x.WorkOrderRecord!.WorkOrderNumber)
-                        .Select(w => w.TargetQty).FirstOrDefault(),
+                    model = x.WorkOrderRecord.Model,
+                    actualQty = x.CurrentPassQty,
+                    legacyTargetQty = x.WorkOrderRecord.TargetQty,
                     x.ProcessType,
-                    x.OperationCode,
                     x.Status,
                     x.CompletedAt,
                     x.PurgeAfter,
                     x.DetailRetentionStartedAt,
                     x.DetailRetentionCompletedAt,
+                    x.UpdatedAt,
                     x.CompletionSource
                 }).ToListAsync(cancellationToken);
-            return Results.Ok(new { items, total, page = currentPage, pageSize, totalPages, active, waiting, archived, serverTime = clock.GetUtcNow() });
+            var hasMore = rows.Count > pageSize;
+            if (hasMore) rows.RemoveAt(pageSize);
+            var summaryIds = rows.Select(x => x.Id).ToArray();
+            var partRows = summaryIds.Length == 0 ? [] : await db.Database.SqlQuery<RetentionPartRow>($"""
+                SELECT s."Id" AS "SummaryId",t.part_no AS "PartNo",t.plan_qty AS "TargetQty",
+                       COALESCE(p.current_pass_qty,0) AS "ActualQty"
+                FROM work_order_process_summaries s
+                JOIN work_order_part_targets t ON t.work_order_id=s."WorkOrderRefId"
+                LEFT JOIN work_order_part_progress p ON p.work_order_id=s."WorkOrderRefId"
+                  AND p.process=s."ProcessType" AND p.part_no=t.part_no
+                WHERE s."Id"=ANY({summaryIds}) AND t.plan_qty IS NOT NULL
+                ORDER BY s."Id",t.part_no
+                """).ToArrayAsync(cancellationToken);
+            var partsBySummary = partRows.GroupBy(x => x.SummaryId).ToDictionary(x => x.Key, x => x.ToArray());
+            var items = rows.Select(x =>
+            {
+                var parts = partsBySummary.GetValueOrDefault(x.Id) ?? [];
+                return new
+                {
+                    x.workOrder, x.model, x.actualQty,
+                    targetQty = parts.Length == 0 ? x.legacyTargetQty : parts.Sum(p => p.TargetQty),
+                    quantitySource = parts.Length == 0 ? "LEGACY" : "LOCAL_PART_TARGETS",
+                    parts = parts.Select(p => new { p.PartNo, p.ActualQty, p.TargetQty }),
+                    x.ProcessType, x.Status, x.CompletedAt, x.PurgeAfter,
+                    x.DetailRetentionStartedAt, x.DetailRetentionCompletedAt, x.CompletionSource
+                };
+            }).ToList();
+            var lastRow = rows.LastOrDefault();
+            var nextCursor = hasMore && lastRow is not null
+                ? EncodeRetentionCursor(lastRow.Status == "ACTIVE" ? 0 : lastRow.Status == "COMPLETED" ? 1 : 2,
+                    lastRow.CompletedAt ?? lastRow.UpdatedAt, lastRow.Id)
+                : null;
+            return Results.Ok(new { items, total, page = currentPage, pageSize, totalPages, hasMore, nextCursor, active, waiting, archived, serverTime = clock.GetUtcNow() });
         }).WithTags("Work Orders").WithSummary("List all work orders and their retention status");
         group.MapPost("/work-orders", UpsertAsync)
             .WithTags("Work Orders").WithSummary("Create or update a WO and its target");
@@ -71,6 +111,27 @@ public static class WorkOrderEndpoints
         group.MapGet("/work-orders/{workOrder}/results", GetResultsAsync)
             .WithTags("Work Orders").WithSummary("Get paged result history for a WO");
         return group;
+    }
+
+    private sealed record RetentionPartRow(long SummaryId, string PartNo, int TargetQty, int ActualQty);
+
+    private static string EncodeRetentionCursor(int rank, DateTimeOffset at, long id) =>
+        Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes($"{rank}:{at.UtcTicks}:{id}"))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    private static bool TryDecodeRetentionCursor(string value, out int rank, out DateTimeOffset at, out long id)
+    {
+        rank = 0; at = default; id = 0;
+        try
+        {
+            var normalized = value.Replace('-', '+').Replace('_', '/');
+            normalized += new string('=', (4 - normalized.Length % 4) % 4);
+            var parts = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(normalized)).Split(':');
+            return parts.Length == 3 && int.TryParse(parts[0], out rank) && rank is >= 0 and <= 2 &&
+                   long.TryParse(parts[1], out var ticks) && long.TryParse(parts[2], out id) &&
+                   (at = new DateTimeOffset(ticks, TimeSpan.Zero)) != default;
+        }
+        catch { return false; }
     }
 
     private static async Task<IResult> GetYieldAsync(
@@ -89,12 +150,6 @@ public static class WorkOrderEndpoints
                 (x.CurrentPassQty > 0 || x.CurrentFailQty > 0 || x.CurrentTestFailQty > 0))
             .Select(x => new { x.ProcessType, x.CurrentPassQty, x.CurrentFailQty, x.CurrentTestFailQty, x.Status,
                 x.FirstResultAt, x.LastResultAt })
-            .ToListAsync(cancellationToken);
-        var mesGroups = await db.WorkOrderGroups.Include(x => x.WorkOrderRecord).AsNoTracking()
-            .Where(x => x.WorkOrderRecord!.WorkOrderNumber == workOrder && x.GroupName != "")
-            .OrderBy(x => x.ProcessType).ThenBy(x => x.GroupName)
-            .Select(x => new WorkOrderYieldMesGroup(
-                x.ProcessType, x.GroupName, x.MesPassQty, x.MesSyncedAt, x.MesSyncError))
             .ToListAsync(cancellationToken);
 
         var processes = new List<WorkOrderYieldProcess>();
@@ -137,7 +192,7 @@ public static class WorkOrderEndpoints
                     join result in db.ProductionResultEvents.AsNoTracking().Where(x =>
                         x.WorkOrderRefId == order.Id && x.ProcessType == processType)
                         on pointer.ProductionResultEventId equals result.Id
-                    select new { result.MachineRefId, result.Result };
+                    select new { result.MachineRefId, result.Result, result.PartNo, result.PartName };
                 var totals = resultRows.GroupBy(x => x.MachineRefId)
                     .Select(g => new
                     {
@@ -148,15 +203,66 @@ public static class WorkOrderEndpoints
                     });
                 var counts = await (from total in totals
                     join machine in db.Machines.AsNoTracking() on total.MachineRefId equals machine.Id
-                    select new { machine.MachineId, total.PassQty, total.FailQty, total.TestFailQty })
+                    select new { total.MachineRefId, machine.MachineId, total.PassQty, total.FailQty, total.TestFailQty })
                     .ToListAsync(cancellationToken);
                 var machines = await NameYieldMachinesAsync(db, workOrder, processType, counts.Select(x =>
                     new WorkOrderYieldMachine(x.MachineId, x.PassQty, x.FailQty, x.TestFailQty,
                         x.PassQty + x.FailQty + x.TestFailQty)),
                     cancellationToken);
+                var partCountRows = await resultRows
+                    .Where(x => x.PartNo != null && x.PartNo.Trim() != "")
+                    .GroupBy(x => new { PartNo = x.PartNo!.Trim().ToUpper(), x.PartName, x.MachineRefId })
+                    .Select(g => new
+                    {
+                        g.Key.PartNo,
+                        g.Key.PartName,
+                        g.Key.MachineRefId,
+                        PassQty = g.Sum(x => x.Result == "PASS" ? 1 : 0),
+                        FailQty = g.Sum(x => x.Result == "FAIL" ? 1 : 0),
+                        TestFailQty = g.Sum(x => x.Result == "NG" ? 1 : 0)
+                    }).ToListAsync(cancellationToken);
+                var partTargets = await db.Database.SqlQuery<WorkOrderYieldPartTarget>($"""
+                    SELECT part_no AS "PartNo",plan_qty AS "TargetQty"
+                    FROM work_order_part_targets WHERE work_order_id={order.Id}
+                    """).ToDictionaryAsync(x => x.PartNo, x => x.TargetQty, StringComparer.OrdinalIgnoreCase,
+                        cancellationToken);
+                var mesSent = await db.Database.SqlQuery<WorkOrderYieldMesSent>($"""
+                    SELECT upper(trim(part)) AS "PartNo",count(DISTINCT result_id)::integer AS "SentQty"
+                    FROM mes_delivery_read
+                    WHERE wo={workOrder} AND process={processType} AND state='SENT'
+                      AND NULLIF(trim(part),'') IS NOT NULL
+                    GROUP BY upper(trim(part))
+                    """).ToDictionaryAsync(x => x.PartNo, x => x.SentQty, StringComparer.OrdinalIgnoreCase,
+                        cancellationToken);
+                var mesGroupRows = await db.Database.SqlQuery<WorkOrderYieldMesGroup>($"""
+                    SELECT DISTINCT upper(trim(part)) AS "PartNo",destination::jsonb->>'Group' AS "GroupName"
+                    FROM mes_delivery_read
+                    WHERE wo={workOrder} AND process={processType} AND state='SENT'
+                      AND NULLIF(trim(part),'') IS NOT NULL
+                      AND destination IS NOT NULL
+                      AND NULLIF(trim(destination::jsonb->>'Group'),'') IS NOT NULL
+                    ORDER BY "PartNo","GroupName"
+                    """).ToArrayAsync(cancellationToken);
+                var mesGroups = mesGroupRows.ToLookup(x => x.PartNo, x => x.GroupName,
+                    StringComparer.OrdinalIgnoreCase);
+                var parts = new List<WorkOrderYieldPart>();
+                var machineIds = counts.ToDictionary(x => x.MachineRefId, x => x.MachineId);
+                foreach (var partGroup in partCountRows.GroupBy(x => x.PartNo, StringComparer.OrdinalIgnoreCase))
+                {
+                    var partMachines = partGroup.GroupBy(x => x.MachineRefId).Select(g =>
+                        new WorkOrderYieldMachine(machineIds[g.Key], g.Sum(x => x.PassQty),
+                            g.Sum(x => x.FailQty), g.Sum(x => x.TestFailQty),
+                            g.Sum(x => x.PassQty + x.FailQty + x.TestFailQty)));
+                    var namedMachines = await NameYieldMachinesAsync(db, workOrder, processType, partMachines,
+                        cancellationToken);
+                    var partName = partGroup.Select(x => x.PartName).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
+                    parts.Add(WorkOrderYieldPart.FromCounts(partGroup.Key, partName,
+                        partTargets.GetValueOrDefault(partGroup.Key), mesSent.GetValueOrDefault(partGroup.Key),
+                        mesGroups[partGroup.Key].ToArray(), namedMachines));
+                }
                 processes.Add(WorkOrderYieldProcess.FromCounts(processType,
                     counts.Sum(x => x.PassQty), counts.Sum(x => x.FailQty), counts.Sum(x => x.TestFailQty),
-                    order.TargetQty, machines, "FULL"));
+                    order.TargetQty, machines, "FULL", parts.OrderBy(x => x.PartNo).ToArray()));
             }
         }
         var timedProcesses = processes.Select(process => process with
@@ -164,8 +270,7 @@ public static class WorkOrderEndpoints
             StartedAt = summaries.Where(x => x.ProcessType == process.ProcessType)
                 .Min(x => x.FirstResultAt),
             LatestOutputAt = summaries.Where(x => x.ProcessType == process.ProcessType)
-                .Max(x => x.LastResultAt),
-            MesGroups = mesGroups.Where(x => x.ProcessType == process.ProcessType).ToArray()
+                .Max(x => x.LastResultAt)
         }).ToArray();
         return Results.Ok(new { workOrder, order.Model, order.TargetQty, processes = timedProcesses });
     }
@@ -175,7 +280,10 @@ public static class WorkOrderEndpoints
         IEnumerable<WorkOrderYieldMachine> counts, CancellationToken cancellationToken)
     {
         var rows = counts.ToArray();
+        if (rows.Length == 0) return [];
         var ids = rows.Select(x => x.MachineId).ToArray();
+        var cycleTimes = await CurrentWorkOrderCycleTime.ReadAsync(db,
+            ids.ToDictionary(id => id, _ => (string?)workOrder), processType, cancellationToken);
         var names = await db.Machines.AsNoTracking().Where(x => ids.Contains(x.MachineId))
             .ToDictionaryAsync(x => x.MachineId, x => x.MachineName, cancellationToken);
         var groupRows = await db.WorkOrderGroupMachines.AsNoTracking()
@@ -186,6 +294,7 @@ public static class WorkOrderEndpoints
         return rows.Select(x => x with
             {
                 MachineName = names.GetValueOrDefault(x.MachineId),
+                AverageCycleTimeSeconds = cycleTimes.GetValueOrDefault(x.MachineId),
                 GroupNames = groups[x.MachineId].Where(name => name != "")
                     .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(name => name).ToArray()
             })
@@ -195,28 +304,47 @@ public static class WorkOrderEndpoints
 
     private sealed record WorkOrderYieldMachine(
         string MachineId, int PassQty, int? FailQty = null, int? TestFailQty = null,
-        int? InputQty = null, string? MachineName = null, string[]? GroupNames = null);
+        int? InputQty = null, string? MachineName = null, string[]? GroupNames = null,
+        decimal? AverageCycleTimeSeconds = null);
 
-    private sealed record WorkOrderYieldMesGroup(
-        string ProcessType, string GroupName, int? MesPassQty, DateTimeOffset? MesSyncedAt,
-        string? MesSyncError);
+    private sealed record WorkOrderYieldPartTarget(string PartNo, int? TargetQty);
+    private sealed record WorkOrderYieldMesSent(string PartNo, int SentQty);
+    private sealed record WorkOrderYieldMesGroup(string PartNo, string GroupName);
+
+    private sealed record WorkOrderYieldPart(string PartNo, string? PartName, string TargetState,
+        int? TargetQty, int MesSentQty, string[] MesGroups, int InputQty, int PassQty, int FailQty, int TestFailQty,
+        decimal YieldPercent, decimal? NgYieldPercent, WorkOrderYieldMachine[] Machines)
+    {
+        public static WorkOrderYieldPart FromCounts(string partNo, string? partName, int? targetQty, int mesSentQty,
+            string[] mesGroups, WorkOrderYieldMachine[] machines)
+        {
+            var passQty = machines.Sum(x => x.PassQty);
+            var failQty = machines.Sum(x => x.FailQty ?? 0);
+            var testFailQty = machines.Sum(x => x.TestFailQty ?? 0);
+            var inputQty = passQty + failQty + testFailQty;
+            return new(partNo, partName, targetQty > 0 ? "AVAILABLE" : "UNAVAILABLE", targetQty, mesSentQty, mesGroups,
+                inputQty, passQty, failQty, testFailQty, passQty * 100m / inputQty,
+                targetQty > 0 ? (targetQty.Value - failQty) * 100m / targetQty.Value : null, machines);
+        }
+    }
 
     private sealed record WorkOrderYieldProcess(string ProcessType, string State,
         int? InputQty = null, int? PassQty = null, int? FailQty = null, int? TestFailQty = null,
         decimal? YieldPercent = null, decimal? NgYieldPercent = null,
         WorkOrderYieldMachine[]? Machines = null, string? MachineData = null,
         DateTimeOffset? StartedAt = null, DateTimeOffset? LatestOutputAt = null,
-        WorkOrderYieldMesGroup[]? MesGroups = null)
+        WorkOrderYieldPart[]? Parts = null)
     {
         public static WorkOrderYieldProcess FromCounts(string processType, int passQty, int failQty, int testFailQty,
-            int targetQty, WorkOrderYieldMachine[] machines, string machineData)
+            int targetQty, WorkOrderYieldMachine[] machines, string machineData,
+            WorkOrderYieldPart[]? parts = null)
         {
             var inputQty = passQty + failQty + testFailQty;
             return inputQty == 0 ? new(processType, "NO_DATA")
                 : new(processType, "AVAILABLE", inputQty, passQty, failQty, testFailQty,
                     passQty * 100m / inputQty,
                     targetQty > 0 ? (targetQty - failQty) * 100m / targetQty : null,
-                    machines, machineData);
+                    machines, machineData, Parts: parts);
         }
     }
 

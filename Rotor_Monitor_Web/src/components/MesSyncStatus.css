@@ -1,8 +1,0 @@
-.mes-sync-status{margin-top:6px;display:flex;flex-direction:column;gap:4px;text-align:left;font-family:'Instrument Sans',sans-serif}
-.mes-sync-row{display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap}
-.mes-sync-time{flex:1 1 200px;min-width:0}
-.mes-sync-row button{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;min-height:26px;border:0;border-radius:3px;padding:3px 5px;background:transparent;color:#285e45;font-family:inherit;font-size:11px;font-weight:500;cursor:pointer;margin-left:auto}
-.mes-sync-row button:hover:not(:disabled){background:#eaf3ed}.mes-sync-row button:disabled{opacity:.55;cursor:wait}.mes-sync-row button:focus-visible{outline:2px solid #287b60;outline-offset:2px}
-.mes-sync-time,.mes-sync-group{color:#708579;font-size:11px;line-height:1.5;overflow-wrap:anywhere}
-.mes-sync-feedback{color:#5c7566;font-size:11px;line-height:1.5;overflow-wrap:anywhere}.mes-sync-feedback.is-warning{color:#99641c}
-.mes-sync-feedback.is-error{color:#c43d35;font-weight:700}

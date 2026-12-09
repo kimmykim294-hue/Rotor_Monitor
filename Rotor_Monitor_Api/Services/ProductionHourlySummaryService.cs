@@ -16,7 +16,6 @@ public sealed class ProductionHourlySummaryService(
         string machineId,
         string workOrder,
         string processType,
-        string operationCode,
         string result,
         decimal? cycleTimeSeconds,
         decimal? rpm,
@@ -37,13 +36,13 @@ public sealed class ProductionHourlySummaryService(
         var processCode = ProductionProcessValueConverter.ToCode(processType);
         return db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO production_hourly_summaries
-                ("BucketStart", "MachineRefId", "WorkOrderRefId", "ProcessType", "OperationCode", "PassAttempts", "FailAttempts", "TestFailAttempts",
+                ("BucketStart", "MachineRefId", "WorkOrderRefId", "ProcessType", "PassAttempts", "FailAttempts", "TestFailAttempts",
                  "Output", "CycleTimeTotalSeconds", "CycleTimeSamples", "RpmTotal", "RpmSamples", "UpdatedAt")
             VALUES ({bucketStart}, (SELECT "Id" FROM machines WHERE "MachineId"={machineId}),
                     (SELECT "Id" FROM work_orders WHERE "WorkOrderNumber"={workOrder}),
-                    {processCode}, {operationCode}, {pass}, {fail}, {ng}, 0,
+                    {processCode}, {pass}, {fail}, {ng}, 0,
                     {cycleTotal}, {cycleSamples}, {rpmTotal}, {rpmSamples}, {updatedAt})
-            ON CONFLICT ("BucketStart", "MachineRefId", "WorkOrderRefId", "ProcessType", "OperationCode") DO UPDATE SET
+            ON CONFLICT ("BucketStart", "MachineRefId", "WorkOrderRefId", "ProcessType") DO UPDATE SET
                 "PassAttempts" = production_hourly_summaries."PassAttempts" + EXCLUDED."PassAttempts",
                 "FailAttempts" = production_hourly_summaries."FailAttempts" + EXCLUDED."FailAttempts",
                 "TestFailAttempts" = production_hourly_summaries."TestFailAttempts" + EXCLUDED."TestFailAttempts",
@@ -60,7 +59,6 @@ public sealed class ProductionHourlySummaryService(
         string machineId,
         string workOrder,
         string processType,
-        string operationCode,
         int delta,
         DateTimeOffset updatedAt,
         CancellationToken cancellationToken)
@@ -69,12 +67,12 @@ public sealed class ProductionHourlySummaryService(
         var processCode = ProductionProcessValueConverter.ToCode(processType);
         return db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO production_hourly_summaries
-                ("BucketStart", "MachineRefId", "WorkOrderRefId", "ProcessType", "OperationCode", "PassAttempts", "FailAttempts", "TestFailAttempts",
+                ("BucketStart", "MachineRefId", "WorkOrderRefId", "ProcessType", "PassAttempts", "FailAttempts", "TestFailAttempts",
                  "Output", "CycleTimeTotalSeconds", "CycleTimeSamples", "RpmTotal", "RpmSamples", "UpdatedAt")
             VALUES ({bucketStart}, (SELECT "Id" FROM machines WHERE "MachineId"={machineId}),
                     (SELECT "Id" FROM work_orders WHERE "WorkOrderNumber"={workOrder}),
-                    {processCode}, {operationCode}, 0, 0, 0, GREATEST(0, {delta}), 0, 0, 0, 0, {updatedAt})
-            ON CONFLICT ("BucketStart", "MachineRefId", "WorkOrderRefId", "ProcessType", "OperationCode") DO UPDATE SET
+                    {processCode}, 0, 0, 0, GREATEST(0, {delta}), 0, 0, 0, 0, {updatedAt})
+            ON CONFLICT ("BucketStart", "MachineRefId", "WorkOrderRefId", "ProcessType") DO UPDATE SET
                 "Output" = GREATEST(0, production_hourly_summaries."Output" + {delta}),
                 "UpdatedAt" = EXCLUDED."UpdatedAt";
             """, cancellationToken);

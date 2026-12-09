@@ -63,3 +63,39 @@ public sealed class PerformanceOptions
     public int DashboardQueueLimit { get; set; } = 100;
     public bool WarmOverviewOnStartup { get; set; } = true;
 }
+
+public sealed class DatabaseMonitoringOptions
+{
+    public const string SectionName = "DatabaseMonitoring";
+    public int DatabaseSizeWarningGb { get; set; } = 50;
+    public int DeadTupleRatioWarningPercent { get; set; } = 20;
+    public int MesQueueOldestWarningMinutes { get; set; } = 15;
+    public int TargetPendingWarningMinutes { get; set; } = 5;
+    public int RetentionOverdueWarningMinutes { get; set; } = 90;
+    public int CheckIntervalMinutes { get; set; } = 5;
+}
+
+public sealed class PlanningOptions
+{
+    public const string SectionName = "Planning";
+    public bool Enabled { get; set; } = true;
+    public string BaseUrl { get; set; } = "http://10.204.212.28:5207/";
+    public int PageSize { get; set; } = 100;
+    public int MaximumPagesPerRun { get; set; } = 100;
+    public int MaximumSchedulesPerRun { get; set; } = 10000;
+    public int RequestTimeoutSeconds { get; set; } = 30;
+    public int FullSyncHour { get; set; } = 1;
+    public int RetryMinutes { get; set; } = 60;
+    public int PreparationBatchSize { get; set; } = 50;
+    public int PreparationParallelism { get; set; } = 4;
+}
+
+public sealed class JobControlOptions
+{
+    public const string SectionName = "JobControl";
+    public int MesDeliveryParallelism { get; set; } = 4;
+    public int MesDeliveryBatchSize { get; set; } = 32;
+    public int MesRetryBaseSeconds { get; set; } = 30;
+    public int MesRetryMaximumMinutes { get; set; } = 30;
+    public int StaleHeartbeatMinutes { get; set; } = 10;
+}

@@ -30,19 +30,14 @@ public static class WorkOrderGroupQuery
         return workOrders.ToDictionary(wo => wo, wo =>
         {
             var items = groups.Where(x => x.WorkOrderRecord!.WorkOrderNumber == wo).Select(x => new GroupItem(x.GroupName,
-                x.MesPassQty, x.MesSyncedAt, x.MesSyncError,
                 machineLookup[(wo, x.GroupName)].OrderBy(m => m.MachineName)
                     .Select(m => new GroupMachine(m.MachineId, m.MachineName, m.PassQty, m.Status, m.LastHeartbeatAt, m.ProcessType)).ToArray())).ToArray();
-            var complete = ready && items.Length > 0 && items.All(x => x.GroupName.Length > 0 && x.MesPassQty != null);
-            return new GroupTotal(complete ? items.Sum(x => (long)x.MesPassQty!.Value) : null,
-                items.Sum(x => (long)(x.MesPassQty ?? 0)), items.Sum(x => x.Machines.Sum(m => (long)m.PassQty)),
-                ready, items);
+            return new GroupTotal(items.Sum(x => x.Machines.Sum(m => (long)m.PassQty)), ready, items);
         });
     }
 
     public sealed record GroupMachine(string MachineId, string MachineName, int PassQty,
         string? Status = null, DateTimeOffset? LastHeartbeatAt = null, string? ProcessType = null);
-    public sealed record GroupItem(string GroupName, int? MesPassQty, DateTimeOffset? MesSyncedAt,
-        string? MesSyncError, GroupMachine[] Machines);
-    public sealed record GroupTotal(long? ActualQty, long KnownMesQty, long LocalActualQty, bool HistoryReady, GroupItem[] Groups);
+    public sealed record GroupItem(string GroupName, GroupMachine[] Machines);
+    public sealed record GroupTotal(long LocalActualQty, bool HistoryReady, GroupItem[] Groups);
 }

@@ -5,8 +5,11 @@ using RotorMonitor.Api.Domain;
 namespace RotorMonitor.Api.Services;
 
 public sealed class ProductionIssueWorker(IServiceScopeFactory scopeFactory, TimeProvider timeProvider,
+    SystemJobMonitor monitor,
     ILogger<ProductionIssueWorker> logger) : BackgroundService
 {
+    private const string Job = "production-issue-verification";
+    private readonly string _instance = $"{Environment.MachineName}:{Environment.ProcessId}";
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
@@ -14,6 +17,7 @@ public sealed class ProductionIssueWorker(IServiceScopeFactory scopeFactory, Tim
         {
             try
             {
+                await monitor.StartedAsync(Job, _instance, stoppingToken);
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var db = scope.ServiceProvider.GetRequiredService<RotorMonitorDbContext>();
                 var now = timeProvider.GetUtcNow();
@@ -56,9 +60,14 @@ public sealed class ProductionIssueWorker(IServiceScopeFactory scopeFactory, Tim
                     }
                     await transaction.CommitAsync(stoppingToken);
                 }
+                await monitor.SucceededAsync(Job, _instance, ready.Count, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch (Exception exception) { logger.LogError(exception, "Production issue verification failed."); }
+            catch (Exception exception)
+            {
+                logger.LogError(exception, "Production issue verification failed.");
+                await monitor.FailedAsync(Job, _instance, exception, CancellationToken.None);
+            }
             try
             {
                 if (!await timer.WaitForNextTickAsync(stoppingToken)) break;

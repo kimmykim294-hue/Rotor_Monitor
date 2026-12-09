@@ -80,9 +80,9 @@ async Task<string> Send(int machine,int serial)
     var result=bucket==0?"NG":bucket<3?"FAIL":"PASS";
     var request=new ProductionResultRequest(id,DateTimeOffset.UtcNow,
         new MachinePayload(mac,$"MC-{machine}","LOAD_LINE","8660001",mac),
-        new ProductionPayload($"LIVE-{(sharedWo?((machine-1)%50)/4+1:machine)}",$"LIVE-{id:N}","PART-LOAD","Synthetic part"),new("LOAD","1"),
+        new ProductionPayload($"LIVE-{(sharedWo?((machine-1)%50)/4+1:machine)}",$"LIVE-{id:N}","PART-LOAD","Synthetic part"),
         new ProductionResultPayload(result,12,null,machine<=50?new MeasurementsPayload(.12m,180,.15m,90,null,null,null,null,null,null,1500,2000,1000):null),
-        null,new SourcePayload("LIVE-"+id.ToString("N"),null,null),process,process);
+        process);
     await using var scope=provider.CreateAsyncScope();
     var accepted=await scope.ServiceProvider.GetRequiredService<ProductionResultService>().AcceptAsync(request,default);
     if(!accepted.Accepted || accepted.Duplicate)throw new Exception("Unexpected ingestion response.");

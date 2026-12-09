@@ -26,7 +26,6 @@ public static class ProductionResultRequestValidator
         if (!RotorMonitor.Api.Domain.ProductionProcesses.All.Contains(processType))
             return "processType must be ACTIVE_BALANCE or AUTO_INSERT_MAGNET_RUBBER.";
         if (request.SchemaVersion != 1) return "schemaVersion must be 1.";
-        if (request.OperationCode?.Trim().Length > 100) return "operationCode must be at most 100 characters.";
         return null;
     }
 }

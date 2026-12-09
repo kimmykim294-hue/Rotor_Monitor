@@ -29,29 +29,53 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
     public DbSet<ModelProfile> ModelProfiles => Set<ModelProfile>();
     public DbSet<ModelProfileRoute> ModelProfileRoutes => Set<ModelProfileRoute>();
     public DbSet<MesGroupCatalog> MesGroupCatalog => Set<MesGroupCatalog>();
+    public DbSet<PlanningSchedule> PlanningSchedules => Set<PlanningSchedule>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<PlanningSchedule>(entity =>
+        {
+            entity.ToTable("planning_schedules");
+            entity.Property(x => x.ScheduleNo).HasMaxLength(100);
+            entity.Property(x => x.SourceType).HasMaxLength(30);
+            entity.Property(x => x.WorkOrderNumber).HasMaxLength(100);
+            entity.Property(x => x.Model).HasMaxLength(200);
+            entity.Property(x => x.LineCode).HasMaxLength(100);
+            entity.Property(x => x.PreparationStatus).HasMaxLength(30);
+            entity.Property(x => x.RouteCode).HasMaxLength(100);
+            entity.Property(x => x.LastError).HasMaxLength(2000);
+            entity.HasIndex(x => x.SourceScheduleId).IsUnique();
+            entity.HasIndex(x => x.WorkOrderRefId).IsUnique();
+            entity.HasIndex(x => x.WorkOrderNumber).IsUnique();
+            entity.HasIndex(x => new { x.MesTargetDate, x.LineCode });
+            entity.HasIndex(x => new { x.PreparationStatus, x.NextRetryAt });
+            entity.HasOne(x => x.WorkOrderRecord).WithMany().HasForeignKey(x => x.WorkOrderRefId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
         modelBuilder.Entity<ModelProfile>(entity =>
         {
             entity.ToTable("model_profiles");
             entity.Property(x => x.ModelName).HasMaxLength(200);
             entity.Property(x => x.ModelDescription).HasMaxLength(500);
             entity.Property(x => x.ProcessType).HasMaxLength(50);
-            entity.Property(x => x.Status).HasMaxLength(30);
-            entity.Property(x => x.SourceType).HasMaxLength(30);
-            entity.Property(x => x.SourceWorkOrder).HasMaxLength(100);
+            entity.Property(x => x.Status).HasConversion<ModelProfileStatusValueConverter>();
+            entity.Property(x => x.SourceType).HasConversion<ModelProfileSourceValueConverter>();
+            entity.Property(x => x.SourceWorkOrderFallback).HasMaxLength(100).HasColumnName("SourceWorkOrder");
+            entity.Property(x => x.SourceWorkOrderId).HasColumnName("source_work_order_id").ValueGeneratedOnAddOrUpdate();
+            entity.HasOne(x => x.SourceOrder).WithMany().HasForeignKey(x => x.SourceWorkOrderId)
+                .OnDelete(DeleteBehavior.Restrict).HasConstraintName("model_profiles_source_work_order_id_fkey");
+            entity.Navigation(x => x.SourceOrder).AutoInclude();
+            entity.HasIndex(x => x.SourceWorkOrderId).HasDatabaseName("ix_model_profiles_source_work_order");
             entity.Property(x => x.CreatedBy).HasMaxLength(200);
             entity.Property(x => x.ConfirmedBy).HasMaxLength(200);
             entity.HasIndex(x => new { x.ModelName, x.ProcessType }).IsUnique();
-            entity.HasIndex(x => new { x.Status, x.IsActive });
+            entity.HasIndex(x => x.Status);
         });
         modelBuilder.Entity<MesGroupCatalog>(entity =>
         {
             entity.ToTable("mes_group_catalog");
             entity.Property(x => x.GroupName).HasMaxLength(100);
-            entity.Property(x => x.ProcessType).HasMaxLength(50);
-            entity.Property(x => x.Status).HasMaxLength(20);
+            entity.Property(x => x.Status).HasConversion<MesGroupStatusValueConverter>();
             entity.Property(x => x.UpdatedBy).HasMaxLength(200);
             entity.HasIndex(x => x.GroupName).IsUnique();
             entity.HasIndex(x => new { x.Status, x.ProcessType });
@@ -59,12 +83,20 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
         modelBuilder.Entity<ModelProfileRoute>(entity =>
         {
             entity.ToTable("model_profile_routes");
-            entity.Property(x => x.GroupName).HasMaxLength(100);
+            entity.Property(x => x.GroupNameFallback).HasMaxLength(100).HasColumnName("GroupName");
+            entity.Property(x => x.MesGroupId).HasColumnName("mes_group_id").ValueGeneratedOnAddOrUpdate();
+            entity.HasOne(x => x.MesGroup).WithMany().HasForeignKey(x => x.MesGroupId)
+                .OnDelete(DeleteBehavior.Restrict).HasConstraintName("model_profile_routes_mes_group_id_fkey");
+            entity.Navigation(x => x.MesGroup).AutoInclude();
+            entity.HasIndex(x => x.MesGroupId).HasDatabaseName("ix_model_profile_routes_mes_group");
             entity.Property(x => x.RouteCode).HasMaxLength(100);
             entity.Property(x => x.RouteName).HasMaxLength(300);
             entity.Property(x => x.PartNoCondition).HasMaxLength(100);
             entity.Property(x => x.PartNameCondition).HasMaxLength(300);
-            entity.HasIndex(x => new { x.ModelProfileId, x.GroupName, x.RouteCode, x.LineName, x.PartNoCondition }).HasDatabaseName("ux_rotor_part_route").IsUnique();
+            entity.HasIndex(x => new { x.ModelProfileId, x.GroupNameFallback, x.RouteCode, x.LineName, x.PartNoCondition })
+                .HasDatabaseName("ux_rotor_part_route").IsUnique().HasFilter("mes_group_id IS NULL");
+            entity.HasIndex(x => new { x.ModelProfileId, x.MesGroupId, x.RouteCode, x.LineName, x.PartNoCondition })
+                .HasDatabaseName("ux_rotor_part_route_group_id").IsUnique().HasFilter("mes_group_id IS NOT NULL");
             entity.HasOne(x => x.ModelProfile).WithMany(x => x.Routes)
                 .HasForeignKey(x => x.ModelProfileId).OnDelete(DeleteBehavior.Cascade);
         });
@@ -111,16 +143,15 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
         {
             entity.ToTable("production_result_events");
             entity.HasIndex(x => x.EventId).IsUnique();
-            entity.HasIndex(x => new { x.MachineRefId, x.SourceLogId }).IsUnique()
-                .HasFilter("\"SourceLogId\" IS NOT NULL");
-            entity.HasIndex(x => new { x.MachineRefId, x.ResultAt, x.Id });
-            entity.HasIndex(x => new { x.WorkOrderRefId, x.ProcessType, x.ResultAt, x.Id });
-            entity.HasIndex(x => new { x.ProcessType, x.OperationCode, x.WorkOrderRefId, x.SerialNumber, x.AttemptNo }).IsUnique();
-            entity.HasIndex(x => new { x.ProcessType, x.ResultAt });
+            entity.HasIndex(x => new { x.MachineRefId, x.ResultAt, x.Id }).HasFilter("\"Disposition\" = 1");
+            entity.HasIndex(x => new { x.WorkOrderRefId, x.ProcessType, x.ResultAt, x.Id }).HasFilter("\"Disposition\" = 1");
+            entity.HasIndex(x => new { x.ProcessType, x.WorkOrderRefId, x.SerialNumber, x.AttemptNo }).IsUnique();
+            entity.HasIndex(x => new { x.ProcessType, x.ResultAt }).HasFilter("\"Disposition\" = 1");
             entity.HasIndex(x => new { x.WorkOrderRefId, x.ResultAt });
-            entity.HasIndex(x => x.ResultAt);
-            entity.HasIndex(x => new { x.Result, x.ResultAt });
-            entity.HasIndex(x => new { x.Shift, x.ResultAt });
+            entity.HasIndex(x => new { x.Disposition, x.ResultAt, x.Id })
+                .HasDatabaseName("ix_production_results_page").HasFilter("\"Disposition\" = 1");
+            entity.HasIndex(x => new { x.Result, x.ResultAt }).HasFilter("\"Disposition\" = 1");
+            entity.HasIndex(x => new { x.Shift, x.ResultAt }).HasFilter("\"Disposition\" = 1");
             entity.HasIndex(x => x.SerialNumber);
             entity.HasIndex(x => new { x.Disposition, x.ReceivedAt });
             entity.Property(x => x.Disposition).HasConversion<ResultDispositionValueConverter>().HasDefaultValue("PRODUCTION");
@@ -128,7 +159,6 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
             entity.Property(x => x.Shift).HasConversion<ProductionShiftValueConverter>();
             entity.Property(x => x.PartNo).HasMaxLength(100);
             entity.Property(x => x.PartName).HasMaxLength(300);
-            entity.Property(x => x.JigIdsJson).HasColumnType("jsonb");
             entity.HasOne(x => x.Machine).WithMany().HasForeignKey(x => x.MachineRefId)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.WorkOrderRecord).WithMany().HasForeignKey(x => x.WorkOrderRefId)
@@ -160,8 +190,7 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
         modelBuilder.Entity<SerialLatestResult>(entity =>
         {
             entity.ToTable("serial_latest_results");
-            entity.HasIndex(x => new { x.ProcessType, x.OperationCode, x.WorkOrderRefId, x.SerialNumber }).IsUnique();
-            entity.HasIndex(x => new { x.WorkOrderRefId, x.ProcessType, x.OperationCode });
+            entity.HasIndex(x => new { x.ProcessType, x.WorkOrderRefId, x.SerialNumber }).IsUnique();
             entity.HasOne(x => x.WorkOrderRecord).WithMany().HasForeignKey(x => x.WorkOrderRefId)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.ProductionResultEvent).WithMany()
@@ -215,7 +244,7 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
         {
             entity.ToTable("production_daily_summaries");
             entity.Property(x => x.ProductionDate).HasColumnType("date");
-            entity.HasIndex(x => new { x.ProductionDate, x.MachineRefId, x.WorkOrderRefId, x.ProcessType, x.OperationCode }).IsUnique();
+            entity.HasIndex(x => new { x.ProductionDate, x.MachineRefId, x.WorkOrderRefId, x.ProcessType }).IsUnique();
             entity.HasIndex(x => x.ProductionDate);
             entity.HasIndex(x => new { x.MachineRefId, x.WorkOrderRefId, x.ProductionDate });
             entity.HasOne(x => x.Machine).WithMany().HasForeignKey(x => x.MachineRefId).OnDelete(DeleteBehavior.Restrict);
@@ -225,7 +254,7 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
         modelBuilder.Entity<ProductionHourlySummary>(entity =>
         {
             entity.ToTable("production_hourly_summaries");
-            entity.HasIndex(x => new { x.BucketStart, x.MachineRefId, x.WorkOrderRefId, x.ProcessType, x.OperationCode }).IsUnique();
+            entity.HasIndex(x => new { x.BucketStart, x.MachineRefId, x.WorkOrderRefId, x.ProcessType }).IsUnique();
             entity.HasIndex(x => x.BucketStart);
             entity.HasIndex(x => new { x.MachineRefId, x.BucketStart });
             entity.HasIndex(x => new { x.MachineRefId, x.WorkOrderRefId, x.BucketStart });
@@ -280,10 +309,8 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
             entity.Property(x => x.CompletionSource).HasConversion<CompletionSourceValueConverter>();
             entity.Property(x => x.CompletedBy).HasMaxLength(200);
             entity.Property(x => x.CompletionNote).HasMaxLength(1000);
-            entity.Property(x => x.MesGroupName).HasMaxLength(100);
-            entity.Property(x => x.MesSyncError).HasMaxLength(1000);
             entity.Property(x => x.Status).HasConversion<WorkOrderStatusValueConverter>();
-            entity.HasIndex(x => new { x.WorkOrderRefId, x.ProcessType, x.OperationCode }).IsUnique();
+            entity.HasIndex(x => new { x.WorkOrderRefId, x.ProcessType }).IsUnique();
             entity.HasOne(x => x.WorkOrderRecord).WithMany().HasForeignKey(x => x.WorkOrderRefId)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(x => new { x.Status, x.PurgeAfter });

@@ -41,7 +41,6 @@ await Parallel.ForEachAsync(Enumerable.Range(1, machineCount),
                 eventId,
                 resultAt = now,
                 processType,
-                operationCode = processType,
                 machine = new
                 {
                     machineId,
@@ -59,16 +58,13 @@ await Parallel.ForEachAsync(Enumerable.Range(1, machineCount),
                     partNo = "LOAD-PART",
                     partName = "Production load-test part"
                 },
-                program = new { subProgram = "LOAD", subProgramVersion = "1.0" },
                 balanceResult = new
                 {
                     result = "PASS",
                     cycleTimeSeconds = 12.0m,
                     failure = (object?)null,
                     measurements = processType == "ACTIVE_BALANCE" ? new { RPM_Ref = 1500m } : null
-                },
-                traceability = (object?)null,
-                source = new { sourceLogId = $"{prefix}{eventId:N}", testItemFilePath = (string?)null, logDataFilePath = (string?)null }
+                }
             };
             var watch = Stopwatch.StartNew();
             using var response = await http.PostAsJsonAsync("/production-results", payload, token);

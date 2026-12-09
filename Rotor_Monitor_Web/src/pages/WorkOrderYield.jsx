@@ -13,6 +13,7 @@ const processes = [
 ]
 const quantity = new Intl.NumberFormat()
 const percent = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
+const cycleTime = new Intl.NumberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
 const formatQty = count => count == null ? '—' : quantity.format(count)
 
 function MachineBreakdown({ result, workOrder, processType }) {
@@ -32,7 +33,8 @@ function MachineBreakdown({ result, workOrder, processType }) {
     {passOnly && <p>Archived records retain PASS counts by machine. Total Test, Material Fail and TEST FAIL counts are unavailable.</p>}
     <div className="wo-yield-machine-list">
       <div className="wo-yield-machine-columns"><span>Machine</span><span>Group</span><span>Total Test</span>
-        <span>PASS</span><span>Material Fail</span><span>TEST FAIL</span><span>Yield</span><span>Details</span></div>
+        <span>PASS</span><span>Material Fail</span><span>TEST FAIL</span><span>Avg. Cycle Time</span>
+        <span>Yield</span><span>Details</span></div>
       {machines.map(machine => {
       const yieldRate = machine.inputQty > 0 ? machine.passQty / machine.inputQty * 100 : null
       return <article className="wo-yield-machine-row" key={machine.machineId}>
@@ -46,6 +48,8 @@ function MachineBreakdown({ result, workOrder, processType }) {
         <strong data-label="PASS" className="wo-yield-pass">{formatQty(machine.passQty)}</strong>
         <strong data-label="Material Fail" className="wo-yield-fail">{formatQty(machine.failQty)}</strong>
         <strong data-label="TEST FAIL" className="wo-yield-test-fail">{formatQty(machine.testFailQty)}</strong>
+        <span data-label="Avg. Cycle Time">{machine.averageCycleTimeSeconds == null
+          ? '—' : `${cycleTime.format(machine.averageCycleTimeSeconds)} sec`}</span>
         <strong data-label="Yield" className="wo-yield-machine-rate">
           {yieldRate == null ? '—' : percent.format(yieldRate) + '%'}</strong>
         <a className="wo-yield-machine-details"
@@ -62,6 +66,7 @@ function MachineBreakdown({ result, workOrder, processType }) {
 }
 
 function YieldSummary({ title, result }) {
+  const [selectedPart, setSelectedPart] = useState(null)
   const available = result?.state === 'AVAILABLE'
   const yieldShare = available ? Math.min(Math.max(result.yieldPercent ?? 0, 0), 100) : 0
   const ngYieldShare = available ? Math.min(Math.max(result.ngYieldPercent ?? 0, 0), 100) : 0
@@ -96,10 +101,105 @@ function YieldSummary({ title, result }) {
       <div><Icon name="clock" size={17}/><span>Started<strong>{formatDateTime(result?.startedAt)}</strong></span></div>
       <div><Icon name="clock" size={17}/><span>Latest output<strong>{formatDateTime(result?.latestOutputAt)}</strong></span></div>
     </div>
+    {available && (result.parts?.length ?? 0) > 0 && <div className="wo-yield-summary-parts">
+      <div><span>PARTS IN THIS PROCESS</span><small>{result.parts.length} part{result.parts.length === 1 ? '' : 's'}</small></div>
+      <div className="wo-yield-part-buttons">
+        {result.parts.map(part => <button type="button" key={part.partNo}
+          onClick={() => setSelectedPart(part)}><i/><span><strong>{part.partNo}</strong>
+            <small>{part.partName || 'Part name not available'}</small>
+            <span className="wo-yield-part-mes"><small>MES SENT</small>
+              <b>{formatQty(part.mesSentQty)} pcs</b></span></span>
+          <span className="wo-yield-part-quick-rates">
+            <span><small>Test Yield</small><strong>{percent.format(part.yieldPercent)}%</strong></span>
+            <span><small>Pass Yield</small><strong>{part.ngYieldPercent == null
+              ? '—' : `${percent.format(part.ngYieldPercent)}%`}</strong></span>
+          </span><b aria-hidden="true">›</b></button>)}
+      </div>
+    </div>}
+    {available && !(result.parts?.length ?? 0) && <p className="wo-yield-parts-unavailable">
+      {result.machineData === 'PASS_ONLY'
+        ? 'Part-level yield is unavailable after detailed serial history has been archived.'
+        : 'Part-level yield is unavailable because these results do not contain a Part No.'}</p>}
     {!available && <p>{result?.state === 'ARCHIVED_SERIAL_HISTORY'
       ? 'Archived serial history is needed to count unique pieces across operations.'
       : 'No production results for this process.'}</p>}
+    {selectedPart && <PartYieldModal part={selectedPart} processTitle={title}
+      close={() => setSelectedPart(null)}/>}
   </article>
+}
+
+function PartYieldModal({ part, processTitle, close }) {
+  useEffect(() => {
+    const escape = event => { if (event.key === 'Escape') close() }
+    document.addEventListener('keydown', escape)
+    return () => document.removeEventListener('keydown', escape)
+  }, [close])
+  const testShare = Math.min(Math.max(part.yieldPercent ?? 0, 0), 100)
+  const passShare = Math.min(Math.max(part.ngYieldPercent ?? 0, 0), 100)
+  const mesShare = part.targetQty > 0
+    ? Math.min(Math.max(part.mesSentQty * 100 / part.targetQty, 0), 100) : 0
+  return <div className="wo-yield-modal-backdrop" role="presentation" onMouseDown={event => {
+    if (event.target === event.currentTarget) close()
+  }}>
+    <section className="wo-yield-part-modal" role="dialog" aria-modal="true" aria-labelledby="part-yield-title">
+      <header><div><span>{processTitle.toUpperCase()} · PART YIELD</span>
+        <h2 id="part-yield-title">{part.partNo}</h2><p>{part.partName || 'Part name not available'}</p></div>
+        <button type="button" aria-label="Close part yield details" onClick={close}>×</button></header>
+      <div className="wo-yield-modal-overview">
+        <div className="wo-yield-part-target"><span><small>PRODUCTION PLAN</small>PART TARGET</span>
+          <strong>{part.targetQty == null ? 'Unavailable' : <>{formatQty(part.targetQty)} <small>pcs</small></>}</strong></div>
+        <div className="wo-yield-mes-progress">
+          <div><span><i/>MES successfully sent</span><strong>{formatQty(part.mesSentQty)}
+            {part.targetQty != null && <small> / {formatQty(part.targetQty)} pcs</small>}</strong></div>
+          <div className="wo-yield-mes-track" aria-label={`${percent.format(mesShare)}% sent to MES`}>
+            <i style={{ width: `${mesShare}%` }}/></div>
+          <div className="wo-yield-mes-meta">
+            <span><small>MES GROUP</small>{part.mesGroups?.length
+              ? <span className="wo-yield-mes-groups">{part.mesGroups.map(group => <b key={group}>{group}</b>)}</span>
+              : <em>Not available</em>}</span>
+            <small>{part.targetQty > 0 ? `${percent.format(mesShare)}% of Part Target confirmed by MES`
+              : 'Part Target is required to calculate MES progress'}</small>
+          </div>
+        </div>
+      </div>
+      <div className="wo-yield-modal-rates">
+        <div className="wo-yield-modal-rate-card"><div className="wo-yield-modal-rate"
+          style={{ '--part-share': `${testShare}%` }}><div>
+          <span>Test Yield</span><strong>{percent.format(part.yieldPercent)}%</strong>
+          <small>PASS ÷ Total Test</small></div></div><p>Testing performance</p></div>
+        <div className="wo-yield-modal-rate-card pass"><div className="wo-yield-modal-rate pass"
+          style={{ '--part-share': `${passShare}%` }}><div>
+          <span>Pass Yield</span><strong>{part.ngYieldPercent == null
+            ? '—' : `${percent.format(part.ngYieldPercent)}%`}</strong>
+          <small>Based on Part Target</small></div></div><p>Target performance</p></div>
+      </div>
+      <dl className="wo-yield-modal-metrics">
+        <div><dt>Total Test</dt><dd>{formatQty(part.inputQty)}</dd></div>
+        <div><dt><i className="wo-yield-dot pass"/>PASS</dt><dd>{formatQty(part.passQty)}</dd></div>
+        <div><dt><i className="wo-yield-dot fail"/>Material Fail</dt><dd>{formatQty(part.failQty)}</dd></div>
+        <div><dt><i className="wo-yield-dot test-fail"/>TEST FAIL</dt><dd>{formatQty(part.testFailQty)}</dd></div>
+      </dl>
+      <section className="wo-yield-part-machine-section">
+        <div className="wo-yield-part-machine-heading"><div><span>MACHINE PERFORMANCE</span>
+          <h3>Machines producing this part</h3></div><strong>{part.machines.length}
+            <small>{part.machines.length === 1 ? ' machine' : ' machines'}</small></strong></div>
+        {part.machines.length > 0 ? <div className="wo-yield-part-machine-list">
+          <div className="wo-yield-part-machine-columns"><span>Machine</span><span>Total Test</span>
+            <span>PASS</span><span>Material Fail</span><span>TEST FAIL</span><span>Yield</span></div>
+          {part.machines.map(machine => <article key={machine.machineId}>
+            <div><Icon name="machine" size={17}/><span><strong>{machine.machineName || machine.machineId}</strong>
+              <small>{machine.machineId}</small></span></div>
+            <span data-label="Total Test">{formatQty(machine.inputQty)}</span>
+            <strong data-label="PASS" className="wo-yield-pass">{formatQty(machine.passQty)}</strong>
+            <strong data-label="Material Fail" className="wo-yield-fail">{formatQty(machine.failQty)}</strong>
+            <strong data-label="TEST FAIL" className="wo-yield-test-fail">{formatQty(machine.testFailQty)}</strong>
+            <strong data-label="Yield">{machine.inputQty > 0
+              ? `${percent.format(machine.passQty * 100 / machine.inputQty)}%` : '—'}</strong>
+          </article>)}
+        </div> : <p className="wo-yield-part-machine-empty">No machine data available for this part.</p>}
+      </section>
+    </section>
+  </div>
 }
 
 function ProcessDetails({ title, result, workOrder, processType }) {

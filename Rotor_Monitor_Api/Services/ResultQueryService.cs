@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using RotorMonitor.Api.Contracts;
@@ -96,7 +95,6 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
                 x.Id,
                 x.EventId,
                 x.ProcessType,
-                x.OperationCode,
                 MachineId = x.Machine!.MachineId,
                 MachineName = x.Machine!.MachineName,
                 WorkOrder = x.WorkOrderRecord!.WorkOrderNumber,
@@ -112,22 +110,19 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
                 x.Shift,
                 x.CycleTimeSeconds,
                 x.FailureCode,
-                x.SubProgram,
-                x.SubProgramVersion,
                 x.PartNo,
                 x.PartName
             }).ToListAsync(cancellationToken);
         var hasMore = rows.Count > parameters.PageSize;
         var resultIds = rows.Take(parameters.PageSize).Select(x => x.Id).ToArray();
         var deliveries = await db.Database.SqlQuery<DeliveryStatusRow>($"""
-            SELECT result_id AS "Id", state AS "State", detail AS "Detail"
+            SELECT result_id AS "Id", mes_delivery_state_name(state) AS "State", detail AS "Detail"
             FROM mes_delivery WHERE result_id = ANY({resultIds})
             """).ToDictionaryAsync(x => x.Id, cancellationToken);
         var items = rows.Take(parameters.PageSize).Select(x => new
         {
             x.EventId,
             x.ProcessType,
-            x.OperationCode,
             x.MachineId,
             x.MachineName,
             x.WorkOrder,
@@ -142,8 +137,6 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
             x.Shift,
             x.CycleTimeSeconds,
             x.FailureCode,
-            x.SubProgram,
-            x.SubProgramVersion,
             x.PartNo,
             x.PartName,
             MesStatus = deliveries.GetValueOrDefault(x.Id)?.State,
@@ -220,11 +213,6 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
             var processType = ProductionProcesses.Normalize(parameters.ProcessType);
             query = query.Where(x => x.ProcessType == processType);
         }
-        if (!string.IsNullOrWhiteSpace(parameters.OperationCode))
-        {
-            var operationCode = parameters.OperationCode.Trim().ToUpperInvariant();
-            query = query.Where(x => x.OperationCode == operationCode);
-        }
         if (!string.IsNullOrWhiteSpace(parameters.Shift))
         {
             var shift = parameters.Shift.Trim().ToUpperInvariant();
@@ -243,7 +231,6 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
         x.EventId,
         x.SchemaVersion,
         x.ProcessType,
-        x.OperationCode,
         x.ResultAt,
         SentAt = x.ReceivedAt,
         x.ReceivedAt,
@@ -258,8 +245,8 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
             x.OperatorId,
             MacAddress = x.Machine!.MacAddress
         },
-        production = new { WorkOrder = x.WorkOrderRecord!.WorkOrderNumber, x.SerialNumber, x.PartNo, x.PartName, x.AttemptNo, x.Shift },
-        program = new { x.SubProgram, x.SubProgramVersion },
+        production = new { WorkOrder = x.WorkOrderRecord!.WorkOrderNumber, x.WorkOrderRecord.Model,
+            x.SerialNumber, x.PartNo, x.PartName, x.AttemptNo, x.Shift },
         balanceResult = new
         {
             x.Result,
@@ -284,15 +271,6 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
                 x.BalanceDetails?.RpmRef,
                 x.BalanceDetails?.RpmMax,
                 x.BalanceDetails?.RpmMin)
-        },
-        traceability = new
-        {
-            x.ItemLogId,
-            x.InlineCkbmId,
-            x.KpidCkbmId,
-            jigIds = JsonSerializer.Deserialize<JsonElement>(x.JigIdsJson),
-            x.PointInspection
-        },
-        source = new { x.SourceLogId, x.TestItemFilePath, x.LogDataFilePath }
+        }
     };
 }

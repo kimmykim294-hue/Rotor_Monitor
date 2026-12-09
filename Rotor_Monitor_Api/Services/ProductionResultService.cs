@@ -1,6 +1,5 @@
 using System.Data;
 using System.Diagnostics;
-using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Microsoft.AspNetCore.SignalR;
@@ -26,7 +25,8 @@ public sealed class ProductionResultService(
     IOptions<RetentionOptions> retentionOptions,
     TimeProvider timeProvider,
     PerformanceMetrics performanceMetrics,
-    ILogger<ProductionResultService> logger)
+    ILogger<ProductionResultService> logger,
+    WorkOrderCompletionNotifier? completionNotifier = null)
 {
     private static readonly HashSet<string> ValidResults = ["PASS", "FAIL", "NG"];
     private readonly int _retentionDays = retentionOptions.Value.CompletedWorkOrderDays;
@@ -79,9 +79,6 @@ public sealed class ProductionResultService(
         // Compare and persist the same precision used by PostgreSQL timestamps.
         serverReceivedAt = new DateTimeOffset(serverReceivedAt.UtcTicks / 10 * 10, TimeSpan.Zero);
         var processType = ProductionProcesses.Normalize(request.ProcessType);
-        var operationCode = string.IsNullOrWhiteSpace(request.OperationCode)
-            ? processType
-            : request.OperationCode.Trim().ToUpperInvariant();
         var result = request.BalanceResult.Result.Trim().ToUpperInvariant();
         if (!ValidResults.Contains(result))
             throw new ArgumentException("balanceResult.result must be PASS, FAIL or NG.");
@@ -97,7 +94,7 @@ public sealed class ProductionResultService(
         var duplicate = await db.ProductionResultEvents.AsNoTracking()
             .FirstOrDefaultAsync(x => x.EventId == request.EventId, cancellationToken);
         if (duplicate is not null)
-            return new(request.EventId, true, true, duplicate.AttemptNo, duplicate.ReceivedAt);
+            return await PartTargetProgress.DuplicateAsync(db, duplicate, cancellationToken);
         var machineId = MachineRegistrationService.NormalizeMacAddress(request.Machine.MacAddress)
             ?? throw new ArgumentException("machine.macAddress must be a valid 12-digit MAC address.");
 
@@ -120,7 +117,9 @@ public sealed class ProductionResultService(
             var serialNumber = request.Production.SerialNumber.Trim();
             var receivedAt = serverReceivedAt;
             var lockStarted = Stopwatch.GetTimestamp();
-            await ProductionConcurrency.LockWorkOrderAsync(db, workOrderNo, cancellationToken);
+            await ProductionConcurrency.LockActiveWorkOrderSharedAsync(db, workOrderNo, cancellationToken);
+            await ProductionConcurrency.LockProductionSerialAsync(
+                db, workOrderNo, processType, serialNumber, cancellationToken);
             performanceMetrics.RecordWorkOrderLock((long)Stopwatch.GetElapsedTime(lockStarted).TotalMilliseconds);
             // Serialize incident and production state changes for one machine.
             await db.Database.ExecuteSqlInterpolatedAsync(
@@ -130,45 +129,50 @@ public sealed class ProductionResultService(
             duplicate = await db.ProductionResultEvents.AsNoTracking()
                 .FirstOrDefaultAsync(x => x.EventId == request.EventId, cancellationToken);
             if (duplicate is not null)
-                return new(request.EventId, true, true, duplicate.AttemptNo, duplicate.ReceivedAt);
-            await RejectConflictingSourceAsync(request, machineId, cancellationToken);
+                return await PartTargetProgress.DuplicateAsync(db, duplicate, cancellationToken);
             var registeredMachine = await machineRegistrationService.RegisterFromResultAsync(
                 request.Machine, processType, serverReceivedAt, cancellationToken, request.ResultAt);
 
             var workOrder = await db.WorkOrders.SingleAsync(
                 x => x.WorkOrderNumber == workOrderNo, cancellationToken);
+            await EnsureMachinePlanningFallbackAsync(workOrder, request.Machine.LineName, receivedAt, cancellationToken);
             if ((workOrder.PurgedProcessMask & ProductionProcessValueConverter.ToCode(processType)) != 0)
                 throw new ProductionHistoryExpiredException();
-            var processSummary = await db.WorkOrderProcessSummaries.Include(x => x.WorkOrderRecord).SingleOrDefaultAsync(x =>
-                x.WorkOrderRecord!.WorkOrderNumber == workOrderNo && x.ProcessType == processType &&
-                x.OperationCode == operationCode, cancellationToken);
-            if (processSummary is null)
-            {
-                processSummary = new WorkOrderProcessSummary
-                {
-                    WorkOrderRefId = workOrder.Id,
-                    ProcessType = processType,
-                    OperationCode = operationCode
-                };
-                db.WorkOrderProcessSummaries.Add(processSummary);
-            }
-            else if (processSummary.WorkOrderRefId == 0) processSummary.WorkOrderRefId = workOrder.Id;
+            var processStatus = await db.WorkOrderProcessSummaries.AsNoTracking()
+                .Where(x => x.WorkOrderRefId == workOrder.Id && x.ProcessType == processType)
+                .Select(x => x.Status).SingleOrDefaultAsync(cancellationToken);
+            if (processStatus == "COMPLETED")
+                throw new WorkOrderProcessFullException(workOrderNo, processType);
             var issueCategory = ProductionIssueService.Classify(request);
-            if (processSummary.Status == "ARCHIVED" && issueCategory is null)
+            if (processStatus == "ARCHIVED" && issueCategory is null)
                 issueCategory = "ARCHIVED_LATE_RESULT";
-            var becameCompleted = false;
-
+            var part = string.IsNullOrWhiteSpace(request.Production.PartNo) ? null : PartTargetProgress.Normalize(request.Production.PartNo);
+            int? partTarget = null;
+            if (issueCategory is null && part != null)
+            {
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO work_order_part_targets(work_order_id,part_no,first_result_at)
+                    VALUES ({workOrder.Id},{part},{receivedAt}) ON CONFLICT DO NOTHING
+                    """, cancellationToken);
+                partTarget = await db.Database.SqlQuery<int?>($"""
+                    SELECT plan_qty AS "Value" FROM work_order_part_targets
+                    WHERE work_order_id={workOrder.Id} AND part_no={part}
+                    """).SingleAsync(cancellationToken);
+            }
             var latest = await db.SerialLatestResults.Include(x => x.ProductionResultEvent)
                 .ThenInclude(x => x.Machine).SingleOrDefaultAsync(
-                x => x.ProcessType == processType && x.OperationCode == operationCode &&
+                x => x.ProcessType == processType &&
                     x.WorkOrderRefId == workOrder.Id && x.SerialNumber == serialNumber,
                 cancellationToken);
             var previousPassingResult = latest?.ProductionResultEvent.Result == "PASS"
                 ? new { latest.ProductionResultEvent.ResultAt, MachineId = latest.ProductionResultEvent.Machine!.MachineId }
                 : null;
+            var previousLatestPart = latest?.ProductionResultEvent.PartNo;
+            var previousLatestWasProductionPass = latest?.ProductionResultEvent is
+                { Disposition: "PRODUCTION", Result: "PASS" };
 
             var attemptNo = await db.ProductionResultEvents
-                .Where(x => x.ProcessType == processType && x.OperationCode == operationCode &&
+                .Where(x => x.ProcessType == processType &&
                     x.WorkOrderRecord!.WorkOrderNumber == workOrderNo && x.SerialNumber == serialNumber)
                 .Select(x => (int?)x.AttemptNo)
                 .MaxAsync(cancellationToken) is { } maxAttempt ? maxAttempt + 1 : 1;
@@ -178,7 +182,6 @@ public sealed class ProductionResultService(
                 EventId = request.EventId,
                 SchemaVersion = request.SchemaVersion,
                 ProcessType = processType,
-                OperationCode = operationCode,
                 ResultAt = request.ResultAt,
                 // Retain the database column for compatibility, but its value is now
                 // authoritative server ingress time rather than a machine timestamp.
@@ -196,18 +199,8 @@ public sealed class ProductionResultService(
                 FailureCode = request.BalanceResult.Failure?.Code,
                 FailureMessage = request.BalanceResult.Failure?.Message,
                 FailedStep = request.BalanceResult.Failure?.FailedStep,
-                SubProgram = request.Program?.SubProgram,
-                SubProgramVersion = request.Program?.SubProgramVersion,
                 PartNo = request.Production.PartNo,
                 PartName = request.Production.PartName,
-                ItemLogId = request.Traceability?.ItemLogId,
-                InlineCkbmId = request.Traceability?.InlineCkbmId,
-                KpidCkbmId = request.Traceability?.KpidCkbmId,
-                JigIdsJson = JsonSerializer.Serialize(request.Traceability?.JigIds ?? []),
-                PointInspection = request.Traceability?.PointInspection,
-                SourceLogId = request.Source?.SourceLogId,
-                TestItemFilePath = request.Source?.TestItemFilePath,
-                LogDataFilePath = request.Source?.LogDataFilePath,
                 Shift = shiftResolver.Resolve(request.ResultAt)
             };
             if (processType == ProductionProcesses.ActiveBalance && request.BalanceResult.Measurements is { } measurements)
@@ -238,16 +231,16 @@ public sealed class ProductionResultService(
                     await db.ModelProfileRoutes.AnyAsync(route =>
                         route.ModelProfile!.ModelName == workOrder.Model &&
                         route.ModelProfile.ProcessType == processType &&
-                        route.ModelProfile.IsActive && route.ModelProfile.Status == "CONFIRMED" &&
+                        route.ModelProfile.Status == "CONFIRMED" &&
                         route.IsActive && route.PartNoCondition == entity.PartNo &&
                         route.LineName == entity.LineName && route.SectionName != null &&
                         route.StationName != null, cancellationToken);
                 if (!hasDestination) deliveryState = "WAITING_PROFILE";
             }
             await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO mes_delivery(result_id,wo,process,part,barcode,result,state,received_at,detail)
-                VALUES ({entity.Id},{workOrder.WorkOrderNumber},{processType},{entity.PartNo},{serialNumber},{result},
-                        {deliveryState},{entity.ReceivedAt},{issueCategory})
+                INSERT INTO mes_delivery(result_id,wo,process,result,state,received_at,detail)
+                VALUES ({entity.Id},{workOrder.WorkOrderNumber},{ProductionProcessValueConverter.ToCode(processType)},{ProductionResultValueConverter.ToCode(result)},
+                        mes_delivery_state_code({deliveryState}),{entity.ReceivedAt},{issueCategory})
                 """, cancellationToken);
             if (issueCategory is not null)
             {
@@ -279,23 +272,19 @@ public sealed class ProductionResultService(
                 return new(request.EventId, true, false, attemptNo, receivedAt);
             }
             await hourlySummaryService.RecordAttemptAsync(
-                entity.ResultAt, machineId, workOrderNo, processType, operationCode, result,
+                entity.ResultAt, machineId, workOrderNo, processType, result,
                 entity.CycleTimeSeconds, entity.BalanceDetails?.RpmRef, receivedAt, cancellationToken);
 
-            processSummary.PassAttemptQty += result == "PASS" ? 1 : 0;
-            processSummary.FailAttemptQty += result == "FAIL" ? 1 : 0;
-            processSummary.TestFailAttemptQty += result == "NG" ? 1 : 0;
-            processSummary.FirstResultAt ??= request.ResultAt;
-            if (processSummary.LastResultAt is null || request.ResultAt > processSummary.LastResultAt)
-                processSummary.LastResultAt = request.ResultAt;
-            processSummary.UpdatedAt = receivedAt;
+            var currentPassDelta = 0;
+            var currentFailDelta = 0;
+            var currentTestFailDelta = 0;
             var groupName = "";
             var stationName = "";
             var lineName = request.Machine.LineName?.Trim() ?? "";
             var productionScope = await db.WorkOrderProductionScopes.SingleOrDefaultAsync(x =>
-                x.WorkOrderRecord!.WorkOrderNumber == workOrderNo && x.GroupName == groupName &&
+                x.WorkOrderRefId == workOrder.Id && x.GroupName == groupName &&
                 x.StationName == stationName && x.LineName == lineName &&
-                x.Machine.MachineId == machineId, cancellationToken);
+                x.MachineRefId == registeredMachine.Id, cancellationToken);
             if (productionScope is null)
             {
                 productionScope = new WorkOrderProductionScope
@@ -316,10 +305,6 @@ public sealed class ProductionResultService(
             if (request.ResultAt > productionScope.LastResultAt) productionScope.LastResultAt = request.ResultAt;
             productionScope.ResultCount++;
             productionScope.UpdatedAt = receivedAt;
-            workOrder.FirstResultAt ??= request.ResultAt;
-            if (workOrder.LastResultAt is null || request.ResultAt > workOrder.LastResultAt)
-                workOrder.LastResultAt = request.ResultAt;
-
             var becomesLatest = latest is null ||
                 attemptNo > latest.ProductionResultEvent.AttemptNo ||
                 (attemptNo == latest.ProductionResultEvent.AttemptNo && request.ResultAt >= latest.ProductionResultEvent.ResultAt);
@@ -334,7 +319,6 @@ public sealed class ProductionResultService(
                         previousPassingResult.MachineId,
                         workOrderNo,
                         processType,
-                        operationCode,
                         -1,
                         receivedAt,
                         cancellationToken);
@@ -347,31 +331,36 @@ public sealed class ProductionResultService(
                         WorkOrderRefId = workOrder.Id,
                         SerialNumber = serialNumber,
                         ProcessType = processType,
-                        OperationCode = operationCode
                     };
                     db.SerialLatestResults.Add(latest);
                 }
-                else if (latest.ProductionResultEvent.Result == "PASS") processSummary.CurrentPassQty--;
-                else if (latest.ProductionResultEvent.Result == "FAIL") processSummary.CurrentFailQty--;
-                else if (latest.ProductionResultEvent.Result == "NG") processSummary.CurrentTestFailQty--;
+                else if (latest.ProductionResultEvent.Result == "PASS") currentPassDelta--;
+                else if (latest.ProductionResultEvent.Result == "FAIL") currentFailDelta--;
+                else if (latest.ProductionResultEvent.Result == "NG") currentTestFailDelta--;
 
                 latest!.ProductionResultEventId = entity.Id;
                 if (latest.WorkOrderRefId == 0) latest.WorkOrderRefId = workOrder.Id;
                 latest.ProductionResultEvent = entity;
 
-                if (result == "PASS") processSummary.CurrentPassQty++;
-                else if (result == "FAIL") processSummary.CurrentFailQty++;
-                else processSummary.CurrentTestFailQty++;
+                if (result == "PASS") currentPassDelta++;
+                else if (result == "FAIL") currentFailDelta++;
+                else currentTestFailDelta++;
                 if (result == "PASS")
                 {
                     await hourlySummaryService.AdjustOutputAsync(
-                        request.ResultAt, machineId, workOrderNo, processType, operationCode,
+                        request.ResultAt, machineId, workOrderNo, processType,
                         1, receivedAt, cancellationToken);
                     outputDelta++;
                 }
             }
 
-            workOrder.UpdatedAt = receivedAt;
+            await UpsertProcessSummaryAsync(db, workOrder.Id, processType, result, request.ResultAt,
+                receivedAt, currentPassDelta, currentFailDelta, currentTestFailDelta, cancellationToken);
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE work_orders SET "FirstResultAt"=LEAST(COALESCE("FirstResultAt",{request.ResultAt}),{request.ResultAt}),
+                    "LastResultAt"=GREATEST(COALESCE("LastResultAt",{request.ResultAt}),{request.ResultAt}),
+                    "UpdatedAt"=GREATEST("UpdatedAt",{receivedAt}) WHERE "Id"={workOrder.Id}
+                """, cancellationToken);
 
             await machineActivityTimelineService.TrackFromResultAsync(
                 request.EventId,
@@ -384,7 +373,7 @@ public sealed class ProductionResultService(
             await machineRegistrationService.TrackResultStateAsync(
                 machineId,
                 workOrderNo,
-                request.Program?.SubProgramVersion,
+                null,
                 request.Machine.OperatorId,
                 request.ResultAt,
                 receivedAt,
@@ -400,6 +389,36 @@ public sealed class ProductionResultService(
             await productionIssueService.ConsiderCorrectionAsync(entity, cancellationToken);
 
             await db.SaveChangesAsync(cancellationToken);
+            int? partPass = null;
+            var reached = false;
+            var processCompleted = false;
+            var projectedPartPass = becomesLatest
+                ? await PartTargetProgress.ApplyLatestPassDeltaAsync(db, workOrder.Id, processType,
+                    previousLatestPart, previousLatestWasProductionPass, part, result == "PASS",
+                    receivedAt, cancellationToken)
+                : (int?)null;
+            if (part != null)
+            {
+                partPass = becomesLatest
+                    ? projectedPartPass!.Value
+                    : await PartTargetProgress.CountPassAsync(db, workOrder.Id, processType, part, cancellationToken);
+                if (partTarget is int limit && partPass > limit)
+                    throw new PartTargetFullException(workOrderNo, part, partPass.Value - 1, limit);
+                reached = partTarget is int target && partPass >= target;
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE production_result_events SET part_target_at_accept={partTarget},
+                        part_pass_at_accept={partPass.Value} WHERE "Id"={entity.Id}
+                    """, cancellationToken);
+            }
+            processCompleted = await PartTargetProgress.CompleteProcessWhenCatalogReachedAsync(
+                db, workOrder.Id, processType, receivedAt, _retentionDays, cancellationToken);
+            if (processCompleted && processType == ProductionProcesses.ActiveBalance)
+                await db.WorkOrders.Where(x => x.Id == workOrder.Id && x.Status == "ACTIVE")
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(x => x.Status, "COMPLETED")
+                        .SetProperty(x => x.CompletedAt, receivedAt)
+                        .SetProperty(x => x.PurgeAfter, receivedAt.AddDays(_retentionDays))
+                        .SetProperty(x => x.UpdatedAt, receivedAt), cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             try
             {
@@ -407,7 +426,6 @@ public sealed class ProductionResultService(
                 {
                     request.EventId,
                     processType,
-                    operationCode,
                     machineId,
                     workOrder = workOrderNo,
                     serialNumber,
@@ -424,18 +442,6 @@ public sealed class ProductionResultService(
                     testFailDelta = result == "NG" ? 1 : 0,
                     outputDelta
                 }, CancellationToken.None);
-                if (becameCompleted)
-                {
-                    await dashboardHub.Clients.Group(DashboardHub.ProductionEventsGroup).SendAsync("WorkOrderCompleted", new
-                    {
-                        workOrder = workOrderNo,
-                        processType,
-                        operationCode,
-                        workOrder.TargetQty,
-                        actualQty = processSummary.CurrentPassQty,
-                        processSummary.CompletedAt
-                    }, CancellationToken.None);
-                }
             }
             catch (Exception exception)
             {
@@ -443,7 +449,16 @@ public sealed class ProductionResultService(
                     "Production result {EventId} was saved but realtime notification failed.",
                     request.EventId);
             }
-            return new(request.EventId, true, false, attemptNo, receivedAt);
+            if (processCompleted)
+            {
+                var actualQty = await db.WorkOrderProcessSummaries.AsNoTracking()
+                    .Where(x => x.WorkOrderRefId == workOrder.Id && x.ProcessType == processType)
+                    .Select(x => x.CurrentPassQty).SingleAsync(CancellationToken.None);
+                if (completionNotifier is not null)
+                    await completionNotifier.NotifyAsync(workOrderNo, processType, actualQty, receivedAt);
+            }
+            return new(request.EventId, true, false, attemptNo, receivedAt,
+                reached ? "PART_TARGET_REACHED" : "ACCEPTED", workOrderNo, part, partPass, partTarget);
         }
         catch (DbUpdateException exception) when (IsUniqueViolation(exception))
         {
@@ -452,24 +467,61 @@ public sealed class ProductionResultService(
             var existing = await db.ProductionResultEvents.AsNoTracking()
                 .FirstOrDefaultAsync(x => x.EventId == request.EventId, cancellationToken);
             if (existing is not null)
-                return new(request.EventId, true, true, existing.AttemptNo, existing.ReceivedAt);
-            await RejectConflictingSourceAsync(request, machineId, cancellationToken);
+                return await PartTargetProgress.DuplicateAsync(db, existing, cancellationToken);
             throw;
         }
     }
 
-    private async Task RejectConflictingSourceAsync(
-        ProductionResultRequest request,
-        string machineId,
-        CancellationToken cancellationToken)
+    private async Task EnsureMachinePlanningFallbackAsync(WorkOrder workOrder, string? lineCode,
+        DateTimeOffset receivedAt, CancellationToken token)
     {
-        if (request.Source?.SourceLogId is not { } sourceLogId) return;
-        if (await db.ProductionResultEvents.AsNoTracking().AnyAsync(x =>
-            x.Machine!.MachineId == machineId && x.SourceLogId == sourceLogId && x.EventId != request.EventId,
-            cancellationToken))
-            throw new SourceLogConflictException();
+        var line = lineCode?.Trim() ?? "";
+        if (!(line.StartsWith("AMF", StringComparison.OrdinalIgnoreCase) ||
+              line.StartsWith("AHF", StringComparison.OrdinalIgnoreCase) ||
+              line.StartsWith("STF", StringComparison.OrdinalIgnoreCase))) return;
+        // SourceScheduleId from Planning is positive. A negative WorkOrder Id is stable,
+        // unique and cannot collide with a real Planning schedule. The WO unique index is
+        // the final idempotency guard when several machines report the same WO concurrently.
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO planning_schedules
+                ("SourceScheduleId","ScheduleNo","SourceType","WorkOrderRefId","WorkOrderNumber","Model",
+                 "TargetQtySnapshot","LineCode","MesTargetDate","MesStartDate","SourceUpdatedAt","LastSyncedAt",
+                 "PreparationStatus","PartTargetsReady","ModelProfileFound","ProfileRouteReady",
+                 "ReadyForProduction","ReadyForMesDelivery","AttemptCount")
+            VALUES ({-workOrder.Id},{"MACHINE_FALLBACK"},{"MACHINE_FALLBACK"},{workOrder.Id},
+                {workOrder.WorkOrderNumber},{workOrder.Model},{workOrder.TargetQty},{line},{receivedAt},{receivedAt},
+                {receivedAt},{receivedAt},{"DISCOVERED"},false,false,false,false,false,0)
+            ON CONFLICT ("WorkOrderNumber") DO NOTHING
+            """, token);
     }
 
     private static bool IsUniqueViolation(DbUpdateException exception) =>
         exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation };
+
+    private static Task<int> UpsertProcessSummaryAsync(RotorMonitorDbContext db, long workOrderId, string process,
+        string result, DateTimeOffset resultAt, DateTimeOffset updatedAt, int passDelta, int failDelta, int ngDelta,
+        CancellationToken token)
+    {
+        var processCode = ProductionProcessValueConverter.ToCode(process);
+        var passAttempt = result == "PASS" ? 1 : 0;
+        var failAttempt = result == "FAIL" ? 1 : 0;
+        var ngAttempt = result == "NG" ? 1 : 0;
+        return db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO work_order_process_summaries
+                ("WorkOrderRefId","ProcessType","CurrentPassQty","CurrentFailQty","CurrentTestFailQty",
+                 "PassAttemptQty","FailAttemptQty","TestFailAttemptQty","Status","FirstResultAt","LastResultAt","UpdatedAt")
+            VALUES ({workOrderId},{processCode},{Math.Max(0, passDelta)},{Math.Max(0, failDelta)},{Math.Max(0, ngDelta)},
+                    {passAttempt},{failAttempt},{ngAttempt},1,{resultAt},{resultAt},{updatedAt})
+            ON CONFLICT ("WorkOrderRefId","ProcessType") DO UPDATE SET
+                "CurrentPassQty"=GREATEST(0,work_order_process_summaries."CurrentPassQty"+{passDelta}),
+                "CurrentFailQty"=GREATEST(0,work_order_process_summaries."CurrentFailQty"+{failDelta}),
+                "CurrentTestFailQty"=GREATEST(0,work_order_process_summaries."CurrentTestFailQty"+{ngDelta}),
+                "PassAttemptQty"=work_order_process_summaries."PassAttemptQty"+{passAttempt},
+                "FailAttemptQty"=work_order_process_summaries."FailAttemptQty"+{failAttempt},
+                "TestFailAttemptQty"=work_order_process_summaries."TestFailAttemptQty"+{ngAttempt},
+                "FirstResultAt"=LEAST(COALESCE(work_order_process_summaries."FirstResultAt",{resultAt}),{resultAt}),
+                "LastResultAt"=GREATEST(COALESCE(work_order_process_summaries."LastResultAt",{resultAt}),{resultAt}),
+                "UpdatedAt"=GREATEST(work_order_process_summaries."UpdatedAt",{updatedAt})
+            """, token);
+    }
 }

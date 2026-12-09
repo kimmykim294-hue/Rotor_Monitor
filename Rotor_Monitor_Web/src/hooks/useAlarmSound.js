@@ -40,43 +40,40 @@ function playCalculate(context) {
   })
 }
 
-export function useAlarmSound(machineStates, processType, calculateEnabled = false) {
+export function useAlarmSound(machineStates, processType, enabled = false) {
   const contextRef = useRef(null)
   const previousStatuses = useRef({})
   const pendingSound = useRef(null)
-  const calculateEnabledRef = useRef(calculateEnabled)
-
   useEffect(() => {
-    calculateEnabledRef.current = calculateEnabled
-  }, [calculateEnabled])
-
-  useEffect(() => {
+    if (!enabled) return
+    let active = true
     const unlockAudio = async () => {
       const AudioContext = window.AudioContext || window.webkitAudioContext
       if (!AudioContext) return
       contextRef.current ??= new AudioContext()
-      if (contextRef.current.state === 'suspended') await contextRef.current.resume()
-      if (pendingSound.current && contextRef.current.state === 'running') {
+      const context = contextRef.current
+      if (context.state === 'suspended') {
+        try { await context.resume() } catch { return }
+      }
+      if (active && pendingSound.current && context.state === 'running') {
         const sound = pendingSound.current
         pendingSound.current = null
-        if (sound === 'alarm') playAlarm(contextRef.current)
-        else if (sound === 'calculate' && calculateEnabledRef.current) playCalculate(contextRef.current)
+        if (sound === 'alarm') playAlarm(context)
+        else playCalculate(context)
       }
     }
 
     window.addEventListener('pointerdown', unlockAudio, { passive: true })
     window.addEventListener('keydown', unlockAudio)
     return () => {
+      active = false
+      pendingSound.current = null
       window.removeEventListener('pointerdown', unlockAudio)
       window.removeEventListener('keydown', unlockAudio)
       contextRef.current?.close()
       contextRef.current = null
     }
-  }, [])
-
-  useEffect(() => {
-    if (!calculateEnabled && pendingSound.current === 'calculate') pendingSound.current = null
-  }, [calculateEnabled])
+  }, [enabled])
 
   useEffect(() => {
     let sound = null
@@ -87,9 +84,9 @@ export function useAlarmSound(machineStates, processType, calculateEnabled = fal
       const status = String(state.status || '').toUpperCase()
       const previous = previousStatuses.current[state.machineId]
       nextStatuses[state.machineId] = status
-      if (state.processType !== processType) return
+      if (!enabled || state.processType !== processType) return
       if (alarmStatuses.has(status) && !alarmStatuses.has(previous)) sound = 'alarm'
-      else if (!sound && calculateEnabled && status === 'CALCULATE' && previous !== 'CALCULATE')
+      else if (!sound && status === 'CALCULATE' && previous !== 'CALCULATE')
         sound = 'calculate'
     })
     previousStatuses.current = nextStatuses
@@ -103,5 +100,5 @@ export function useAlarmSound(machineStates, processType, calculateEnabled = fal
       // An alarm always takes priority if both statuses arrive before audio is unlocked.
       if (sound === 'alarm' || !pendingSound.current) pendingSound.current = sound
     }
-  }, [machineStates, processType, calculateEnabled])
+  }, [machineStates, processType, enabled])
 }

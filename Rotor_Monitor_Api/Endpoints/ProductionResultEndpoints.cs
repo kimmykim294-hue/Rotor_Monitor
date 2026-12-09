@@ -44,7 +44,17 @@ public static class ProductionResultEndpoints
     {
         var error = ProductionResultRequestValidator.Validate(request);
         if (error is not null) return Results.BadRequest(new { error });
-        return Results.Accepted(value: await service.AcceptAsync(request, cancellationToken));
+        try { return Results.Accepted(value: await service.AcceptAsync(request, cancellationToken)); }
+        catch (PartTargetFullException ex)
+        {
+            return Results.Conflict(new { request.EventId, accepted = false, code = "PART_TARGET_FULL",
+                error = ex.Message, ex.WorkOrder, ex.PartNo, ex.PassQty, ex.TargetQty });
+        }
+        catch (WorkOrderProcessFullException ex)
+        {
+            return Results.Conflict(new { request.EventId, accepted = false, code = "WORK_ORDER_FULL",
+                error = ex.Message, ex.WorkOrder, ex.ProcessType });
+        }
     }
 
     private static async Task<IResult> AcceptBatchAsync([FromBody] BatchProductionResultRequest request,
@@ -89,7 +99,7 @@ public static class ProductionResultEndpoints
                     responses[index] = new BatchProductionResultItemResponse(
                         index, accepted.EventId, accepted.Accepted, accepted.Duplicate,
                         accepted.AttemptNo, accepted.ReceivedAt, StatusCodes.Status202Accepted,
-                        false, null);
+                        false, null, accepted.Code, accepted.WorkOrder, accepted.PartNo, accepted.PassQty, accepted.TargetQty);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {
@@ -117,8 +127,10 @@ public static class ProductionResultEndpoints
     private static BatchProductionResultItemResponse FromException(
         int index, Guid eventId, Exception exception) => exception switch
     {
-        SourceLogConflictException => Failed(index, eventId, StatusCodes.Status409Conflict,
-            false, exception.Message),
+        PartTargetFullException full => new(index, eventId, false, false, null, null, 409, false, full.Message,
+            "PART_TARGET_FULL", full.WorkOrder, full.PartNo, full.PassQty, full.TargetQty),
+        WorkOrderProcessFullException full => new(index, eventId, false, false, null, null, 409, false, full.Message,
+            "WORK_ORDER_FULL", full.WorkOrder),
         ProductionBusyException => Failed(index, eventId, StatusCodes.Status503ServiceUnavailable,
             true, exception.Message),
         ExternalWorkOrderException => Failed(index, eventId, StatusCodes.Status502BadGateway,

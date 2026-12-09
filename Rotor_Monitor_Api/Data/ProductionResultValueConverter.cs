@@ -6,7 +6,7 @@ namespace RotorMonitor.Api.Data;
 public sealed class ProductionResultValueConverter() : ValueConverter<string, short>(
     value => ToCode(value), value => FromCode(value))
 {
-    private static short ToCode(string value) => value switch
+    internal static short ToCode(string value) => value switch
     {
         "PASS" => 1,
         "FAIL" => 2,

@@ -29,6 +29,7 @@ public static class ServiceCollectionExtensions
                 Description = "Paste the access token returned by /auth/login. Do not include 'Bearer '."
             });
             options.OperationFilter<BearerSecurityOperationFilter>();
+            options.SchemaFilter<ProductionResultSchemaFilter>();
         });
         services.AddSignalR();
         services.AddSingleton<RotorMonitor.Api.Realtime.OverviewSubscriptions>();
@@ -97,6 +98,28 @@ public static class ServiceCollectionExtensions
             .Validate(x => x.DashboardPermitLimit is >= 1 and <= 1000, "DashboardPermitLimit must be 1-1000.")
             .Validate(x => x.DashboardQueueLimit is >= 0 and <= 5000, "DashboardQueueLimit must be 0-5000.")
             .ValidateOnStart();
+        services.AddOptions<DatabaseMonitoringOptions>()
+            .Bind(configuration.GetSection(DatabaseMonitoringOptions.SectionName))
+            .Validate(x => x.DatabaseSizeWarningGb > 0 && x.DeadTupleRatioWarningPercent is >= 1 and <= 100 &&
+                x.MesQueueOldestWarningMinutes > 0 && x.TargetPendingWarningMinutes > 0 &&
+                x.RetentionOverdueWarningMinutes > 0 && x.CheckIntervalMinutes is >= 1 and <= 60,
+                "Invalid database monitoring thresholds.")
+            .ValidateOnStart();
+        services.AddOptions<PlanningOptions>()
+            .Bind(configuration.GetSection(PlanningOptions.SectionName))
+            .Validate(x => Uri.TryCreate(x.BaseUrl, UriKind.Absolute, out _) &&
+                x.PageSize is >= 1 and <= 500 && x.MaximumPagesPerRun is >= 1 and <= 1000 &&
+                x.MaximumSchedulesPerRun is >= 1 and <= 100000 && x.RequestTimeoutSeconds is >= 5 and <= 120 &&
+                x.FullSyncHour is >= 0 and <= 23 && x.RetryMinutes is >= 1 and <= 1440 &&
+                x.PreparationBatchSize is >= 1 and <= 500 && x.PreparationParallelism is >= 1 and <= 16,
+                "Invalid planning synchronization settings.")
+            .ValidateOnStart();
+        services.AddOptions<JobControlOptions>()
+            .Bind(configuration.GetSection(JobControlOptions.SectionName))
+            .Validate(x => x.MesDeliveryParallelism is >= 1 and <= 32 && x.MesDeliveryBatchSize is >= 1 and <= 256 &&
+                x.MesRetryBaseSeconds is >= 5 and <= 3600 && x.MesRetryMaximumMinutes is >= 1 and <= 1440 &&
+                x.StaleHeartbeatMinutes is >= 2 and <= 120, "Invalid job-control settings.")
+            .ValidateOnStart();
         services.AddMemoryCache();
         var configuredKeyRingPath = configuration["DataProtection:KeyRingPath"];
         var keyRingPath = string.IsNullOrWhiteSpace(configuredKeyRingPath)
@@ -143,6 +166,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton(TimeProvider.System);
         services.AddScoped<ShiftResolver>();
         services.AddScoped<ProductionResultService>();
+        services.AddScoped<WorkOrderCompletionNotifier>();
         services.AddScoped<WorkOrderService>();
         services.AddScoped<WorkOrderAutoProvisionService>();
         services.AddScoped<MachineRegistrationService>();
@@ -150,18 +174,23 @@ public static class ServiceCollectionExtensions
         services.AddScoped<MachineProductionHistoryService>();
         services.AddScoped<MachineActivityTimelineService>();
         services.AddScoped<ResultQueryService>();
+        services.AddHttpContextAccessor();
         services.AddScoped<DashboardQueryService>();
         services.AddScoped<ProductionHourlySummaryService>();
         services.AddScoped<ProductionIssueService>();
         services.AddScoped<RetentionMaintenanceService>();
+        services.AddScoped<DatabaseDiagnosticsService>();
+        services.AddHostedService<DatabaseMonitoringWorker>();
         services.AddScoped<MesArchiveService>();
         services.AddScoped<ModelProfileService>();
         services.AddScoped<MesSessionStore>();
-        services.AddScoped<MesProductionSyncService>();
-        services.AddSingleton<MesProductionSyncTrigger>();
+        services.AddScoped<PlanningPreparationService>();
+        services.AddScoped<PlanningSyncService>();
+        services.AddSingleton<SystemJobMonitor>();
+        services.AddHostedService<PlanningSyncWorker>();
+        services.AddHostedService<PlanningPreparationWorker>();
         services.AddHostedService<RetentionWorker>();
         services.AddHostedService<ProductionIssueWorker>();
-        services.AddHostedService<MesProductionSyncWorker>();
         services.AddHostedService<MesDeliveryWorker>();
         services.AddHostedService<WorkOrderGroupBackfillWorker>();
         services.AddHttpClient<ExternalWorkOrderClient>((provider, client) =>
@@ -183,6 +212,13 @@ public static class ServiceCollectionExtensions
             client.BaseAddress = new Uri(options.DataBaseUrl, UriKind.Absolute);
             client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
             client.MaxResponseContentBufferSize = options.MaximumResponseMegabytes * 1024L * 1024L;
+        });
+        services.AddHttpClient<PlanningApiClient>((provider, client) =>
+        {
+            var options = provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<PlanningOptions>>().Value;
+            client.BaseAddress = new Uri(options.BaseUrl, UriKind.Absolute);
+            client.Timeout = TimeSpan.FromSeconds(options.RequestTimeoutSeconds);
+            client.MaxResponseContentBufferSize = 20 * 1024 * 1024;
         });
         services.AddHttpClient("AuthApi", client =>
         {

@@ -503,13 +503,10 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .HasColumnType("character varying(100)");
 
                     b.Property<short?>("ProcessType")
-                        .HasMaxLength(50)
                         .HasColumnType("smallint");
 
-                    b.Property<string>("Status")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
+                    b.Property<short>("Status")
+                        .HasColumnType("smallint");
 
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
@@ -599,9 +596,6 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
-                    b.Property<bool>("IsActive")
-                        .HasColumnType("boolean");
-
                     b.Property<string>("ModelDescription")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
@@ -615,29 +609,34 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("smallint");
 
-                    b.Property<string>("SourceType")
-                        .IsRequired()
-                        .HasMaxLength(30)
-                        .HasColumnType("character varying(30)");
+                    b.Property<short>("SourceType")
+                        .HasColumnType("smallint");
 
-                    b.Property<string>("SourceWorkOrder")
+                    b.Property<string>("SourceWorkOrderFallback")
                         .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("SourceWorkOrder");
 
-                    b.Property<string>("Status")
-                        .IsRequired()
-                        .HasMaxLength(30)
-                        .HasColumnType("character varying(30)");
+                    b.Property<long?>("SourceWorkOrderId")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("bigint")
+                        .HasColumnName("source_work_order_id");
+
+                    b.Property<short>("Status")
+                        .HasColumnType("smallint");
 
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
 
+                    b.HasIndex("SourceWorkOrderId")
+                        .HasDatabaseName("ix_model_profiles_source_work_order");
+
+                    b.HasIndex("Status");
+
                     b.HasIndex("ModelName", "ProcessType")
                         .IsUnique();
-
-                    b.HasIndex("Status", "IsActive");
 
                     b.ToTable("model_profiles", (string)null);
                 });
@@ -650,25 +649,24 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
-                    b.Property<string>("GroupName")
-                        .IsRequired()
+                    b.Property<string>("GroupNameFallback")
                         .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("GroupName");
 
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean");
 
-                    b.Property<long>("ModelProfileId")
-                        .HasColumnType("bigint");
-
                     b.Property<string>("LineName")
                         .HasColumnType("text");
 
-                    b.Property<string>("SectionName")
-                        .HasColumnType("text");
+                    b.Property<long?>("MesGroupId")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("bigint")
+                        .HasColumnName("mes_group_id");
 
-                    b.Property<string>("StationName")
-                        .HasColumnType("text");
+                    b.Property<long>("ModelProfileId")
+                        .HasColumnType("bigint");
 
                     b.Property<string>("PartNameCondition")
                         .HasMaxLength(300)
@@ -686,16 +684,140 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .HasMaxLength(300)
                         .HasColumnType("character varying(300)");
 
+                    b.Property<string>("SectionName")
+                        .HasColumnType("text");
+
+                    b.Property<string>("StationName")
+                        .HasColumnType("text");
+
                     b.Property<int?>("StepSequence")
                         .HasColumnType("integer");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("ModelProfileId", "GroupName", "RouteCode", "LineName", "PartNoCondition")
+                    b.HasIndex("MesGroupId")
+                        .HasDatabaseName("ix_model_profile_routes_mes_group");
+
+                    b.HasIndex("ModelProfileId", "GroupNameFallback", "RouteCode", "LineName", "PartNoCondition")
                         .IsUnique()
-                        .HasDatabaseName("ux_rotor_part_route");
+                        .HasDatabaseName("ux_rotor_part_route")
+                        .HasFilter("mes_group_id IS NULL");
+
+                    b.HasIndex("ModelProfileId", "MesGroupId", "RouteCode", "LineName", "PartNoCondition")
+                        .IsUnique()
+                        .HasDatabaseName("ux_rotor_part_route_group_id")
+                        .HasFilter("mes_group_id IS NOT NULL");
 
                     b.ToTable("model_profile_routes", (string)null);
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.PlanningSchedule", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<int>("AttemptCount")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTimeOffset>("LastSyncedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LineCode")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTimeOffset?>("MesStartDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("MesTargetDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Model")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<bool>("ModelProfileFound")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("NextRetryAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("PartTargetsReady")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("PreparationStatus")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<DateTimeOffset?>("PreparedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("ProfileRouteReady")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("ReadyForMesDelivery")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("ReadyForProduction")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("RouteCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("ScheduleNo")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<long>("SourceScheduleId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("SourceType")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<DateTimeOffset>("SourceUpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("TargetQtySnapshot")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("WorkOrderNumber")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<long?>("WorkOrderRefId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SourceScheduleId")
+                        .IsUnique();
+
+                    b.HasIndex("WorkOrderNumber")
+                        .IsUnique();
+
+                    b.HasIndex("WorkOrderRefId")
+                        .IsUnique();
+
+                    b.HasIndex("MesTargetDate", "LineCode");
+
+                    b.HasIndex("PreparationStatus", "NextRetryAt");
+
+                    b.ToTable("planning_schedules", (string)null);
                 });
 
             modelBuilder.Entity("RotorMonitor.Api.Domain.ProductionDailySummary", b =>
@@ -718,10 +840,6 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     b.Property<long>("MachineRefId")
                         .HasColumnType("bigint");
-
-                    b.Property<string>("OperationCode")
-                        .IsRequired()
-                        .HasColumnType("text");
 
                     b.Property<int>("Output")
                         .HasColumnType("integer");
@@ -759,7 +877,7 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     b.HasIndex("MachineRefId", "WorkOrderRefId", "ProductionDate");
 
-                    b.HasIndex("ProductionDate", "MachineRefId", "WorkOrderRefId", "ProcessType", "OperationCode")
+                    b.HasIndex("ProductionDate", "MachineRefId", "WorkOrderRefId", "ProcessType")
                         .IsUnique();
 
                     b.ToTable("production_daily_summaries", (string)null);
@@ -788,10 +906,6 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     b.Property<long>("MachineRefId")
                         .HasColumnType("bigint");
-
-                    b.Property<string>("OperationCode")
-                        .IsRequired()
-                        .HasColumnType("text");
 
                     b.Property<int>("Output")
                         .HasColumnType("integer");
@@ -828,7 +942,7 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     b.HasIndex("MachineRefId", "WorkOrderRefId", "BucketStart");
 
-                    b.HasIndex("BucketStart", "MachineRefId", "WorkOrderRefId", "ProcessType", "OperationCode")
+                    b.HasIndex("BucketStart", "MachineRefId", "WorkOrderRefId", "ProcessType")
                         .IsUnique();
 
                     b.ToTable("production_hourly_summaries", (string)null);
@@ -1048,31 +1162,11 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<string>("GroupName")
                         .HasColumnType("text");
 
-                    b.Property<string>("InlineCkbmId")
-                        .HasColumnType("text");
-
-                    b.Property<string>("ItemLogId")
-                        .HasColumnType("text");
-
-                    b.Property<string>("JigIdsJson")
-                        .IsRequired()
-                        .HasColumnType("jsonb");
-
-                    b.Property<string>("KpidCkbmId")
-                        .HasColumnType("text");
-
                     b.Property<string>("LineName")
-                        .HasColumnType("text");
-
-                    b.Property<string>("LogDataFilePath")
                         .HasColumnType("text");
 
                     b.Property<long>("MachineRefId")
                         .HasColumnType("bigint");
-
-                    b.Property<string>("OperationCode")
-                        .IsRequired()
-                        .HasColumnType("text");
 
                     b.Property<string>("OperatorId")
                         .HasColumnType("text");
@@ -1084,9 +1178,6 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<string>("PartNo")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
-
-                    b.Property<string>("PointInspection")
-                        .HasColumnType("text");
 
                     b.Property<short>("ProcessType")
                         .HasColumnType("smallint");
@@ -1110,19 +1201,7 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<short>("Shift")
                         .HasColumnType("smallint");
 
-                    b.Property<string>("SourceLogId")
-                        .HasColumnType("text");
-
                     b.Property<string>("StationName")
-                        .HasColumnType("text");
-
-                    b.Property<string>("SubProgram")
-                        .HasColumnType("text");
-
-                    b.Property<string>("SubProgramVersion")
-                        .HasColumnType("text");
-
-                    b.Property<string>("TestItemFilePath")
                         .HasColumnType("text");
 
                     b.Property<long>("WorkOrderRefId")
@@ -1133,30 +1212,33 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.HasIndex("EventId")
                         .IsUnique();
 
-                    b.HasIndex("ResultAt");
-
                     b.HasIndex("SerialNumber");
 
                     b.HasIndex("Disposition", "ReceivedAt");
 
-                    b.HasIndex("MachineRefId", "SourceLogId")
-                        .IsUnique()
-                        .HasFilter("\"SourceLogId\" IS NOT NULL");
+                    b.HasIndex("ProcessType", "ResultAt")
+                        .HasFilter("\"Disposition\" = 1");
 
-                    b.HasIndex("ProcessType", "ResultAt");
+                    b.HasIndex("Result", "ResultAt")
+                        .HasFilter("\"Disposition\" = 1");
 
-                    b.HasIndex("Result", "ResultAt");
-
-                    b.HasIndex("Shift", "ResultAt");
+                    b.HasIndex("Shift", "ResultAt")
+                        .HasFilter("\"Disposition\" = 1");
 
                     b.HasIndex("WorkOrderRefId", "ResultAt");
 
-                    b.HasIndex("MachineRefId", "ResultAt", "Id");
+                    b.HasIndex("Disposition", "ResultAt", "Id")
+                        .HasDatabaseName("ix_production_results_page")
+                        .HasFilter("\"Disposition\" = 1");
 
-                    b.HasIndex("WorkOrderRefId", "ProcessType", "ResultAt", "Id");
+                    b.HasIndex("MachineRefId", "ResultAt", "Id")
+                        .HasFilter("\"Disposition\" = 1");
 
-                    b.HasIndex("ProcessType", "OperationCode", "WorkOrderRefId", "SerialNumber", "AttemptNo")
+                    b.HasIndex("ProcessType", "WorkOrderRefId", "SerialNumber", "AttemptNo")
                         .IsUnique();
+
+                    b.HasIndex("WorkOrderRefId", "ProcessType", "ResultAt", "Id")
+                        .HasFilter("\"Disposition\" = 1");
 
                     b.ToTable("production_result_events", (string)null);
                 });
@@ -1168,10 +1250,6 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .HasColumnType("bigint");
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
-
-                    b.Property<string>("OperationCode")
-                        .IsRequired()
-                        .HasColumnType("text");
 
                     b.Property<short>("ProcessType")
                         .HasColumnType("smallint");
@@ -1190,9 +1268,9 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     b.HasIndex("ProductionResultEventId");
 
-                    b.HasIndex("WorkOrderRefId", "ProcessType", "OperationCode");
+                    b.HasIndex("WorkOrderRefId");
 
-                    b.HasIndex("ProcessType", "OperationCode", "WorkOrderRefId", "SerialNumber")
+                    b.HasIndex("ProcessType", "WorkOrderRefId", "SerialNumber")
                         .IsUnique();
 
                     b.ToTable("serial_latest_results", (string)null);
@@ -1363,24 +1441,6 @@ namespace Rotor_Monitor_Api.Data.Migrations
                     b.Property<DateTimeOffset?>("LastResultAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("MesGroupName")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<int?>("MesPassQty")
-                        .HasColumnType("integer");
-
-                    b.Property<string>("MesSyncError")
-                        .HasMaxLength(1000)
-                        .HasColumnType("character varying(1000)");
-
-                    b.Property<DateTimeOffset?>("MesSyncedAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("OperationCode")
-                        .IsRequired()
-                        .HasColumnType("text");
-
                     b.Property<int>("PassAttemptQty")
                         .HasColumnType("integer");
 
@@ -1410,7 +1470,7 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
                     b.HasIndex("Status", "PurgeAfter");
 
-                    b.HasIndex("WorkOrderRefId", "ProcessType", "OperationCode")
+                    b.HasIndex("WorkOrderRefId", "ProcessType")
                         .IsUnique();
 
                     b.ToTable("work_order_process_summaries", (string)null);
@@ -1586,15 +1646,44 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("RotorMonitor.Api.Domain.ModelProfile", b =>
+                {
+                    b.HasOne("RotorMonitor.Api.Domain.WorkOrder", "SourceOrder")
+                        .WithMany()
+                        .HasForeignKey("SourceWorkOrderId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("model_profiles_source_work_order_id_fkey");
+
+                    b.Navigation("SourceOrder");
+                });
+
             modelBuilder.Entity("RotorMonitor.Api.Domain.ModelProfileRoute", b =>
                 {
+                    b.HasOne("RotorMonitor.Api.Domain.MesGroupCatalog", "MesGroup")
+                        .WithMany()
+                        .HasForeignKey("MesGroupId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("model_profile_routes_mes_group_id_fkey");
+
                     b.HasOne("RotorMonitor.Api.Domain.ModelProfile", "ModelProfile")
                         .WithMany("Routes")
                         .HasForeignKey("ModelProfileId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.Navigation("MesGroup");
+
                     b.Navigation("ModelProfile");
+                });
+
+            modelBuilder.Entity("RotorMonitor.Api.Domain.PlanningSchedule", b =>
+                {
+                    b.HasOne("RotorMonitor.Api.Domain.WorkOrder", "WorkOrderRecord")
+                        .WithMany()
+                        .HasForeignKey("WorkOrderRefId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("WorkOrderRecord");
                 });
 
             modelBuilder.Entity("RotorMonitor.Api.Domain.ProductionDailySummary", b =>

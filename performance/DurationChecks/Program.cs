@@ -42,7 +42,11 @@ await using(var setup=new NpgsqlCommand("""
 await using var db=new RotorMonitorDbContext(new DbContextOptionsBuilder<RotorMonitorDbContext>().UseNpgsql(connection).Options);
 var now=new DateTimeOffset(2026,11,12,5,0,0,TimeSpan.Zero);
 for(var i=0;i<7;i++)db.Machines.Add(new Machine{MachineId=$"M{i}",MachineName=$"Machine {i}",ProcessType=ProductionProcesses.ActiveBalance,CreatedAt=now,UpdatedAt=now,FirstSeenAt=now,LastSeenAt=now});
+foreach(var number in new[]{"A","B","REJECTED","CORRECTED","METRIC"})
+    db.WorkOrders.Add(new WorkOrder{WorkOrderNumber=number,Model="TEST",TargetQty=100,CreatedAt=now,UpdatedAt=now});
 await db.SaveChangesAsync();
+var machineRefs=await db.Machines.ToDictionaryAsync(x=>x.MachineId,x=>x.Id);
+var orderRefs=await db.WorkOrders.ToDictionaryAsync(x=>x.WorkOrderNumber,x=>x.Id);
 async Task<JsonElement> Read(int page=1,string view="name",int days=1)=>JsonSerializer.SerializeToElement(await MachineStatusDurations.PageAsync(db,ProductionProcesses.ActiveBalance,days,page,view,now,default));
 void Check(bool ok,string message){if(!ok)throw new Exception(message);Console.WriteLine("PASS: "+message);}
 var empty=await Read();
@@ -71,8 +75,8 @@ first=(await Read()).GetProperty("items")[0];
 Check(Math.Abs(first.GetProperty("values").GetProperty("RUN").GetDouble()-120)<.01,"reconnection creates a new Online interval without filling the offline gap");
 Check((await Read(99)).GetProperty("total").GetInt64()==7,"out-of-range page still returns total for client page correction");
 db.MachineProcessChanges.AddRange(
-    new MachineProcessChange{MachineId="M0",PreviousProcessType=ProductionProcesses.ActiveBalance,ProcessType=ProductionProcesses.AutoInsertMagnetRubber,ChangedAt=now.AddMinutes(-5)},
-    new MachineProcessChange{MachineId="M0",PreviousProcessType=ProductionProcesses.AutoInsertMagnetRubber,ProcessType=ProductionProcesses.ActiveBalance,ChangedAt=now.AddMinutes(-2)});
+    new MachineProcessChange{MachineRefId=machineRefs["M0"],PreviousProcessType=ProductionProcesses.ActiveBalance,ProcessType=ProductionProcesses.AutoInsertMagnetRubber,ChangedAt=now.AddMinutes(-5)},
+    new MachineProcessChange{MachineRefId=machineRefs["M0"],PreviousProcessType=ProductionProcesses.AutoInsertMagnetRubber,ProcessType=ProductionProcesses.ActiveBalance,ChangedAt=now.AddMinutes(-2)});
 await db.SaveChangesAsync();
 first=(await Read()).GetProperty("items")[0];values=first.GetProperty("values");
 Check(Math.Abs(values.GetProperty("NOT_ASSIGNED").GetDouble()-180)<.01,"3 minutes assigned elsewhere are reported separately");
@@ -81,14 +85,14 @@ Check(Math.Abs(first.GetProperty("knownSeconds").GetDouble()-420)<.01,"availabil
 Check(Math.Abs(values.EnumerateObject().Sum(p=>p.Value.GetDouble())-43200)<.01,"all durations including other-process assignment sum to full period");
 await MachineStatusDurations.TrackAsync(db,"M2",ProductionProcesses.ActiveBalance,"RUN",now.AddDays(-2),default);
 db.MachineProcessChanges.AddRange(
-    new MachineProcessChange{MachineId="M2",PreviousProcessType=ProductionProcesses.ActiveBalance,ProcessType=ProductionProcesses.AutoInsertMagnetRubber,ChangedAt=now.AddDays(-1)},
-    new MachineProcessChange{MachineId="M2",PreviousProcessType=ProductionProcesses.AutoInsertMagnetRubber,ProcessType=ProductionProcesses.ActiveBalance,ChangedAt=now.AddMinutes(-5)});
+    new MachineProcessChange{MachineRefId=machineRefs["M2"],PreviousProcessType=ProductionProcesses.ActiveBalance,ProcessType=ProductionProcesses.AutoInsertMagnetRubber,ChangedAt=now.AddDays(-1)},
+    new MachineProcessChange{MachineRefId=machineRefs["M2"],PreviousProcessType=ProductionProcesses.AutoInsertMagnetRubber,ProcessType=ProductionProcesses.ActiveBalance,ChangedAt=now.AddMinutes(-5)});
 await db.SaveChangesAsync();
 var crossing=(await Read()).GetProperty("items").EnumerateArray().Single(item=>item.GetProperty("id").GetString()=="M2");
 Check(Math.Abs(crossing.GetProperty("values").GetProperty("NOT_ASSIGNED").GetDouble()-42900)<.01,"bounded process history retains assignment crossing the start of the selected day");
 Check(Math.Abs(crossing.GetProperty("values").GetProperty("OFFLINE").GetDouble()-300)<.01,"only five minutes Offline after returning from the previous day's process");
 
-var history=new MachineProductionHistoryService(db,TimeProvider.System);
+var history=new MachineProductionHistoryService(db);
 async Task Track(string wo,int minutes,string worker="OP") {
     await history.TrackAsync("M1",wo,worker,"PASS",now.AddMinutes(minutes),default);
     await db.SaveChangesAsync();
@@ -97,11 +101,10 @@ await Track("A",-30);await Track("B",-20);await Track("B",-10);
 await Track("A",-40); // Older than even the first known run: closed historical point.
 await Track("A",-25); // Belongs to the already closed A run.
 await Track("B",-15,"OLD-OP");
-var live=await db.MachineProductionRuns.SingleAsync(r=>r.MachineId=="M1"&&r.EndedAt==null);
-Check(live.WorkOrder=="B"&&live.LastResultAt==now.AddMinutes(-10),"late WO results never rewind or close the live run");
-Check(live.CurrentOperatorId=="OP","late operator does not replace the current operator");
+var live=await db.MachineProductionRuns.Include(r=>r.WorkOrderRecord).SingleAsync(r=>r.MachineRefId==machineRefs["M1"]&&r.EndedAt==null);
+Check(live.WorkOrderRecord!.WorkOrderNumber=="B"&&live.LastResultAt==now.AddMinutes(-10),"late WO results never rewind or close the live run");
 Check(!await db.MachineProductionRuns.AnyAsync(r=>r.EndedAt<r.StartedAt),"no run ends before its start");
-Check(await db.MachineProductionRuns.Where(r=>r.MachineId=="M1").SumAsync(r=>r.PassAttempts)==6,"late results retain all production-history counts");
+Check(await db.MachineProductionRuns.Where(r=>r.MachineRefId==machineRefs["M1"]).SumAsync(r=>r.PassAttempts)==6,"late results retain all production-history counts");
 var worker=await db.MachineProductionRunOperators.SingleAsync(w=>w.MachineProductionRunId==live.Id&&w.OperatorId=="OP");
 await Track("B",-18);
 Check(worker.FirstSeenAt==now.AddMinutes(-20)&&worker.LastSeenAt==now.AddMinutes(-10),"operator first/last timestamps stay monotonic on out-of-order arrival");
@@ -160,11 +163,11 @@ var waiting=Enumerable.Range(0,30).Select(async _=>{var same=BoundedKeyedLock.Fo
 gate.Release();Check((await Task.WhenAll(waiting)).All(same=>same),"30 waiting requests share the original provision lock");
 Check(ReferenceEquals(gate,BoundedKeyedLock.For("provision:shared")),"provision lock identity survives release and all waiters");
 var issues=new ProductionIssueService(db);
-ProductionResultEvent Rejection(string process)=>new(){EventId=Guid.NewGuid(),MachineId="M3",WorkOrder="REJECTED",ProcessType=process,SerialNumber="SERIAL",Result="FAIL",ResultAt=now.AddMinutes(-10),ReceivedAt=now.AddMinutes(-10)};
+ProductionResultEvent Rejection(string process)=>new(){EventId=Guid.NewGuid(),MachineRefId=machineRefs["M3"],Machine=db.Machines.Local.Single(x=>x.MachineId=="M3"),WorkOrderRefId=orderRefs["REJECTED"],WorkOrderRecord=db.WorkOrders.Local.Single(x=>x.WorkOrderNumber=="REJECTED"),ProcessType=process,SerialNumber="SERIAL",Result="FAIL",ResultAt=now.AddMinutes(-10),ReceivedAt=now.AddMinutes(-10)};
 await issues.RecordIssueAsync(Rejection(ProductionProcesses.ActiveBalance),"WO_CLOSED_OR_FULL",default);
 await issues.RecordIssueAsync(Rejection(ProductionProcesses.AutoInsertMagnetRubber),"WO_CLOSED_OR_FULL",default);
 Check(await db.ProductionIssues.CountAsync(x=>x.MachineId=="M3")==2,"identical machine/WO exceptions are separate for Balance and Insert");
-var correction=Rejection(ProductionProcesses.AutoInsertMagnetRubber);correction.WorkOrder="CORRECTED";correction.Result="PASS";correction.ResultAt=now;correction.ReceivedAt=now;
+var correction=Rejection(ProductionProcesses.AutoInsertMagnetRubber);correction.WorkOrderRefId=orderRefs["CORRECTED"];correction.WorkOrderRecord=db.WorkOrders.Local.Single(x=>x.WorkOrderNumber=="CORRECTED");correction.Result="PASS";correction.ResultAt=now;correction.ReceivedAt=now;
 await issues.ConsiderCorrectionAsync(correction,default);
 Check(await db.ProductionIssues.AnyAsync(x=>x.ProcessType==ProductionProcesses.ActiveBalance&&x.Status=="OPEN")&&
     await db.ProductionIssues.AnyAsync(x=>x.ProcessType==ProductionProcesses.AutoInsertMagnetRubber&&x.Status=="VERIFYING"),"Insert correction never resolves or verifies a Balance exception");
@@ -178,10 +181,10 @@ await using(var mutationDb=new RotorMonitorDbContext(new DbContextOptionsBuilder
 }
 Console.WriteLine("All status-duration PostgreSQL checks passed; temporary tables disappear on disconnect.");
 var metricFrom=new DateTimeOffset(now.ToOffset(TimeSpan.FromHours(7)).Date.AddDays(-1),TimeSpan.FromHours(7)).ToUniversalTime();
-var hour=new ProductionHourlySummary{MachineId="M5",WorkOrder="METRIC",ProcessType=ProductionProcesses.ActiveBalance,OperationCode=ProductionProcesses.ActiveBalance,BucketStart=now.AddHours(-1),PassAttempts=2,FailAttempts=1,Output=1,CycleTimeTotalSeconds=30,CycleTimeSamples=2,RpmTotal=300,RpmSamples=2,UpdatedAt=now};
+var hour=new ProductionHourlySummary{MachineRefId=machineRefs["M5"],WorkOrderRefId=orderRefs["METRIC"],ProcessType=ProductionProcesses.ActiveBalance,BucketStart=now.AddHours(-1),PassAttempts=2,FailAttempts=1,Output=1,CycleTimeTotalSeconds=30,CycleTimeSamples=2,RpmTotal=300,RpmSamples=2,UpdatedAt=now};
 db.ProductionHourlySummaries.Add(hour);
-db.ProductionHourlySummaries.Add(new ProductionHourlySummary{MachineId="M5",WorkOrder="METRIC",ProcessType=ProductionProcesses.AutoInsertMagnetRubber,OperationCode=ProductionProcesses.AutoInsertMagnetRubber,BucketStart=now.AddHours(-1),PassAttempts=99,UpdatedAt=now});
-db.ProductionDailySummaries.Add(new ProductionDailySummary{MachineId="M5",WorkOrder="METRIC",ProcessType=ProductionProcesses.ActiveBalance,OperationCode=ProductionProcesses.ActiveBalance,ProductionDate=now.ToOffset(TimeSpan.FromHours(7)).Date.AddDays(-1),PassAttempts=4,FailAttempts=2,Output=4,CycleTimeTotalSeconds=90,CycleTimeSamples=3,RpmTotal=600,RpmSamples=3,UpdatedAt=now});
+db.ProductionHourlySummaries.Add(new ProductionHourlySummary{MachineRefId=machineRefs["M5"],WorkOrderRefId=orderRefs["METRIC"],ProcessType=ProductionProcesses.AutoInsertMagnetRubber,BucketStart=now.AddHours(-1),PassAttempts=99,UpdatedAt=now});
+db.ProductionDailySummaries.Add(new ProductionDailySummary{MachineRefId=machineRefs["M5"],WorkOrderRefId=orderRefs["METRIC"],ProcessType=ProductionProcesses.ActiveBalance,ProductionDate=now.ToOffset(TimeSpan.FromHours(7)).Date.AddDays(-1),PassAttempts=4,FailAttempts=2,Output=4,CycleTimeTotalSeconds=90,CycleTimeSamples=3,RpmTotal=600,RpmSamples=3,UpdatedAt=now});
 await db.SaveChangesAsync();
 var metric=(await MachinePeriodMetrics.ReadAsync(db,["M5"],ProductionProcesses.ActiveBalance,metricFrom,now,TimeSpan.FromHours(7),default))["M5"];
 Check(metric.Total==9&&metric.Pass==6&&metric.Fail==3&&metric.Output==5,"machine summaries combine hourly/archive production and isolate the selected process");

@@ -4,7 +4,7 @@ namespace Rotor_Monitor_Api.Data.Migrations;
 
 public partial class NormalizeWorkOrderProjectionReferences
 {
-    private const string ReferenceProjectionSql = """
+    internal const string ReferenceProjectionSql = """
         CREATE OR REPLACE FUNCTION public.project_work_order_group(e production_result_events)
         RETURNS void LANGUAGE plpgsql AS $fn$
         DECLARE g text := upper(btrim(coalesce(e."GroupName",'')));
@@ -13,7 +13,6 @@ public partial class NormalizeWorkOrderProjectionReferences
         BEGIN
             IF e."Disposition" <> 1 THEN RETURN; END IF;
             SELECT "WorkOrderNumber" INTO STRICT work_order_number FROM work_orders WHERE "Id"=e."WorkOrderRefId";
-            PERFORM pg_advisory_xact_lock(741903, hashtext(work_order_number));
             INSERT INTO work_order_groups ("WorkOrderRefId","ProcessType","GroupName")
             VALUES (e."WorkOrderRefId",e."ProcessType",g)
             ON CONFLICT ("WorkOrderRefId","ProcessType","GroupName") DO NOTHING;

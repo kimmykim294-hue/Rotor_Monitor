@@ -13,7 +13,6 @@ public sealed class ResultQueryParameters
     public string? WorkOrder { get; init; }
     public string? MachineId { get; init; }
     public string? ProcessType { get; init; }
-    public string? OperationCode { get; init; }
     public string? Shift { get; init; }
     public string? Search { get; init; }
     public string? Sort { get; init; }

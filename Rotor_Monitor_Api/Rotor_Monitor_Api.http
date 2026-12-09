@@ -17,7 +17,6 @@ Content-Type: application/json
 {
   "schemaVersion": 1,
   "processType": "ACTIVE_BALANCE",
-  "operationCode": "ACTIVE_BALANCE",
   "eventId": "45e17c25-4388-4b20-9151-e19085e63e7f",
   "resultAt": "2026-10-11T07:42:18.235Z",
   "machine": {
@@ -34,10 +33,6 @@ Content-Type: application/json
     "serialNumber": "5D77BCDCCED8C3D54E06302C4CC0A9EDB",
     "partNo": null,
     "partName": null
-  },
-  "program": {
-    "subProgram": null,
-    "subProgramVersion": null
   },
   "balanceResult": {
     "result": "PASS",
@@ -62,18 +57,6 @@ Content-Type: application/json
       "RPM_Max": 4900,
       "RPM_Min": 4750
     }
-  },
-  "traceability": {
-    "itemLogId": null,
-    "inlineCkbmId": null,
-    "kpidCkbmId": null,
-    "jigIds": [null, null, null],
-    "pointInspection": null
-  },
-  "source": {
-    "sourceLogId": "261066156406",
-    "testItemFilePath": "10.204.212.22-894A0F0DF8494799E0530CCA940AC604",
-    "logDataFilePath": null
   }
 }
 

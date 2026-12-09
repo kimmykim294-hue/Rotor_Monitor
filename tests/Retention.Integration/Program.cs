@@ -60,6 +60,13 @@ var configuration = new ConfigurationBuilder().SetBasePath(Path.Combine(root, "R
 var connection = configuration.GetConnectionString("RotorMonitor")!;
 var settings = new NpgsqlConnectionStringBuilder(connection);
 if (settings.Host is not ("localhost" or "127.0.0.1")) throw new Exception("Integration writes are restricted to localhost.");
+var isolatedRetention = args.Contains("--check-retention-isolated");
+if (isolatedRetention)
+{
+    settings.Database = "retention_audit_" + Guid.NewGuid().ToString("N");
+    connection = settings.ConnectionString;
+}
+await using var isolatedDatabase = isolatedRetention ? new IsolatedRetentionDatabase(connection) : null;
 var clock = TimeProvider.System;
 var policy = Options.Create(new RetentionOptions { BatchSize = 2, MaxBatchesPerRun = 20 });
 RotorMonitorDbContext Context(DbCommandInterceptor? interceptor = null)
@@ -82,13 +89,14 @@ if (args.Contains("--check-mes-flow"))
     return;
 }
 await using var db = Context();
+if (isolatedRetention) await db.Database.MigrateAsync();
 if (args.Contains("--inspect-test-send"))
 {
     var result = await db.ProductionResultEvents.AsNoTracking().Include(x => x.WorkOrderRecord)
         .Include(x => x.BalanceDetails).Where(x => x.SerialNumber == "TEST-DS1-20261208")
         .OrderByDescending(x => x.Id).FirstAsync();
     var destination = await db.Database.SqlQuery<string>($"""
-        SELECT destination AS "Value" FROM mes_delivery WHERE result_id={result.Id}
+        SELECT destination::text AS "Value" FROM mes_delivery WHERE result_id={result.Id}
         """).SingleAsync();
     Console.WriteLine(JsonSerializer.Serialize(new {
         result.SerialNumber, result.WorkOrderRecord!.WorkOrderNumber, result.WorkOrderRecord.Model,
@@ -110,7 +118,7 @@ if (args.Contains("--reconcile-mes-na"))
     var acceptedBody = """{"result":"OK","description":"N/A"}""";
     var candidates = await db.Database.SqlQuery<long>($"""
         SELECT result_id AS "Value" FROM mes_delivery
-        WHERE state='UNVERIFIED' AND
+        WHERE state=mes_delivery_state_code('UNVERIFIED') AND
             detail IN ({acceptedDetail}, {acceptedBody})
         FOR UPDATE
         """).ToListAsync();
@@ -119,8 +127,8 @@ if (args.Contains("--reconcile-mes-na"))
     {
         var ids = candidates.ToArray();
         var changed = await db.Database.ExecuteSqlInterpolatedAsync($"""
-            UPDATE mes_delivery SET state='SENT',updated_at=now()
-            WHERE result_id = ANY({ids}) AND state='UNVERIFIED'
+            UPDATE mes_delivery SET state=mes_delivery_state_code('SENT'),updated_at=now()
+            WHERE result_id = ANY({ids}) AND state=mes_delivery_state_code('UNVERIFIED')
             """);
         Console.WriteLine($"Updated to SENT: {changed}");
         await transaction.CommitAsync();
@@ -213,7 +221,7 @@ if (args.Contains("--run-maintenance"))
     Console.WriteLine("After: " + JsonSerializer.Serialize(await Service(db).PreviewAsync(default)));
     return;
 }
-if (!args.Contains("--allow-test-writes")) return;
+if (!isolatedRetention && !args.Contains("--allow-test-writes")) return;
 var prefix = "RETENTION_TEST_" + Guid.NewGuid().ToString("N");
 var machineIds = new List<long>();
 var orderIds = new List<long>();
@@ -252,7 +260,7 @@ async Task<WorkOrder> Order(string suffix, DateTimeOffset completed)
 }
 async Task<WorkOrderProcessSummary> Summary(WorkOrder wo, string process, string status="COMPLETED")
 {
-    var item = new WorkOrderProcessSummary { WorkOrderRefId=wo.Id, ProcessType=process,OperationCode=process,
+    var item = new WorkOrderProcessSummary { WorkOrderRefId=wo.Id, ProcessType=process,
         Status=status,CompletedAt=wo.CompletedAt,PurgeAfter=wo.PurgeAfter,FirstResultAt=wo.FirstResultAt,
         LastResultAt=wo.LastResultAt,UpdatedAt=clock.GetUtcNow(), CurrentPassQty=1,CurrentFailQty=1,
         CurrentTestFailQty=1,PassAttemptQty=2,FailAttemptQty=1,TestFailAttemptQty=1 };
@@ -276,22 +284,34 @@ try
     db.Machines.Add(machine);await db.SaveChangesAsync();machineIds.Add(machine.Id);
     var wo=await Order("_90",old);
     var summary=await Summary(wo,balance);
+    await db.Database.ExecuteSqlInterpolatedAsync($"""
+        INSERT INTO work_order_part_targets(work_order_id,part_no,plan_qty,first_result_at,resolved_at,lookup_status)
+        VALUES ({wo.Id},{"PART-FRONT"},100,{old},{old},{(short)2}),
+               ({wo.Id},{"PART-REAR"},120,{old},{old},{(short)2})
+        """);
     var ids=new List<long>();
     foreach(var item in new[]{("A","PASS",1),("A","FAIL",2),("B","PASS",1),("C","NG",1)})
     {
         var result=new ProductionResultEvent { EventId=Guid.NewGuid(),MachineRefId=machine.Id,WorkOrderRefId=wo.Id,
-            ProcessType=balance,OperationCode=balance,SerialNumber=item.Item1,Result=item.Item2,AttemptNo=item.Item3,
+            ProcessType=balance,SerialNumber=item.Item1,Result=item.Item2,AttemptNo=item.Item3,
             ResultAt=old.AddSeconds(ids.Count),ReceivedAt=old.AddSeconds(ids.Count),GroupName="TEST_GROUP",
+            PartNo=item.Item1=="A"?"PART-FRONT":"PART-REAR",
+            PartName=item.Item1=="A"?"Front rotor":"Rear rotor",
             CycleTimeSeconds=10*(ids.Count+1),Shift="DAY",BalanceDetails=new BalanceResultDetail{RpmRef=1000} };
         db.ProductionResultEvents.Add(result);await db.SaveChangesAsync();ids.Add(result.Id);
         var latest=await db.SerialLatestResults.SingleOrDefaultAsync(x=>x.WorkOrderRefId==wo.Id && x.SerialNumber==item.Item1);
         if(latest==null)db.SerialLatestResults.Add(new(){WorkOrderRefId=wo.Id,ProcessType=balance,
-            OperationCode=balance,SerialNumber=item.Item1,ProductionResultEventId=result.Id});
+            SerialNumber=item.Item1,ProductionResultEventId=result.Id});
         else latest.ProductionResultEventId=result.Id;
         await db.SaveChangesAsync();
     }
+    await db.Database.ExecuteSqlInterpolatedAsync($"""
+        INSERT INTO mes_delivery(result_id,wo,process,result,state,received_at,updated_at,destination,attempts)
+        VALUES ({ids[2]},{wo.WorkOrderNumber},{(short)1},{(short)1},mes_delivery_state_code('SENT'),{old},{old},
+                {"{\"Group\":\"ROTOR_BALANCE_R\",\"Section\":\"TEST\"}"}::jsonb,1)
+        """);
     db.ProductionHourlySummaries.Add(new(){WorkOrderRefId=wo.Id,MachineRefId=machine.Id,
-        ProcessType=balance,OperationCode=balance,BucketStart=old,PassAttempts=2,FailAttempts=1,TestFailAttempts=1,Output=1,
+        ProcessType=balance,BucketStart=old,PassAttempts=2,FailAttempts=1,TestFailAttempts=1,Output=1,
         CycleTimeTotalSeconds=100,CycleTimeSamples=4,RpmTotal=4000,RpmSamples=4,UpdatedAt=old});
     db.WorkOrderProductionScopes.Add(new(){WorkOrderRefId=wo.Id,MachineRefId=machine.Id,GroupName="TEST_GROUP",
         StationName="TEST",LineName="TEST",FirstResultAt=old,LastResultAt=old,ResultCount=4,UpdatedAt=old});
@@ -307,6 +327,17 @@ try
     Check(liveProcess.GetProperty("InputQty").GetInt32()==3 && liveProcess.GetProperty("PassQty").GetInt32()==1 &&
         liveProcess.GetProperty("FailQty").GetInt32()==1 && liveProcess.GetProperty("TestFailQty").GetInt32()==1,
         "Optimized live Yield preserves PASS/FAIL/NG counts and excludes an older repeated-SN attempt");
+    var liveParts=liveProcess.GetProperty("Parts").EnumerateArray().ToDictionary(
+        x=>x.GetProperty("PartNo").GetString()!);
+    Check(liveParts["PART-FRONT"].GetProperty("TargetQty").GetInt32()==100 &&
+        liveParts["PART-FRONT"].GetProperty("FailQty").GetInt32()==1 &&
+        liveParts["PART-REAR"].GetProperty("TargetQty").GetInt32()==120 &&
+        liveParts["PART-REAR"].GetProperty("MesSentQty").GetInt32()==1 &&
+        liveParts["PART-REAR"].GetProperty("MesGroups").EnumerateArray().Single().GetString()=="ROTOR_BALANCE_R" &&
+        liveParts["PART-REAR"].GetProperty("PassQty").GetInt32()==1 &&
+        liveParts["PART-REAR"].GetProperty("TestFailQty").GetInt32()==1 &&
+        liveParts["PART-REAR"].GetProperty("Machines").GetArrayLength()==1,
+        "Live Yield returns target, result totals and machines separately for each Part No");
     await db.WorkOrderProcessSummaries.Where(x=>x.Id==summary.Id).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.PassAttemptQty,99));
     try { await Service(db).ArchiveDetailsBatchAsync(summary.Id,default);throw new Exception("Mismatched totals were accepted."); }
     catch(InvalidOperationException ex) when(ex.Message.Contains("Source totals disagree"))
@@ -354,26 +385,32 @@ try
     Check(!(await Service(db).PurgeProcessBatchAsync(wo.Id,balance,default)).Progress,"100-day history is kept until the one-year deadline");
     var recent=await Order("_89",now.AddDays(-89));var recentSummary=await Summary(recent,balance);
     Check(!(await Service(db).ArchiveDetailsBatchAsync(recentSummary.Id,default)).Progress,"89-day WO details are not eligible");
-    // The optimized Yield query must still choose one latest outcome across
-    // operations and retain FAIL/NG as separate result categories.
-    foreach(var item in new[]{(balance,"PASS",1),("RETEST","NG",2)})
+    // Retesting the same serial updates its single latest result for the process.
+    foreach (var item in new[] { (Result: "PASS", Attempt: 1), (Result: "NG", Attempt: 2) })
     {
-        var e=new ProductionResultEvent{EventId=Guid.NewGuid(),MachineRefId=machine.Id,WorkOrderRefId=recent.Id,
-            ProcessType=balance,OperationCode=item.Item1,SerialNumber="REPEATED-SN",AttemptNo=1,Result=item.Item2,
-            ResultAt=now.AddDays(-89).AddSeconds(item.Item3),ReceivedAt=now.AddDays(-89),GroupName="TEST_GROUP"};
-        db.ProductionResultEvents.Add(e);await db.SaveChangesAsync();
-        db.SerialLatestResults.Add(new(){WorkOrderRefId=recent.Id,ProcessType=balance,OperationCode=item.Item1,
-            SerialNumber=e.SerialNumber,ProductionResultEventId=e.Id});
-        if(item.Item1!=balance)db.WorkOrderProcessSummaries.Add(new(){WorkOrderRefId=recent.Id,ProcessType=balance,
-            OperationCode=item.Item1,CurrentTestFailQty=1,TestFailAttemptQty=1,UpdatedAt=now});
+        var e = new ProductionResultEvent { EventId = Guid.NewGuid(), MachineRefId = machine.Id,
+            WorkOrderRefId = recent.Id, ProcessType = balance, SerialNumber = "REPEATED-SN",
+            AttemptNo = item.Attempt, Result = item.Result, ResultAt = now.AddDays(-89).AddSeconds(item.Attempt),
+            ReceivedAt = now.AddDays(-89), GroupName = "TEST_GROUP" };
+        db.ProductionResultEvents.Add(e);
+        await db.SaveChangesAsync();
+        var latest = await db.SerialLatestResults.SingleOrDefaultAsync(x =>
+            x.WorkOrderRefId == recent.Id && x.ProcessType == balance && x.SerialNumber == e.SerialNumber);
+        if (latest == null)
+            db.SerialLatestResults.Add(new() { WorkOrderRefId = recent.Id, ProcessType = balance,
+                SerialNumber = e.SerialNumber, ProductionResultEventId = e.Id });
+        else latest.ProductionResultEventId = e.Id;
         await db.SaveChangesAsync();
     }
+    recentSummary.CurrentTestFailQty = 1;
+    recentSummary.TestFailAttemptQty = 1;
+    await db.SaveChangesAsync();
     var retestYield=await (Task<Microsoft.AspNetCore.Http.IResult>)yieldMethod.Invoke(null,new object[]{recent.WorkOrderNumber,db,CancellationToken.None})!;
     var retestJson=JsonSerializer.SerializeToElement(((Microsoft.AspNetCore.Http.IValueHttpResult)retestYield).Value);
     var retestProcess=retestJson.GetProperty("processes").EnumerateArray().Single(x=>x.GetProperty("ProcessType").GetString()==balance);
     Check(retestProcess.GetProperty("InputQty").GetInt32()==1 && retestProcess.GetProperty("PassQty").GetInt32()==0 &&
         retestProcess.GetProperty("FailQty").GetInt32()==0 && retestProcess.GetProperty("TestFailQty").GetInt32()==1,
-        "Optimized live Yield counts the latest NG once across repeated SN and multiple operations");
+        "Optimized live Yield counts the latest NG once for a repeated serial in the same process");
 
     // A shared WO with expired Balance and current Insert must retain its Insert and scopes.
     db.ChangeTracker.Clear();
@@ -405,8 +442,8 @@ try
         await db.WorkOrderProductionScopes.AnyAsync(x=>x.WorkOrderRefId==expired.Id),"Purging Balance preserves shared WO, Insert summary and scopes");
     var request=new ProductionResultRequest(Guid.NewGuid(),now,
         new MachinePayload("TEST","TEST","TEST","TEST",mac),
-        new ProductionPayload(expired.WorkOrderNumber,prefix+"SN",null,null),null,
-        new ProductionResultPayload("PASS",10,null,null),null,null,balance,balance);
+        new ProductionPayload(expired.WorkOrderNumber,prefix+"SN",null,null),
+        new ProductionResultPayload("PASS",10,null,null),balance);
     try { await Ingestion(db).AcceptAsync(request,default);throw new Exception("Expired process was re-created."); }
     catch(ProductionHistoryExpiredException){Check(true,"Ingestion cannot re-create purged Balance while Insert is retained");}
     Check(!await db.ProductionIssues.AnyAsync(x=>x.Id==issueId) && !await db.ProductionIssueActions.AnyAsync(x=>x.ProductionIssueId==issueId),
@@ -445,7 +482,7 @@ try
     {
         var eventId=Guid.NewGuid();operationalEvents.Add(eventId);
         db.ProductionResultEvents.Add(new(){EventId=eventId,MachineRefId=machine.Id,WorkOrderRefId=recent.Id,
-            ProcessType=balance,OperationCode="OPS_TEST",SerialNumber="OPS-"+eventId,AttemptNo=1,Result="FAIL",
+            ProcessType=balance,SerialNumber="OPS-"+eventId,AttemptNo=1,Result="FAIL",
             Disposition=disposition,ReceivedAt=now.AddDays(-31),ResultAt=now.AddDays(-31)});
     }
     await db.SaveChangesAsync();
@@ -510,6 +547,8 @@ try
 }
 finally
 {
+    if (!isolatedRetention)
+    {
     db.ChangeTracker.Clear();
     // Fixture ownership is by generated numeric IDs, never a broad table cleanup.
     foreach(var id in orderIds)
@@ -537,10 +576,24 @@ finally
         await db.Machines.Where(x=>x.Id==id).ExecuteDeleteAsync();
     }
     await db.MesSessionLeases.Where(x=>leaseIds.Contains(x.Id)).ExecuteDeleteAsync();
+    }
 }
-var after=await Fingerprints();
-Check(before.All(x=>after.GetValueOrDefault(x.Key)==x.Value),"Every original table has the same row fingerprint after fixture cleanup");
+if (!isolatedRetention)
+{
+    var after=await Fingerprints();
+    Check(before.All(x=>after.GetValueOrDefault(x.Key)==x.Value),"Every original table has the same row fingerprint after fixture cleanup");
+}
 Console.WriteLine(JsonSerializer.Serialize(new{passed=checks.Count,checks},new JsonSerializerOptions{WriteIndented=true}));
+
+sealed class IsolatedRetentionDatabase(string connection) : IAsyncDisposable
+{
+    public async ValueTask DisposeAsync()
+    {
+        await using var db = new RotorMonitorDbContext(new DbContextOptionsBuilder<RotorMonitorDbContext>()
+            .UseNpgsql(connection).Options);
+        await db.Database.EnsureDeletedAsync();
+    }
+}
 
 sealed class InjectedFailure:Exception { }
 sealed class FailSourceDelete:DbCommandInterceptor

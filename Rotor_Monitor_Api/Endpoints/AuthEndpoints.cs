@@ -41,7 +41,7 @@ public static class AuthEndpoints
         }).AllowAnonymous().WithTags("Authentication");
 
         endpoints.MapPost("/auth/mes-session", async (LoginRequest credentials,
-            MesSessionStore mesSessions, MesProductionSyncTrigger mesSync,
+            MesSessionStore mesSessions,
             HttpContext context, CancellationToken cancellationToken) =>
         {
             if (string.IsNullOrWhiteSpace(credentials.Username) || string.IsNullOrWhiteSpace(credentials.Password))
@@ -55,7 +55,6 @@ public static class AuthEndpoints
                     authorization.Parameter, TimeProvider.System.GetUtcNow());
                 await mesSessions.LoginAsync(credentials.Username, credentials.Password, context, cancellationToken,
                     syncCredentials.AccessToken, syncCredentials.ExpiresAt);
-                mesSync.Request();
                 return Results.NoContent();
             }
             catch (MesArchiveException exception)

@@ -1,4 +1,4 @@
-const iconPaths={grid:<><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></>,machine:<><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8"/><path d="M12 4V1m0 22v-3M4 12H1m22 0h-3"/></>,list:<><path d="M9 6h12M9 12h12M9 18h12M3 6h.01M3 12h.01M3 18h.01"/></>,search:<><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></>,bell:<><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></>,chev:<path d="m9 18 6-6-6-6"/>,down:<path d="m6 9 6 6 6-6"/>,back:<path d="m15 18-6-6 6-6"/>,check:<path d="m5 12 4 4L19 6"/>,clock:<><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>,refresh:<><path d="M20 6v5h-5"/><path d="M4 18v-5h5"/><path d="M6.1 9a7 7 0 0 1 11.5-2.6L20 11M4 13l2.4 4.6A7 7 0 0 0 17.9 15"/></>,link:<><path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/></>,calendar:<><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></>,download:<><path d="M12 3v12m-4-4 4 4 4-4M5 20h14"/></>,bolt:<path d="m13 2-9 12h7l-1 8 9-12h-7Z"/>}
+const iconPaths={profile:<><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6m-6 4h6m-6 4h4"/></>,grid:<><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></>,machine:<><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8"/><path d="M12 4V1m0 22v-3M4 12H1m22 0h-3"/></>,list:<><path d="M9 6h12M9 12h12M9 18h12M3 6h.01M3 12h.01M3 18h.01"/></>,search:<><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></>,bell:<><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></>,chev:<path d="m9 18 6-6-6-6"/>,down:<path d="m6 9 6 6 6-6"/>,back:<path d="m15 18-6-6 6-6"/>,check:<path d="m5 12 4 4L19 6"/>,clock:<><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>,refresh:<><path d="M20 6v5h-5"/><path d="M4 18v-5h5"/><path d="M6.1 9a7 7 0 0 1 11.5-2.6L20 11M4 13l2.4 4.6A7 7 0 0 0 17.9 15"/></>,link:<><path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/></>,calendar:<><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></>,download:<><path d="M12 3v12m-4-4 4 4 4-4M5 20h14"/></>,bolt:<path d="m13 2-9 12h7l-1 8 9-12h-7Z"/>}
 const Icon=({name,size=20})=><svg className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{iconPaths[name]}</svg>
 
 import { systems } from '../data/dashboardData.js'
@@ -18,8 +18,16 @@ function Sidebar({systemKey,changeSystem,page,setPage,machineCount,username,role
  const submenus=[['overview','grid','Overview'],['machines','machine','Machines'],['issues','bell','Production Issues']]
  return <aside className="sidebar"><div className="logo"><div><Icon name="machine"/></div><span><strong>ROTOR</strong><small>TRACE HUB</small></span></div><p className="side-label">PRODUCTION SYSTEMS</p><div className="system-accordion">{Object.entries(systems).map(([k,s])=><section className={'system-group '+(systemKey===k?'open':'')} key={k}><button className="system-main" onClick={()=>changeSystem(k)} aria-expanded={systemKey===k}><b>{s.short}</b><span><strong>{s.name}</strong>{k===systemKey&&machineCount!=null&&<small>{machineCount} machines</small>}</span><Icon name="chev" size={16}/></button>{systemKey===k&&<nav className="system-submenu">{submenus.map(([subKey,icon,label])=><button key={subKey} title={label} aria-label={label} className={page===subKey?'active':''} onClick={()=>setPage(subKey)}><i className="submenu-icon"><Icon name={icon} size={19}/></i><span>{label}</span></button>)}</nav>}</section>)}</div>
  <button type="button" className={`sidebar-primary-link ${page==='wo-yield'?'active':''}`} onClick={()=>setPage('wo-yield')}><span><Icon name="list" size={19}/></span><strong>WO Yield</strong></button>
- <button type="button" className={`sidebar-primary-link ${page==='model-profiles'?'active':''}`} onClick={()=>setPage('model-profiles')}><span><Icon name="link" size={19}/></span><strong>Model Profiles</strong></button>
- <div className="user"><UserAvatar key={photo} username={username} roles={roles} photo={photo}/><span><strong>{username}</strong><button type="button" className="logout-button" onClick={onLogout}>Sign out</button></span></div></aside>
+ <button type="button" className={`sidebar-primary-link ${page==='upcoming-wo'?'active':''}`} onClick={()=>setPage('upcoming-wo')}><span><Icon name="calendar" size={19}/></span><strong>Schedules WO</strong></button>
+ <button type="button" className={`sidebar-primary-link ${page==='system-jobs'?'active':''}`} onClick={()=>setPage('system-jobs')}><span><Icon name="grid" size={19}/></span><strong>System Jobs</strong></button>
+ <div className="sidebar-account">
+   <a className="sidebar-primary-link sidebar-external-link" href="http://10.192.128.242:5106/"
+      target="_blank" rel="noopener noreferrer" aria-label="Open linked website in a new tab" title="Open linked website">
+     <span aria-hidden="true"><Icon name="link" size={19}/></span>
+     <strong>Open website</strong>
+   </a>
+   <div className="user"><UserAvatar key={photo} username={username} roles={roles} photo={photo}/><span><strong>{username}</strong><button type="button" className="logout-button" onClick={onLogout}>Sign out</button></span></div>
+ </div></aside>
 }
 function Topbar({system,connected,username,roles,photo}){return <header><div className="crumb"><span>Rotor Traceability</span><Icon name="chev" size={13}/><b>{system.name}</b></div><div className="head-actions"><span className={'live '+(connected===false?'disconnected':'')}><i/>{connected===false?'RECONNECTING':connected===null?'API':'LIVE'}</span><span className="date">{new Date().toLocaleString('en-GB',{timeZone:'Asia/Bangkok',dateStyle:'medium',timeStyle:'short'})}</span><UserAvatar key={photo} username={username} roles={roles} photo={photo}/></div></header>}
 
@@ -87,6 +95,9 @@ export { Icon, Sidebar, Topbar, PageTitle, Stat, ProductionComboChart as Product
 function MesStatus({ row, onOpen }) {
   const labels = {
     QUEUED: 'Queued',
+    VERIFYING_GROUP: 'Checking MES group',
+    GROUP_NOT_FOUND: 'Group not found',
+    SEND_FAILED: 'Send failed',
     WAITING_PROFILE: 'Waiting for profile',
     SENDING: 'Sending',
     SENT: 'Sent',

@@ -9,12 +9,27 @@ public static class ApiEndpointExtensions
 {
     public static IEndpointRouteBuilder MapRotorMonitorEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapGet("/health", CheckHealthAsync)
+        endpoints.MapGet("/health", CheckReadinessAsync).AllowAnonymous()
             .WithTags("System")
-            .WithSummary("Check API and required dependencies");
+            .WithSummary("Backward-compatible database readiness check");
+        endpoints.MapGet("/health/live", () => Results.Ok(new
+            { status = "healthy", at = DateTimeOffset.UtcNow })).AllowAnonymous()
+            .WithTags("System").WithSummary("Process liveness check");
+        endpoints.MapGet("/health/ready", CheckReadinessAsync).AllowAnonymous()
+            .WithTags("System").WithSummary("Database and schema readiness check");
+        endpoints.MapGet("/system/database", async (DatabaseDiagnosticsService diagnostics, CancellationToken token) =>
+                Results.Ok(await diagnostics.GetAsync(token)))
+            .WithTags("System").WithSummary("Database size, table/index usage and queue backlog");
+        endpoints.MapGet("/system/database/storage", async (DatabaseDiagnosticsService diagnostics,
+                int? page, int? pageSize, string? sort, CancellationToken token) =>
+            {
+                try { return Results.Ok(await diagnostics.GetStorageAsync(page ?? 1, pageSize ?? 10, sort, token)); }
+                catch (ArgumentOutOfRangeException exception) { return Results.BadRequest(new { error = exception.Message }); }
+            }).WithTags("System").WithSummary("Paginated database growth and table storage statistics");
         endpoints.MapGet("/metrics", (PerformanceMetrics metrics) => Results.Ok(metrics.Snapshot()))
             .WithTags("System")
             .WithSummary("Process-local performance counters");
+        endpoints.MapSystemJobEndpoints();
         var api = endpoints.MapGroup(string.Empty);
         endpoints.MapAuthEndpoints();
         api.MapWorkOrderEndpoints();
@@ -24,13 +39,13 @@ public static class ApiEndpointExtensions
         api.MapProductionIssueEndpoints();
         api.MapMesArchiveEndpoints();
         api.MapModelProfileEndpoints();
+        api.MapPlanningEndpoints();
         endpoints.MapHub<DashboardHub>("/hubs/dashboard", options => options.CloseOnAuthenticationExpiration = true);
         return endpoints;
     }
 
-    private static async Task<IResult> CheckHealthAsync(
+    private static async Task<IResult> CheckReadinessAsync(
         RotorMonitorDbContext db,
-        IHttpClientFactory httpClientFactory,
         CancellationToken cancellationToken)
     {
         var checks = new Dictionary<string, string>();
@@ -45,10 +60,13 @@ public static class ApiEndpointExtensions
             checks["postgresql"] = "unhealthy";
         }
 
-        checks["mesAuthentication"] = await CheckHttpDependencyAsync(
-            httpClientFactory.CreateClient("MesAuthentication"), cancellationToken);
-        checks["mesData"] = await CheckHttpDependencyAsync(
-            httpClientFactory.CreateClient("MesData"), cancellationToken);
+        try
+        {
+            checks["schema"] = (await db.Database.GetPendingMigrationsAsync(cancellationToken)).Any()
+                ? "migration-required"
+                : "healthy";
+        }
+        catch { checks["schema"] = "unhealthy"; }
 
         var healthy = checks.Values.All(x => x == "healthy");
         return Results.Json(new
@@ -59,22 +77,4 @@ public static class ApiEndpointExtensions
         }, statusCode: healthy ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable);
     }
 
-    private static async Task<string> CheckHttpDependencyAsync(
-        HttpClient client,
-        CancellationToken cancellationToken)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(3));
-        try
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Head, "");
-            using var response = await client.SendAsync(
-                request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-            return (int)response.StatusCode < 500 ? "healthy" : "unhealthy";
-        }
-        catch
-        {
-            return "unhealthy";
-        }
-    }
 }

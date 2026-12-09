@@ -11,8 +11,11 @@ public sealed class OverviewBroadcastWorker(
     IServiceScopeFactory scopes,
     OverviewSubscriptions subscriptions,
     IHubContext<DashboardHub> hub,
+    SystemJobMonitor monitor,
     ILogger<OverviewBroadcastWorker> logger) : BackgroundService
 {
+    private const string Job = "dashboard-broadcast";
+    private readonly string _instance = $"{Environment.MachineName}:{Environment.ProcessId}";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -22,7 +25,9 @@ public sealed class OverviewBroadcastWorker(
         {
             while (await timer.WaitForNextTickAsync(stoppingToken))
             {
-                await Parallel.ForEachAsync(subscriptions.ActiveScopes(),new ParallelOptions {
+                var active = subscriptions.ActiveScopes().ToArray();
+                await monitor.StartedAsync(Job, _instance, stoppingToken);
+                await Parallel.ForEachAsync(active,new ParallelOptions {
                     MaxDegreeOfParallelism=2,CancellationToken=stoppingToken
                 },async (subscription,token)=>
                 {
@@ -56,6 +61,7 @@ public sealed class OverviewBroadcastWorker(
                         logger.LogWarning(exception, "Overview broadcast failed for {ProcessType}, {Days} days",processType, days);
                     }
                 });
+                await monitor.SucceededAsync(Job, _instance, active.Length, stoppingToken);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }

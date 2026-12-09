@@ -76,7 +76,7 @@ await using (var legacy = new RotorMonitorDbContext(new DbContextOptionsBuilder<
     var deploymentSql = await File.ReadAllTextAsync("deployment/update-production-20261111.sql", token);
     await legacy.Database.ExecuteSqlRawAsync(deploymentSql, token);
     var profile = await legacy.MachineProcessStates.SingleAsync(token);
-    Check(profile.ProcessType == insert && profile.CurrentWorkOrder == "LEGACY-WO" && profile.CalibrationRequestCount == 7 && profile.AlarmCount == 9,
+    Check(profile.ProcessType == insert && profile.CurrentWorkOrderRecord!.WorkOrderNumber == "LEGACY-WO" && profile.CalibrationRequestCount == 7 && profile.AlarmCount == 9,
         "migration preserves legacy process, WO and lifetime counters");
     Check((await legacy.MachineStatusEvents.SingleAsync(token)).ProcessType == insert && !await legacy.MachineProcessChanges.AnyAsync(token),
         "migration scopes old events without inventing switch history");
@@ -91,17 +91,17 @@ async Task Heartbeat(string process, int second, string status = "ONLINE")
     var clock = new FixedClock(origin.AddSeconds(second));
     var service = new MachineService(db, new MachineRegistrationService(db, clock),
         provider.GetRequiredService<IHubContext<DashboardHub>>(), clock,
-        Options.Create(new RetentionOptions()), NullLogger<MachineService>.Instance);
+        NullLogger<MachineService>.Instance);
     await service.RecordHeartbeatAsync(new("MC-01", mac, status, ProcessType: process, DeviceName: "TEST-PC"), token);
 }
 async Task Send(string process, string serial, int second)
 {
     await using var scope = provider.CreateAsyncScope();
     var request = new ProductionResultRequest(Guid.NewGuid(), origin.AddSeconds(second),
-        new("MC-01", "MC-01", process, process, process, "OP-" + process, mac),
-        new(process == balance ? "BAL-WO" : "INS-WO", serial, null, null), null,
-        new("PASS", process == balance ? 10 : 20, null, null), null, new(serial, null, null),
-        ProcessType: process, OperationCode: process);
+        new("MC-01", "MC-01", process, "OP-" + process, mac),
+        new(process == balance ? "BAL-WO" : "INS-WO", serial, null, null),
+        new("PASS", process == balance ? 10 : 20, null, null),
+        ProcessType: process);
     await scope.ServiceProvider.GetRequiredService<ProductionResultService>().AcceptAsync(request, token);
 }
 await Heartbeat(balance, 1);
@@ -115,7 +115,7 @@ await Send(balance, "BAL-BUFFERED", 3);
 await Db(async db =>
 {
     Check((await db.Machines.SingleAsync(token)).ProcessType == insert, "buffered Balance result does not change current Insert assignment");
-    Check((await db.MachineStates.SingleAsync(token)).CurrentWorkOrder == "INS-WO", "buffered result cannot overwrite current WO");
+    Check((await db.MachineStates.Include(x => x.CurrentWorkOrderRecord).SingleAsync(token)).CurrentWorkOrderRecord!.WorkOrderNumber == "INS-WO", "buffered result cannot overwrite current WO");
     Check(await db.MachineProcessStates.CountAsync(token) == 2, "one computer has two durable process memberships");
     Check(await db.MachineProcessChanges.CountAsync(token) == 1, "one transition recorded");
 });
@@ -125,11 +125,11 @@ await Send(insert, "INS-BUFFERED", 12);
 await Db(async db =>
 {
     Check((await db.Machines.SingleAsync(token)).ProcessType == balance, "stale heartbeat and old Insert result cannot undo return to Balance");
-    Check((await db.MachineStates.SingleAsync(token)).CurrentWorkOrder is null, "switch clears live job until fresh production");
+    Check((await db.MachineStates.SingleAsync(token)).CurrentWorkOrderRefId is null, "switch clears live job until fresh production");
     Check(await db.MachineProcessChanges.CountAsync(token) == 2, "round trip has exactly two transitions");
 });
 await Send(balance, "BAL-BUFFERED-RETURN", 4);
-await Db(async db => Check((await db.MachineStates.SingleAsync(token)).CurrentWorkOrder is null,
+await Db(async db => Check((await db.MachineStates.SingleAsync(token)).CurrentWorkOrderRefId is null,
     "buffered result from previous Balance assignment cannot restore live job after return"));
 await Send(balance, "BAL-FRESH", 21);
 await Task.WhenAll(Enumerable.Range(0, 30).Select(i => Heartbeat(insert, 100 + i, "ALARM")));
@@ -149,12 +149,12 @@ await Db(async db =>
     var changes = await db.MachineProcessChanges.OrderBy(x => x.ChangedAt).ToListAsync(token);
     Check(changes.Zip(changes.Skip(1)).All(x => x.First.ProcessType == x.Second.PreviousProcessType && x.First.ChangedAt < x.Second.ChangedAt),
         "transition chain is ordered and continuous");
-    Check((await db.MachineStates.SingleAsync(token)).CurrentWorkOrder == "INS-WO", "mixed concurrent results preserve Insert live WO");
+    Check((await db.MachineStates.Include(x => x.CurrentWorkOrderRecord).SingleAsync(token)).CurrentWorkOrderRecord!.WorkOrderNumber == "INS-WO", "mixed concurrent results preserve Insert live WO");
     foreach (var profile in await db.MachineProcessStates.ToListAsync(token))
         Check(profile.AlarmCount == await db.MachineStatusEvents.CountAsync(x => x.ProcessType == profile.ProcessType && x.Status == MachineStatus.Error, token),
             "profile alarm counter matches durable episodes: " + profile.ProcessType);
     await using var transaction = await db.Database.BeginTransactionAsync(token);
-    await new MachineRegistrationService(db, TimeProvider.System).RegisterFromHeartbeatAsync("MC-01", mac, "TEST-PC", balance, origin.AddSeconds(500), token);
+    await new MachineRegistrationService(db, TimeProvider.System).RegisterFromHeartbeatAsync("MC-01", mac, "TEST-PC", null, balance, origin.AddSeconds(500), token);
     await transaction.RollbackAsync(token);
 });
 await Db(async db => Check((await db.Machines.SingleAsync(token)).ProcessType == insert,

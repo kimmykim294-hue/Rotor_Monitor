@@ -50,6 +50,7 @@ function IssueDetail({ issue, revision, tick, refresh,systemKey }) {
 export default function ProductionIssues({ revision, processType='ACTIVE_BALANCE', systemKey='balance' }) {
   const [includeResolved, setIncludeResolved] = useState(false)
   const [page, setPage] = useState(1)
+  const [cursors, setCursors] = useState([null])
   const [selectedId, setSelectedId] = useState(null)
   const [tick, setTick] = useState(0)
   useEffect(() => {
@@ -57,15 +58,20 @@ export default function ProductionIssues({ revision, processType='ACTIVE_BALANCE
     return () => window.clearInterval(timer)
   }, [])
   const resource = useApiResource(async options => {
-    const result = await rotorApi.productionIssues(includeResolved, page, options, processType)
+    const result = await rotorApi.productionIssues(includeResolved, page, options, processType, cursors[page - 1])
     if (!Array.isArray(result?.items)) throw new Error('Issue records are unavailable. Please try again.')
     return { ...result, scope: `${includeResolved}:${page}` }
-  }, [includeResolved, page, processType], `${revision}:${tick}`)
+  }, [includeResolved, page, processType, cursors], `${revision}:${tick}`)
   const current = resource.data?.scope === `${includeResolved}:${page}`
   const items = current ? resource.data?.items || [] : []
   const pending = resource.loading || (!current && !resource.error)
   const selected = items.find(item => item.id === selectedId) || items[0]
-  const changeScope = value => { setIncludeResolved(value); setPage(1); setSelectedId(null) }
+  const changeScope = value => { setIncludeResolved(value); setPage(1); setCursors([null]); setSelectedId(null) }
+  const nextPage = () => {
+    if (!resource.data?.nextCursor) return
+    setCursors(current => { const copy = current.slice(0, page); copy[page] = resource.data.nextCursor; return copy })
+    setPage(value => value + 1)
+  }
   const refresh = () => setTick(value => value + 1)
   const empty = current && !resource.error && items.length === 0
   return <div className="pi-page">
@@ -75,7 +81,7 @@ export default function ProductionIssues({ revision, processType='ACTIVE_BALANCE
     {resource.error && <div className="pi-error" role="alert"><Icon name="bell"/><div><strong>Unable to refresh issues</strong><p>{resource.error}</p></div><button onClick={refresh}>Try again</button></div>}
     {pending && !current && <div className="pi-loading" role="status"><Icon name="clock" size={28}/><h2>Loading production issues</h2><p>Retrieving the latest incident records…</p></div>}
     {empty && <section className="pi-empty" aria-label="No issues"><span className="pi-empty-kicker">{includeResolved ? 'ISSUE HISTORY' : page > 1 ? 'END OF RESULTS' : 'ATTENTION QUEUE'}</span><div className="pi-empty-symbol"><Icon name={includeResolved || page > 1 ? 'list' : 'check'} size={38}/><span/></div><h2>{page > 1 ? 'You’ve reached the end' : includeResolved ? 'No incidents recorded yet' : 'Nothing needs your attention'}</h2><p>{page > 1 ? 'There are no more issues on this page. Return to the previous page to continue reviewing.' : includeResolved ? 'Recorded incidents and their resolution history will appear here.' : 'No open work order or line-lock issues were found. New incidents will appear here as they are detected.'}</p><div className="pi-empty-actions">{page > 1 ? <button className="pi-primary" onClick={() => setPage(value => value - 1)}><Icon name="back" size={16}/>Previous page</button> : <button className="pi-primary" onClick={() => navigate(`/${systemKey}/overview`)}><Icon name="grid" size={16}/>Back to Overview</button>}{!includeResolved && <button className="pi-text-button" onClick={() => changeScope(true)}>View issue history<Icon name="chev" size={15}/></button>}</div><div className="pi-empty-note"><Icon name="link" size={14}/>This queue tracks WO / line exceptions, not all machine alarms.</div></section>}
-    {items.length > 0 && <div className="pi-layout"><section className="pi-list" aria-label="Issue list"><div className="pi-list-heading"><div><h2>{includeResolved ? 'Incident history' : 'Attention queue'}</h2><p>Most recently detected first</p></div><span>{items.length} on this page</span></div><div className="pi-list-items">{items.map(issue => <button key={issue.id} type="button" aria-pressed={selected?.id === issue.id} className={`pi-item ${selected?.id === issue.id ? 'selected' : ''}`} onClick={() => setSelectedId(issue.id)}><div className="pi-item-top"><span className="pi-machine-icon"><Icon name="machine" size={19}/></span><strong>{issue.machineId}</strong><Status value={issue.status}/></div><span className="pi-item-wo">WO <b>{issue.workOrder}</b></span><span className="pi-item-reason">{reason(issue)}</span><span className="pi-item-foot"><span>{issue.occurrenceCount} occurrence{issue.occurrenceCount === 1 ? '' : 's'}</span><span>{formatTime(issue.lastSeenAt)}</span></span></button>)}</div><div className="pi-pager"><button aria-label="Previous page" disabled={page === 1 || pending} onClick={() => setPage(value => value - 1)}><Icon name="back" size={16}/></button><span>Page <strong>{page}</strong></span><button aria-label="Next page" disabled={items.length < 50 || pending} onClick={() => setPage(value => value + 1)}><Icon name="chev" size={16}/></button></div></section><IssueDetail systemKey={systemKey} key={selected.id} issue={selected} revision={revision} tick={tick} refresh={resource.reload}/></div>}
+    {items.length > 0 && <div className="pi-layout"><section className="pi-list" aria-label="Issue list"><div className="pi-list-heading"><div><h2>{includeResolved ? 'Incident history' : 'Attention queue'}</h2><p>Most recently detected first</p></div><span>{items.length} on this page</span></div><div className="pi-list-items">{items.map(issue => <button key={issue.id} type="button" aria-pressed={selected?.id === issue.id} className={`pi-item ${selected?.id === issue.id ? 'selected' : ''}`} onClick={() => setSelectedId(issue.id)}><div className="pi-item-top"><span className="pi-machine-icon"><Icon name="machine" size={19}/></span><strong>{issue.machineId}</strong><Status value={issue.status}/></div><span className="pi-item-wo">WO <b>{issue.workOrder}</b></span><span className="pi-item-reason">{reason(issue)}</span><span className="pi-item-foot"><span>{issue.occurrenceCount} occurrence{issue.occurrenceCount === 1 ? '' : 's'}</span><span>{formatTime(issue.lastSeenAt)}</span></span></button>)}</div><div className="pi-pager"><button aria-label="Previous page" disabled={page === 1 || pending} onClick={() => setPage(value => value - 1)}><Icon name="back" size={16}/></button><span>Page <strong>{page}</strong></span><button aria-label="Next page" disabled={!resource.data?.hasMore || pending} onClick={nextPage}><Icon name="chev" size={16}/></button></div></section><IssueDetail systemKey={systemKey} key={selected.id} issue={selected} revision={revision} tick={tick} refresh={resource.reload}/></div>}
     <section className="pi-workflow" aria-label="Issue handling workflow"><div className="pi-workflow-title"><span className="pi-eyebrow">RESPONSE WORKFLOW</span><h2>From detection to resolution</h2></div>{[['01', 'Investigate', 'Review the failure reason, machine and WO.'], ['02', 'Acknowledge', 'Mark it as being investigated — not resolved.'], ['03', 'Verify & resolve', 'Confirm the corrected WO and retain the audit trail.']].map(([number, title, description]) => <div className="pi-workflow-step" key={number}><span>{number}</span><div><strong>{title}</strong><p>{description}</p></div></div>)}</section>
   </div>
 }

@@ -20,7 +20,9 @@ app.Logger.LogInformation("Environment={Environment}; DB={Host}:{Port}/{Database
     app.Environment.EnvironmentName, database.Host, database.Port, database.Database,
     builder.Configuration.GetValue<bool>("MesArchive:ProductionSyncEnabled"));
 
-await app.InitializeDatabaseAsync();
+// Database migrations are an explicit deployment step. API startup must never
+// mutate a production schema or hold an unplanned table lock.
+await app.WarmApplicationAsync();
 app.UseRotorMonitorApi();
 app.MapRotorMonitorEndpoints();
 

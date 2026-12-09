@@ -1,6 +1,4 @@
 using Microsoft.AspNetCore.Diagnostics;
-using Microsoft.EntityFrameworkCore;
-using RotorMonitor.Api.Data;
 using RotorMonitor.Api.Services;
 using Microsoft.Extensions.Options;
 using RotorMonitor.Api.Options;
@@ -24,13 +22,11 @@ public static class ApplicationBuilderExtensions
         return app;
     }
 
-    public static async Task InitializeDatabaseAsync(
+    public static async Task WarmApplicationAsync(
         this WebApplication app,
         CancellationToken cancellationToken = default)
     {
         await using var scope = app.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<RotorMonitorDbContext>();
-        await db.Database.MigrateAsync(cancellationToken);
         var performance = scope.ServiceProvider.GetRequiredService<IOptions<PerformanceOptions>>().Value;
         if (performance.WarmOverviewOnStartup)
         {
@@ -48,7 +44,6 @@ public static class ApplicationBuilderExtensions
         var status = exception switch
         {
             BadHttpRequestException badRequest => badRequest.StatusCode,
-            SourceLogConflictException => StatusCodes.Status409Conflict,
             ProductionBusyException => StatusCodes.Status503ServiceUnavailable,
             ArgumentException => StatusCodes.Status400BadRequest,
             InvalidOperationException => StatusCodes.Status409Conflict,

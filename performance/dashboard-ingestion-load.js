@@ -69,15 +69,12 @@ export function ingest() {
       partNo: 'LOAD-PART',
       partName: 'Load-test part',
     },
-    program: { subProgram: 'LOAD', subProgramVersion: '1.0' },
     balanceResult: {
       result: Math.random() < 0.9 ? 'PASS' : 'FAIL',
       cycleTimeSeconds: 12,
       failure: null,
       measurements: { RPM_Ref: 1500 },
     },
-    traceability: null,
-    source: { sourceLogId: `load-${suffix}`, testItemFilePath: null, logDataFilePath: null },
   })
   const response = http.post(`${baseUrl}/production-results`, payload, { headers })
   ingestionLatency.add(response.timings.duration)

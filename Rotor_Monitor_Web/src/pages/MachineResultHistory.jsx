@@ -81,8 +81,8 @@ export default function MachineResultHistory({ machineId, system, systemKey, goB
         workOrder: lockedWorkOrder,
         processType: system.processType,
       })
-      const match = file.disposition?.match(/filename\*?=(?:UTF-8''|\")?([^\";]+)/i)
-      const fileName = match ? decodeURIComponent(match[1].replace(/\"$/, '')) : `${machineId}_${lockedWorkOrder}_results.xlsx`
+      const match = file.disposition?.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i)
+      const fileName = match ? decodeURIComponent(match[1].replace(/"$/, '')) : `${machineId}_${lockedWorkOrder}_results.xlsx`
       const url = URL.createObjectURL(file.blob)
       const link = document.createElement('a')
       link.href = url

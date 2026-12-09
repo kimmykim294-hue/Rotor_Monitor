@@ -4,14 +4,18 @@ using RotorMonitor.Api.Data;
 namespace RotorMonitor.Api.Services;
 
 public sealed class WorkOrderGroupBackfillWorker(IServiceScopeFactory scopes,
-    ILogger<WorkOrderGroupBackfillWorker> logger, MesProductionSyncTrigger? trigger = null) : BackgroundService
+    SystemJobMonitor monitor,
+    ILogger<WorkOrderGroupBackfillWorker> logger) : BackgroundService
 {
+    private const string Job = "wo-group-backfill";
+    private readonly string _instance = $"{Environment.MachineName}:{Environment.ProcessId}";
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
+                await monitor.StartedAsync(Job, _instance, stoppingToken);
                 await using var scope = scopes.CreateAsyncScope();
                 var db = scope.ServiceProvider.GetRequiredService<RotorMonitorDbContext>();
                 await using var transaction = await db.Database.BeginTransactionAsync(stoppingToken);
@@ -24,7 +28,8 @@ public sealed class WorkOrderGroupBackfillWorker(IServiceScopeFactory scopes,
                 else if (state[0].LastId >= state[0].TargetId)
                 {
                     logger.LogInformation("WO group history backfill is complete.");
-                    trigger?.Request();
+                    await transaction.CommitAsync(stoppingToken);
+                    await monitor.SucceededAsync(Job, _instance, 0, stoppingToken);
                     return;
                 }
                 else
@@ -41,9 +46,14 @@ public sealed class WorkOrderGroupBackfillWorker(IServiceScopeFactory scopes,
                     await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE work_order_group_backfill SET \"LastId\" = {next} WHERE \"Id\" = 1", stoppingToken);
                     await transaction.CommitAsync(stoppingToken);
                 }
+                await monitor.SucceededAsync(Job, _instance, 1, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
-            catch (Exception exception) { logger.LogWarning(exception, "WO group backfill will retry; production history is unchanged."); }
+            catch (Exception exception)
+            {
+                logger.LogWarning(exception, "WO group backfill will retry; production history is unchanged.");
+                await monitor.FailedAsync(Job, _instance, exception, CancellationToken.None);
+            }
             try { await Task.Delay(1000, stoppingToken); }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
         }

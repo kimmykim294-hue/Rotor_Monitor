@@ -111,18 +111,18 @@ var checks = new (string Name, string Sql)[]
                    count(*) FILTER (WHERE "Result" = 'FAIL') AS fail,
                    coalesce(sum("CycleTimeSeconds") FILTER (WHERE "CycleTimeSeconds" >= 0), 0) AS cycle_total,
                    count(*) FILTER (WHERE "CycleTimeSeconds" >= 0) AS cycle_samples,
-                   e."ProcessType" AS process_type, e."OperationCode" AS operation_code,
+                   e."ProcessType" AS process_type,
                    coalesce(sum(d."RPM_Ref"), 0) AS rpm_total,
                    count(d."RPM_Ref") AS rpm_samples
             FROM production_result_events e
             LEFT JOIN balance_result_details d ON d."ProductionResultEventId" = e."Id"
             WHERE e."Disposition" = 'PRODUCTION'
-            GROUP BY bucket, machine, wo, process_type, operation_code
+            GROUP BY bucket, machine, wo, process_type
         ), actual AS (
             SELECT "BucketStart" AS bucket, "MachineId" AS machine, "WorkOrder" AS wo,
                    "PassAttempts" AS pass, "FailAttempts" AS fail,
                    "CycleTimeTotalSeconds" AS cycle_total, "CycleTimeSamples" AS cycle_samples,
-                   "ProcessType" AS process_type, "OperationCode" AS operation_code,
+                   "ProcessType" AS process_type,
                    "RpmTotal" AS rpm_total, "RpmSamples" AS rpm_samples
             FROM production_hourly_summaries
         )
@@ -136,12 +136,12 @@ var checks = new (string Name, string Sql)[]
         WITH expected AS (
             SELECT date_trunc('hour', "ResultAt" AT TIME ZONE 'Asia/Bangkok') AT TIME ZONE 'Asia/Bangkok' AS bucket,
                    "MachineId" AS machine, "WorkOrder" AS wo,
-                   "ProcessType" AS process_type, "OperationCode" AS operation_code, count(*) AS output
+                   "ProcessType" AS process_type, count(*) AS output
             FROM serial_latest_results WHERE "Result" = 'PASS'
-            GROUP BY bucket, machine, wo, process_type, operation_code
+            GROUP BY bucket, machine, wo, process_type
         ), actual AS (
             SELECT "BucketStart" AS bucket, "MachineId" AS machine, "WorkOrder" AS wo,
-                   "ProcessType" AS process_type, "OperationCode" AS operation_code,
+                   "ProcessType" AS process_type,
                    "Output" AS output
             FROM production_hourly_summaries WHERE "Output" <> 0
         )
@@ -154,35 +154,32 @@ var checks = new (string Name, string Sql)[]
     ("archived daily totals vs process summaries", """
         SELECT count(*) FROM work_order_process_summaries w
         LEFT JOIN (
-            SELECT "WorkOrder" AS wo, "ProcessType" AS process_type, "OperationCode" AS operation_code,
+            SELECT "WorkOrder" AS wo, "ProcessType" AS process_type,
                    sum("PassAttempts") AS pass, sum("FailAttempts") AS fail,
                    sum("Output") AS output
-            FROM production_daily_summaries GROUP BY "WorkOrder", "ProcessType", "OperationCode"
+            FROM production_daily_summaries GROUP BY "WorkOrder", "ProcessType"
         ) d ON d.wo = w."WorkOrder" AND d.process_type = w."ProcessType"
-             AND d.operation_code = w."OperationCode"
         WHERE w."Status" = 'ARCHIVED' AND
               (coalesce(d.pass, 0) <> w."PassAttemptQty" OR coalesce(d.fail, 0) <> w."FailAttemptQty" OR
                coalesce(d.output, 0) <> w."CurrentPassQty")
         """),
     ("unarchived process counters vs raw/latest", """
         WITH attempts AS (
-            SELECT "WorkOrder" AS wo, "ProcessType" AS process_type, "OperationCode" AS operation_code,
+            SELECT "WorkOrder" AS wo, "ProcessType" AS process_type,
                    count(*) FILTER (WHERE "Result" = 'PASS') AS pass,
                    count(*) FILTER (WHERE "Result" = 'FAIL') AS fail
             FROM production_result_events
             WHERE "Disposition" = 'PRODUCTION'
-            GROUP BY "WorkOrder", "ProcessType", "OperationCode"
+            GROUP BY "WorkOrder", "ProcessType"
         ), outputs AS (
-            SELECT "WorkOrder" AS wo, "ProcessType" AS process_type, "OperationCode" AS operation_code,
+            SELECT "WorkOrder" AS wo, "ProcessType" AS process_type,
                    count(*) AS output
             FROM serial_latest_results WHERE "Result" = 'PASS'
-            GROUP BY "WorkOrder", "ProcessType", "OperationCode"
+            GROUP BY "WorkOrder", "ProcessType"
         )
         SELECT count(*) FROM work_order_process_summaries w
         LEFT JOIN attempts a ON a.wo = w."WorkOrder" AND a.process_type = w."ProcessType"
-             AND a.operation_code = w."OperationCode"
         LEFT JOIN outputs o ON o.wo = w."WorkOrder" AND o.process_type = w."ProcessType"
-             AND o.operation_code = w."OperationCode"
         WHERE w."Status" <> 'ARCHIVED' AND
               (coalesce(a.pass, 0) <> w."PassAttemptQty" OR
                coalesce(a.fail, 0) <> w."FailAttemptQty" OR
@@ -266,17 +263,17 @@ static async Task RunIsolatedHourlyScenariosAsync(NpgsqlConnection connection)
     var secondAt = firstAt.AddHours(2);
     var backdatedAt = firstAt.AddHours(-1);
 
-    await service.RecordAttemptAsync(firstAt, "AUDIT-M1", "AUDIT-WO", "ACTIVE_BALANCE", "ACTIVE_BALANCE", "PASS", 10, 1000,
+    await service.RecordAttemptAsync(firstAt, "AUDIT-M1", "AUDIT-WO", "ACTIVE_BALANCE", "PASS", 10, 1000,
         receivedAt, CancellationToken.None);
-    await service.AdjustOutputAsync(firstAt, "AUDIT-M1", "AUDIT-WO", "ACTIVE_BALANCE", "ACTIVE_BALANCE", 1,
+    await service.AdjustOutputAsync(firstAt, "AUDIT-M1", "AUDIT-WO", "ACTIVE_BALANCE", 1,
         receivedAt, CancellationToken.None);
-    await service.RecordAttemptAsync(secondAt, "AUDIT-M2", "AUDIT-WO", "ACTIVE_BALANCE", "ACTIVE_BALANCE", "FAIL", 20, null,
+    await service.RecordAttemptAsync(secondAt, "AUDIT-M2", "AUDIT-WO", "ACTIVE_BALANCE", "FAIL", 20, null,
         receivedAt, CancellationToken.None);
-    await service.AdjustOutputAsync(firstAt, "AUDIT-M1", "AUDIT-WO", "ACTIVE_BALANCE", "ACTIVE_BALANCE", -1,
+    await service.AdjustOutputAsync(firstAt, "AUDIT-M1", "AUDIT-WO", "ACTIVE_BALANCE", -1,
         receivedAt, CancellationToken.None);
-    await service.RecordAttemptAsync(backdatedAt, "AUDIT-M1", "AUDIT-WO", "ACTIVE_BALANCE", "ACTIVE_BALANCE", "PASS", null, 900,
+    await service.RecordAttemptAsync(backdatedAt, "AUDIT-M1", "AUDIT-WO", "ACTIVE_BALANCE", "PASS", null, 900,
         receivedAt, CancellationToken.None);
-    await service.AdjustOutputAsync(backdatedAt, "AUDIT-M1", "AUDIT-WO", "ACTIVE_BALANCE", "ACTIVE_BALANCE", 1,
+    await service.AdjustOutputAsync(backdatedAt, "AUDIT-M1", "AUDIT-WO", "ACTIVE_BALANCE", 1,
         receivedAt, CancellationToken.None);
 
     await using var verify = new NpgsqlCommand("""

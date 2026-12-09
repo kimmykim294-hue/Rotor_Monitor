@@ -5,8 +5,6 @@ using RotorMonitor.Api.Contracts;
 using RotorMonitor.Api.Data;
 using RotorMonitor.Api.Domain;
 using RotorMonitor.Api.Realtime;
-using Microsoft.Extensions.Options;
-using RotorMonitor.Api.Options;
 
 namespace RotorMonitor.Api.Services;
 
@@ -15,7 +13,6 @@ public sealed class MachineService(
     MachineRegistrationService machineRegistrationService,
     IHubContext<DashboardHub> dashboardHub,
     TimeProvider timeProvider,
-    IOptions<RetentionOptions> retentionOptions,
     ILogger<MachineService> logger)
 {
     private static bool KeepsStatusMessage(string status) =>
@@ -195,84 +192,13 @@ public sealed class MachineService(
     private async Task CompleteCurrentWorkOrderAsync(string machineId, DateTimeOffset occurredAt,
         CancellationToken cancellationToken)
     {
-        var now = timeProvider.GetUtcNow();
-        if (occurredAt < now.AddMinutes(-2) || occurredAt > now.AddMinutes(1)) return;
-        var machineRefId = await db.Machines.Where(x => x.MachineId == machineId).Select(x => x.Id).SingleAsync(cancellationToken);
         var candidate = await db.MachineStates.AsNoTracking()
             .Where(x => x.Machine.MachineId == machineId).Select(x => x.CurrentWorkOrderRecord == null ? null : x.CurrentWorkOrderRecord.WorkOrderNumber)
             .SingleOrDefaultAsync(cancellationToken);
         if (string.IsNullOrWhiteSpace(candidate)) return;
-
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        // Use the same lock order as result ingestion and retention.
-        await ProductionConcurrency.LockWorkOrderAsync(db, candidate, cancellationToken);
-        await db.Database.ExecuteSqlInterpolatedAsync(
-            $"SELECT pg_advisory_xact_lock(741902, hashtext({machineId}))", cancellationToken);
-        // Lock the heartbeat row too: another heartbeat must not replace this alarm mid-check.
-        var current = await db.MachineStates.FromSqlInterpolated(
-            $"SELECT * FROM machine_states WHERE \"MachineRefId\" = {machineRefId} FOR UPDATE")
-            .AsNoTracking().SingleOrDefaultAsync(cancellationToken);
-        if (current is null) return;
-        var candidateRefId = await db.WorkOrders.Where(x => x.WorkOrderNumber == candidate)
-            .Select(x => (long?)x.Id).SingleAsync(cancellationToken);
-        if (current.CurrentWorkOrderRefId != candidateRefId || current.LastHeartbeatAt != occurredAt ||
-            !WorkOrderCompletion.IsTargetReachedAlarm(current.Status, current.StatusMessage)) return;
-        // A delayed alarm must not close a work order with newer production evidence.
-        var hasNewerResult = await db.ProductionResultEvents.AsNoTracking().AnyAsync(x =>
-            x.Machine!.MachineId == machineId && x.Disposition == "PRODUCTION" && x.ResultAt > occurredAt, cancellationToken);
-        if (hasNewerResult) return;
-        var latestResult = await db.ProductionResultEvents.AsNoTracking()
-            .Where(x => x.Machine!.MachineId == machineId && x.WorkOrderRecord!.WorkOrderNumber == candidate && x.Disposition == "PRODUCTION" &&
-                db.Machines.Any(m => m.MachineId == machineId && m.ProcessType == x.ProcessType))
-            .OrderByDescending(x => x.ReceivedAt).ThenByDescending(x => x.ResultAt)
-            .Select(x => new { x.ProcessType, x.OperationCode })
-            .FirstOrDefaultAsync(cancellationToken);
-        if (latestResult is null) return;
-        var completionSource = WorkOrderCompletion.IsMoNotInlineOrClosed(current.StatusMessage)
-            ? "MO_NOT_INLINE_OR_CLOSED_ALARM" : "TARGET_REACHED_ALARM";
-        var changed = await db.WorkOrderProcessSummaries.Include(x => x.WorkOrderRecord).Where(x => x.WorkOrderRecord!.WorkOrderNumber == candidate &&
-                x.ProcessType == latestResult.ProcessType && x.OperationCode == latestResult.OperationCode &&
-                x.Status == "ACTIVE")
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(x => x.Status, "COMPLETED")
-                .SetProperty(x => x.CompletedAt, now)
-                .SetProperty(x => x.PurgeAfter, now.AddDays(retentionOptions.Value.CompletedWorkOrderDays))
-                .SetProperty(x => x.CompletionSource, completionSource)
-                .SetProperty(x => x.UpdatedAt, now), cancellationToken);
-        if (changed > 0 && latestResult.ProcessType == ProductionProcesses.ActiveBalance)
-        {
-            // Preserve the legacy WO status for Balance consumers; retention is process-scoped.
-            await db.WorkOrders.Where(x => x.WorkOrderNumber == candidate && x.Status == "ACTIVE")
-                .ExecuteUpdateAsync(setters => setters
-                    .SetProperty(x => x.Status, "COMPLETED")
-                    .SetProperty(x => x.CompletedAt, now)
-                    .SetProperty(x => x.PurgeAfter, now.AddDays(retentionOptions.Value.CompletedWorkOrderDays))
-                    .SetProperty(x => x.UpdatedAt, now), cancellationToken);
-        }
-        await transaction.CommitAsync(cancellationToken);
-        if (changed == 0) return;
-        logger.LogInformation("Work order {WorkOrder} process {ProcessType}/{OperationCode} completed by completion alarm from {MachineId} at {OccurredAt}",
-            candidate, latestResult.ProcessType, latestResult.OperationCode, machineId, occurredAt);
-        var order = await db.WorkOrders.AsNoTracking().SingleAsync(x => x.WorkOrderNumber == candidate, cancellationToken);
-        var summary = await db.WorkOrderProcessSummaries.Include(x => x.WorkOrderRecord).AsNoTracking().SingleAsync(x =>
-            x.WorkOrderRecord!.WorkOrderNumber == candidate && x.ProcessType == latestResult.ProcessType &&
-            x.OperationCode == latestResult.OperationCode, cancellationToken);
-        try
-        {
-            await dashboardHub.Clients.Group(DashboardHub.ProductionEventsGroup).SendAsync("WorkOrderCompleted", new
-            {
-                workOrder = candidate,
-                latestResult.ProcessType,
-                latestResult.OperationCode,
-                order.TargetQty,
-                actualQty = summary.CurrentPassQty,
-                summary.CompletedAt
-            }, CancellationToken.None);
-        }
-        catch (Exception exception)
-        {
-            logger.LogWarning(exception, "Work order {WorkOrder} completed but realtime notification failed.", candidate);
-        }
+        logger.LogInformation(
+            "Completion alarm from {MachineId} for {WorkOrder} at {OccurredAt} retained as diagnostic only; local part progress is authoritative.",
+            machineId, candidate, occurredAt);
     }
 
     public async Task<object> GetAllAsync(CancellationToken cancellationToken)

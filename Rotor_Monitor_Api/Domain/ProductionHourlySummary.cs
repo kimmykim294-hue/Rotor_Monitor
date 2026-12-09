@@ -9,7 +9,6 @@ public sealed class ProductionHourlySummary
     public Machine Machine { get; set; } = null!;
     public WorkOrder WorkOrderRecord { get; set; } = null!;
     public string ProcessType { get; set; } = ProductionProcesses.ActiveBalance;
-    public string OperationCode { get; set; } = ProductionProcesses.ActiveBalance;
     public int PassAttempts { get; set; }
     public int FailAttempts { get; set; }
     public int TestFailAttempts { get; set; }

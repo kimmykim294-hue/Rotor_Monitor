@@ -1,5 +1,4 @@
 import { usePageState } from '../hooks/usePageState.js'
-import MesSyncStatus from '../components/MesSyncStatus.jsx'
 import { useState } from 'react'
 import { Icon, PageTitle } from '../components/Dashboard.jsx'
 import { rotorApi, toMachineCard } from '../api/rotorApi.js'
@@ -14,23 +13,39 @@ const MACHINE_PAGE_SIZES = [9, 12, 24, 48, 100]
 const statuses = ['Online', 'Offline', 'Idle', 'Maintenance', 'CALCULATE', 'Alarm', 'Moved']
 
 export default function Machines({ system, systemKey, machineStates = {}, statusNow, productionRevision = 0, openMachine }) {
-  const [syncing, setSyncing] = useState(null)
-  const [syncMessage, setSyncMessage] = useState({})
-  const [syncRevision, setSyncRevision] = useState(0)
-  const syncNow = async (event, wo) => {
-    event.stopPropagation()
-    if (syncing) return
-    setSyncing(wo)
-    setSyncMessage(current => ({ ...current, [wo]: '' }))
-    const controller = new AbortController()
-    const timeout = window.setTimeout(() => controller.abort(), 45000)
+  const [machineMenu, setMachineMenu] = useState(null)
+  const [deleteError, setDeleteError] = useState('')
+  const [deleteNotice, setDeleteNotice] = useState('')
+  const [deleteRevision, setDeleteRevision] = useState(0)
+  const [deleting, setDeleting] = useState(false)
+
+  const openMachineMenu = (event, machine) => {
+    if (machine.status !== 'Offline' || deleting) return
+    event.preventDefault()
+    const bounds = event.currentTarget.getBoundingClientRect()
+    setMachineMenu({
+      machine,
+      x: Math.max(4, Math.min(event.clientX || bounds.left, window.innerWidth - 184)),
+      y: Math.max(4, Math.min(event.clientY || bounds.top, window.innerHeight - 52)),
+    })
+  }
+
+  const deleteOfflineMachine = async machine => {
+    setMachineMenu(null)
+    if (!window.confirm(`Permanently delete ${machine.name || machine.id} (${machine.id})?`)) return
+    setDeleteError('')
+    setDeleteNotice('')
+    setDeleting(true)
     try {
-      const result = await rotorApi.syncMachineWorkOrder(wo, { signal: controller.signal })
-      setSyncMessage(current => ({ ...current, [wo]: result?.attempted ? 'Updated · see latest sync status below' : 'Sync unavailable or recently requested · retry shortly' }))
-      setSyncRevision(value => value + 1)
+      await rotorApi.deleteMachine(machine.id)
+      setDeleteNotice(`Deleted ${machine.name || machine.id} (${machine.id}).`)
+      setPage(1)
+      setDeleteRevision(value => value + 1)
     } catch (error) {
-      setSyncMessage(current => ({ ...current, [wo]: error.name === 'AbortError' ? 'Request timed out · retry shortly' : error.message }))
-    } finally { window.clearTimeout(timeout); setSyncing(null) }
+      setDeleteError(error.status === 403 ? 'You do not have permission to delete machines.' : error.message)
+    } finally {
+      setDeleting(false)
+    }
   }
   const [filter, setFilter] = usePageState('filter', 'All', 'status', value => ['All', ...statuses].includes(value))
   const [view, setView] = usePageState('view', 'machines', 'view', value => ['machines', 'work-orders'].includes(value))
@@ -48,8 +63,8 @@ export default function Machines({ system, systemKey, machineStates = {}, status
     options => view === 'machines'
       ? rotorApi.machines({ page, pageSize: machinePageSize, search, status: filter === 'All' ? null : filter.toUpperCase(), processType: system.processType, summary:true, ...utcPeriod(1) }, options)
       : rotorApi.dashboardWorkOrders({ page, pageSize: PAGE_SIZE, search, processType: system.processType }, options),
-    [systemKey, view, page, machinePageSize, search, filter, syncRevision],
-    productionRevision,
+    [systemKey, view, page, machinePageSize, search, filter],
+    `${productionRevision}:${deleteRevision}`,
   )
   const resource = view === 'machines' ? directory : { data: null }
   const workOrderResource = view === 'work-orders' ? directory : { data: null }
@@ -82,6 +97,16 @@ export default function Machines({ system, systemKey, machineStates = {}, status
   const activeResponse = activeResource.data
 
   return <>
+    {deleteError && <div className="data-pending api-error" role="alert">{deleteError}</div>}
+    {(deleting || deleteNotice) && <div className="data-pending" role="status">{deleting ? 'Deleting machine…' : deleteNotice}</div>}
+    {machineMenu && <div className="machine-menu-overlay" onClick={() => setMachineMenu(null)}>
+      <button type="button" className="machine-delete-menu" autoFocus
+        style={{ left: machineMenu.x, top: machineMenu.y }}
+        onKeyDown={event => { if (event.key === 'Escape') setMachineMenu(null) }}
+        onClick={event => { event.stopPropagation(); void deleteOfflineMachine(machineMenu.machine) }}>
+        Delete machine
+      </button>
+    </div>}
     <PageTitle system={system} title="Machines" sub="Live status and production overview for every registered machine" showActions={false}/>
     {activeResource.error && <div className="data-pending api-error"><Icon name="bell"/><div><strong>Unable to load data</strong><span>{activeResource.error}</span></div></div>}
     <section className="floor-machines compact-fleet machines-directory" aria-busy={activeResource.loading}>
@@ -106,17 +131,19 @@ export default function Machines({ system, systemKey, machineStates = {}, status
       {view === 'machines' && <div className="compact-machine-grid">
         {machines.map(machine => {
           const job = machine.status === 'Moved' ? null : machine.currentJob
-          const progress = job?.targetQty > 0 ? Math.min(100, job.actualQty / job.targetQty * 100) : 0
-          return <article role="button" tabIndex={0} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openMachine(machine.id) } }} className={`compact-machine ${machine.status.toLowerCase()}`} key={machine.id} onClick={() => openMachine(machine.id)}>
+          const progress = job?.targetQty > 0 && job.actualQty != null
+            ? Math.min(100, job.actualQty / job.targetQty * 100) : null
+          return <article role="button" tabIndex={0} onContextMenu={event => openMachineMenu(event, machine)} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openMachine(machine.id) } }} className={`compact-machine ${machine.status.toLowerCase()}`} key={machine.id} onClick={() => openMachine(machine.id)}>
             {machine.status === 'Moved' && <small>Current process: {machine.currentProcessType === 'ACTIVE_BALANCE' ? 'Balance' : 'Insert'}</small>}
             <div className="compact-head"><span className="machine-symbol"><i/></span><span className="compact-name"><span className="compact-title-line"><b>{machine.name}</b>{machine.location?.trim() && <span className="compact-location" title={machine.location}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg><span>{machine.location}</span></span>}</span><small><span>{machine.deviceName?.trim() || machine.id}</span>{machine.machineVersion?.trim() && <em title={`Machine version ${machine.machineVersion}`}>v{machine.machineVersion}</em>}</small></span><span className="compact-status"><i/>{machine.status}</span></div>
             <div className="compact-values"><span><small>{systemKey === 'balance' ? 'Avg. cycle time · Current WO' : 'Speed'}</small><strong>{systemKey === 'balance' ? (machine.averageCycleTimeSeconds == null ? '—' : Number(machine.averageCycleTimeSeconds).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })) : machine.speed.toLocaleString()} <em>{systemKey === 'balance' ? 'sec' : 'pcs/min'}</em></strong></span><span><small>Output today</small><strong>{machine.output.toLocaleString()} <em>pcs</em></strong></span></div>
             {['Alarm', 'Maintenance', 'CALCULATE'].includes(machine.status) && machine.statusMessage && <div className={`machine-error-message ${machine.status === 'Maintenance' ? 'maintenance-message' : machine.status === 'CALCULATE' ? 'calculate-message' : ''}`} title={machine.statusMessage}><Icon name="bell" size={13}/><span>{summarizeAlarmReason(machine.statusMessage)}</span></div>}
             <div className="machine-card-job">
               {job ? <><div className="machine-job-product"><span><small>Work Order</small><b title={job.workOrder}>{job.workOrder}</b></span><span><small>Model</small><b title={job.model || undefined}>{job.model || '—'}</b></span><span><small>Rotor No</small><b title={job.partNo || undefined}>{job.partNo || '—'}</b></span><span><small>Rotor Name</small><b title={job.partName || undefined}>{job.partName || '—'}</b></span></div>
-                <strong>{job.actualQty.toLocaleString()} / {job.targetQty.toLocaleString()} <small>pcs</small></strong>
-                <div className="compact-load"><span><i style={{ width: `${progress}%` }}/></span><small>{progress.toFixed(1)}%</small></div>
-                <MesSyncStatus source={job.source} syncedAt={job.mesSyncedAt} failed={job.mesSyncFailed} error={job.mesSyncError} busy={syncing === job.workOrder} disabled={syncing !== null} message={syncMessage[job.workOrder]} onSync={event => syncNow(event, job.workOrder)}/>
+                <small>Part PASS / Part target</small>
+                <strong>{job.actualQty?.toLocaleString() ?? '—'} / {job.targetQty?.toLocaleString() ?? '—'} <small>pcs</small></strong>
+                {progress == null ? <small>{job.partNo ? (job.targetError ?? (job.targetQty === 0 ? 'Part target is 0' : 'No valid planQty for this Part No in WO detail')) : 'Waiting for Part No'}</small>
+                  : <div className="compact-load"><span><i style={{ width: `${progress}%` }}/></span><small>{progress.toFixed(1)}%</small></div>}
               </> : <span>Current WO <b>No active WO</b></span>}
             </div>
           </article>
@@ -152,6 +179,6 @@ export default function Machines({ system, systemKey, machineStates = {}, status
 }
 function PartDeliveryDetails({ workOrder,processType }) {
   const [open,setOpen] = useState(false)
-  return <details onToggle={e=>setOpen(e.currentTarget.open)}><summary>Part targets &amp; MES status</summary>
+  return <details onToggle={e=>setOpen(e.currentTarget.open)}><summary>Part production</summary>
     {open && <PartDeliveries workOrder={workOrder} processType={processType}/>}</details>
 }

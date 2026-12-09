@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { rotorApi } from '../api/rotorApi.js'
 import MesTrialPreview from './MesTrialPreview.jsx'
 import ProfileDetailsDialog from './ProfileDetailsDialog.jsx'
 import './ModelProfiles.css'
+import './ModelProfiles.catalog.css'
+import './ModelProfiles.pagination.css'
 
 const cleanRoute = route => ({
   lineName:route.lineName||'', sectionName:route.sectionName||'', stationName:route.stationName||'',
@@ -30,30 +32,37 @@ export default function ModelProfiles(){
   const [activeTab,setActiveTab]=useState('review')
   const [profileProcessFilter,setProfileProcessFilter]=useState('ALL')
   const [profileSort,setProfileSort]=useState('updated-desc')
+  const [profilePage,setProfilePage]=useState(1)
+  const [profilePageSize,setProfilePageSize]=useState(10)
+  const [profilePagination,setProfilePagination]=useState({page:1,pageSize:10,totalItems:0,totalPages:0,hasPreviousPage:false,hasNextPage:false})
   const [reviewProcessFilter,setReviewProcessFilter]=useState('ALL')
-  const [reviewSort,setReviewSort]=useState('model-asc')
-  const [includeReviewed,setIncludeReviewed]=useState(false)
+  const [reviewSort,setReviewSort]=useState('review-first')
+  const [reviewPage,setReviewPage]=useState(1)
+  const [reviewPageSize,setReviewPageSize]=useState(10)
+  const [reviewPagination,setReviewPagination]=useState({page:1,pageSize:10,totalItems:0,totalPages:0,hasPreviousPage:false,hasNextPage:false})
   const [catalogProcessFilter,setCatalogProcessFilter]=useState('ALL')
   const [catalogSort,setCatalogSort]=useState('group-asc')
+  const [catalogPage,setCatalogPage]=useState(1)
+  const [catalogPageSize,setCatalogPageSize]=useState(10)
+  const [catalogPagination,setCatalogPagination]=useState({page:1,pageSize:10,totalItems:0,totalPages:0,hasPreviousPage:false,hasNextPage:false})
   const [loaded,setLoaded]=useState({review:false,profiles:false,catalog:false})
 
   useEffect(()=>{
     if(loaded[activeTab])return undefined
     let active=true
     const request=activeTab==='review'
-      ?rotorApi.modelProfileInventory({processType:reviewProcessFilter==='ALL'?'':reviewProcessFilter,sort:reviewSort,includeReviewed})
+      ?rotorApi.modelProfileInventory({processType:reviewProcessFilter==='ALL'?'':reviewProcessFilter,sort:reviewSort,includeReviewed:false,page:reviewPage,pageSize:reviewPageSize})
       :activeTab==='profiles'
-        ?rotorApi.modelProfiles({search,processType:profileProcessFilter==='ALL'?'':profileProcessFilter,sort:profileSort})
-        :rotorApi.mesGroupCatalog({processType:catalogProcessFilter==='ALL'?'':catalogProcessFilter,sort:catalogSort})
-    request.then(items=>{if(!active)return;if(activeTab==='review')setInventory(items||[]);else if(activeTab==='profiles')setProfiles(items||[]);else setGroupCatalog(items||[]);setLoaded(current=>({...current,[activeTab]:true}))})
+        ?rotorApi.modelProfiles({search,processType:profileProcessFilter==='ALL'?'':profileProcessFilter,sort:profileSort,page:profilePage,pageSize:profilePageSize})
+        :rotorApi.mesGroupCatalog({processType:catalogProcessFilter==='ALL'?'':catalogProcessFilter,sort:catalogSort,page:catalogPage,pageSize:catalogPageSize})
+    request.then(result=>{if(!active)return;if(activeTab==='review'){setInventory(result?.items||[]);setReviewPagination(result)}else if(activeTab==='profiles'){setProfiles(result?.items||[]);setProfilePagination(result)}else{setGroupCatalog(result?.items||[]);setCatalogPagination(result)}setLoaded(current=>({...current,[activeTab]:true}))})
       .catch(e=>{if(active)setError(e.message)}).finally(()=>{if(active)setLoading(false)})
     return()=>{active=false}
-  },[activeTab,loaded,search,reviewProcessFilter,reviewSort,includeReviewed,profileProcessFilter,profileSort,catalogProcessFilter,catalogSort])
+  },[activeTab,loaded,search,reviewProcessFilter,reviewSort,reviewPage,reviewPageSize,profileProcessFilter,profileSort,profilePage,profilePageSize,catalogProcessFilter,catalogSort,catalogPage,catalogPageSize])
   const openTab=tab=>{if(tab!==activeTab&&!loaded[tab])setLoading(true);setActiveTab(tab)}
   const invalidateTabs=(...tabs)=>{if(tabs.includes(activeTab))setLoading(true);setLoaded(current=>({...current,...Object.fromEntries(tabs.map(tab=>[tab,false]))}))}
   const updateTabQuery=(tab,setter,value)=>{setLoading(true);setter(value);setLoaded(current=>({...current,[tab]:false}))}
-  const counts=useMemo(()=>profiles.reduce((result,item)=>{result[item.status]=(result[item.status]||0)+1;return result},{}),[profiles])
-  const reviewCount=inventory.filter(item=>item.mesStatus!=='PROFILE_EXISTS').length
+  const reviewCount=reviewPagination.totalItems
   const visibleProfiles=profiles
   const handleDiscoveryError=e=>{
     if(e.status===409&&e.message.toLowerCase().includes('mes login')){
@@ -72,10 +81,10 @@ export default function ModelProfiles(){
   }
   const edit=profile=>{
     setDraft({...profile,routes:(profile.routes||[]).map(cleanRoute)});setEditingId(profile.id)
-    setSelectedRoutes(profile.routes?.length===1?[0]:[]);setError('');setNotice('')
+    setSelectedRoutes((profile.routes||[]).map((_,index)=>index));setError('');setNotice('')
   }
   const updateRoute=(index,field,value)=>setDraft(current=>({...current,routes:current.routes.map((route,i)=>i===index?{...route,[field]:value}:route)}))
-  const addRoute=()=>{setDraft(current=>({...current,routes:[...current.routes,cleanRoute({})]}));setSelectedRoutes([draft.routes.length])}
+  const addRoute=()=>{setDraft(current=>({...current,routes:[...current.routes,cleanRoute({})]}));setSelectedRoutes(current=>[...current,draft.routes.length])}
   const removeRoute=index=>{setDraft(current=>({...current,routes:current.routes.filter((_,i)=>i!==index)}));setSelectedRoutes(current=>current.filter(i=>i!==index).map(i=>i>index?i-1:i))}
   const save=async(onUpdated)=>{
     setBusy(true);setError('');setNotice('')
@@ -129,7 +138,7 @@ export default function ModelProfiles(){
       <form className="mp-quick-search" onSubmit={discover}><label>CHECK A WORK ORDER<span><input value={wo} onChange={e=>setWo(e.target.value)} placeholder="Enter WO number" disabled={busy}/><button disabled={busy||!wo.trim()}>{busy?'Checking...':'Check MES'}</button></span></label><small>Read-only MES route lookup · returns every route for this Work Order</small></form>
     </section>
     {error&&<div className="mp-message error">{error}</div>}{notice&&<div className="mp-message notice">{notice}</div>}
-    <nav className="mp-tabs" aria-label="Model profile sections"><button className={activeTab==='review'?'active':''} onClick={()=>openTab('review')}><b>1</b><span>Review Queue<small>Resolve models without a profile</small></span><em className={loaded.review&&reviewCount>0?'attention':''}>{loaded.review?reviewCount:'—'}</em></button><button className={activeTab==='profiles'?'active':''} onClick={()=>openTab('profiles')}><b>2</b><span>Saved Profiles<small>{loaded.profiles?`${counts.CONFIRMED||0} confirmed profiles`:'Load when opened'}</small></span><em>{loaded.profiles?profiles.length:'—'}</em></button><button className={activeTab==='catalog'?'active':''} onClick={()=>openTab('catalog')}><b>3</b><span>Group Catalog<small>Maintain MES group mappings</small></span><em>{loaded.catalog?groupCatalog.length:'—'}</em></button></nav>
+    <nav className="mp-tabs" aria-label="Model profile sections"><button className={activeTab==='review'?'active':''} onClick={()=>openTab('review')}><b>1</b><span>Review Queue<small>Resolve models without a profile</small></span><em className={loaded.review&&reviewCount>0?'attention':''}>{loaded.review?reviewCount:'—'}</em></button><button className={activeTab==='profiles'?'active':''} onClick={()=>openTab('profiles')}><b>2</b><span>Saved Profiles<small>{loaded.profiles?`${profilePagination.totalItems} saved profiles`:'Load when opened'}</small></span><em>{loaded.profiles?profilePagination.totalItems:'—'}</em></button><button className={activeTab==='catalog'?'active':''} onClick={()=>openTab('catalog')}><b>3</b><span>Group Catalog<small>Maintain MES group mappings</small></span><em>{loaded.catalog?catalogPagination.totalItems:'—'}</em></button></nav>
     <div className="mp-tab-content">
     {activeTab==='profiles' && destination && <ProfileDetailsDialog key={destination} id={destination}
       close={()=>{setDestination(null);setDraft(null);setEditingId(null)}} edit={edit} busy={busy}
@@ -141,10 +150,10 @@ export default function ModelProfiles(){
       </>)}
       changeStatus={changeStatus} onSaved={()=>invalidateTabs('profiles')}/>}
     {loading&&<section className="panel mp-tab-loading"><span/><strong>Loading {activeTab==='review'?'Review Queue':activeTab==='profiles'?'Saved Profiles':'Group Catalog'}...</strong></section>}
-    {!loading&&activeTab==='review'&&<ModelInventory items={inventory} busy={busy} importExisting={importExisting} checkMes={checkMes} processFilter={reviewProcessFilter} onProcessChange={value=>updateTabQuery('review',setReviewProcessFilter,value)} sort={reviewSort} onSortChange={value=>updateTabQuery('review',setReviewSort,value)} includeReviewed={includeReviewed} onReviewedChange={value=>updateTabQuery('review',setIncludeReviewed,value)}/>} 
-    {!loading&&activeTab==='catalog'&&<GroupCatalog items={groupCatalog} busy={busy} updateGroup={updateGroup} processFilter={catalogProcessFilter} onProcessChange={value=>updateTabQuery('catalog',setCatalogProcessFilter,value)} sort={catalogSort} onSortChange={value=>updateTabQuery('catalog',setCatalogSort,value)}/>} 
-    {!loading&&activeTab==='profiles'&&<section className="panel mp-list"><div className="mp-list-head"><div><h2>Saved Profiles</h2><p>One MES group per model and process type</p></div><form onSubmit={e=>{e.preventDefault();invalidateTabs('profiles')}}><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search model or source WO"/><button>Search</button></form></div><ProcessFilter value={profileProcessFilter} onChange={value=>updateTabQuery('profiles',setProfileProcessFilter,value)} sortValue={profileSort} onSortChange={value=>updateTabQuery('profiles',setProfileSort,value)} sortOptions={profileSortOptions}/>
-      {visibleProfiles.length===0?<div className="mp-empty"><strong>No profiles in this process</strong><span>Choose another process filter or create a new Profile.</span></div>:<div className="mp-table-wrap"><table><thead><tr><th>MODEL</th><th>PROCESS</th><th>MES GROUPS</th><th>SOURCE WO</th><th>STATUS</th><th>UPDATED</th><th></th></tr></thead><tbody>{visibleProfiles.map(profile=><tr key={profile.id}><td><strong>{profile.modelName}</strong><small>{profile.modelDescription||'No description'}</small></td><td>{processLabel(profile.processType)}</td><td><div className="mp-groups">{profile.groupNames?.length?[...new Set(profile.groupNames)].map(group=><span key={group}>{group}</span>):<em>No route</em>}</div></td><td>{profile.sourceWorkOrder||'—'}</td><td><span className={`mp-status ${profile.status.toLowerCase()}`}>{profile.status}</span></td><td>{new Date(profile.updatedAt).toLocaleString('en-GB',{timeZone:'Asia/Bangkok',dateStyle:'medium',timeStyle:'short'})}</td><td><div className="mp-actions"><button aria-haspopup="dialog" onClick={()=>{setDraft(null);setDestination(profile.id)}}>View details</button></div></td></tr>)}</tbody></table></div>}
+    {!loading&&activeTab==='review'&&<ModelInventory items={inventory} busy={busy} importExisting={importExisting} checkMes={checkMes} processFilter={reviewProcessFilter} onProcessChange={value=>{setReviewPage(1);updateTabQuery('review',setReviewProcessFilter,value)}} sort={reviewSort} onSortChange={value=>{setReviewPage(1);updateTabQuery('review',setReviewSort,value)}} pagination={reviewPagination} onPageChange={value=>updateTabQuery('review',setReviewPage,value)} onPageSizeChange={value=>{setReviewPage(1);updateTabQuery('review',setReviewPageSize,value)}}/>} 
+    {!loading&&activeTab==='catalog'&&<GroupCatalog items={groupCatalog} busy={busy} updateGroup={updateGroup} processFilter={catalogProcessFilter} onProcessChange={value=>{setCatalogPage(1);updateTabQuery('catalog',setCatalogProcessFilter,value)}} sort={catalogSort} onSortChange={value=>{setCatalogPage(1);updateTabQuery('catalog',setCatalogSort,value)}} pagination={catalogPagination} onPageChange={value=>updateTabQuery('catalog',setCatalogPage,value)} onPageSizeChange={value=>{setCatalogPage(1);updateTabQuery('catalog',setCatalogPageSize,value)}}/>} 
+    {!loading&&activeTab==='profiles'&&<section className="panel mp-list"><div className="mp-list-head"><div><h2>Saved Profiles</h2><p>Destinations by model, process and part; verified separately for each WO</p></div><form onSubmit={e=>{e.preventDefault();setProfilePage(1);invalidateTabs('profiles')}}><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search model or source WO"/><button>Search</button></form></div><ProcessFilter value={profileProcessFilter} onChange={value=>{setProfilePage(1);updateTabQuery('profiles',setProfileProcessFilter,value)}} sortValue={profileSort} onSortChange={value=>{setProfilePage(1);updateTabQuery('profiles',setProfileSort,value)}} sortOptions={profileSortOptions}/>
+      {visibleProfiles.length===0?<div className="mp-empty"><strong>No profiles in this process</strong><span>Choose another process filter or create a new Profile.</span></div>:<><div className="mp-table-wrap"><table><thead><tr><th>MODEL</th><th>PROCESS</th><th>MES GROUPS</th><th>SOURCE WO</th><th>STATUS</th><th>UPDATED</th><th></th></tr></thead><tbody>{visibleProfiles.map(profile=><tr key={profile.id}><td><strong>{profile.modelName}</strong><small>{profile.modelDescription||'No description'}</small></td><td>{processLabel(profile.processType)}</td><td><div className="mp-groups">{profile.groupNames?.length?[...new Set(profile.groupNames)].map(group=><span key={group}>{group}</span>):<em>No route</em>}</div></td><td>{profile.sourceWorkOrder||'—'}</td><td><span className={`mp-status ${profile.status.toLowerCase()}`}>{profile.status}</span></td><td>{new Date(profile.updatedAt).toLocaleString('en-GB',{timeZone:'Asia/Bangkok',dateStyle:'medium',timeStyle:'short'})}</td><td><div className="mp-actions"><button aria-haspopup="dialog" onClick={()=>{setDraft(null);setDestination(profile.id)}}>View details</button></div></td></tr>)}</tbody></table></div><InventoryPagination pagination={profilePagination} onPageChange={value=>updateTabQuery('profiles',setProfilePage,value)} onPageSizeChange={value=>{setProfilePage(1);updateTabQuery('profiles',setProfilePageSize,value)}}/></>}
     </section>}
     </div>
     {mesRoutes&&<MesRoutesDialog result={mesRoutes} busy={busy} confirmRoute={confirmDiscoveredRoute} mapAndConfirmRoute={mapAndConfirmRoute} close={()=>setMesRoutes(null)}/>} 
@@ -152,7 +161,7 @@ export default function ModelProfiles(){
   </div>
 }
 
-function GroupCatalog({items,busy,updateGroup,processFilter,onProcessChange,sort,onSortChange}){
+function GroupCatalog({items,busy,updateGroup,processFilter,onProcessChange,sort,onSortChange,pagination,onPageChange,onPageSizeChange}){
  const [adding,setAdding]=useState(false)
  const [groupName,setGroupName]=useState('')
  const [groupType,setGroupType]=useState('ACTIVE_BALANCE')
@@ -160,7 +169,7 @@ function GroupCatalog({items,busy,updateGroup,processFilter,onProcessChange,sort
  return <section className="panel mp-catalog"><div className="mp-list-head"><div><h2>MES Group Catalog</h2><p>Only groups added or confirmed by a user are stored here.</p></div><div className="mp-catalog-head-actions"><button className="mp-add-group" onClick={()=>setAdding(value=>!value)}>{adding?'Cancel':'Add MES Group'}</button></div></div>
   {adding&&<form className="mp-add-group-form" onSubmit={add}><label>Group Name<input autoFocus value={groupName} onChange={event=>setGroupName(event.target.value)} placeholder="e.g. NEW_BALANCE_GROUP"/></label><label>Mapping<select value={groupType} onChange={event=>setGroupType(event.target.value)}><option value="ACTIVE_BALANCE">Active Balance</option><option value="AUTO_INSERT_MAGNET_RUBBER">Auto Insert Magnet / Rubber</option><option value="IGNORED">Ignore</option></select></label><button disabled={busy||!groupName.trim()}>{busy?'Saving...':'Add to Catalog'}</button></form>}
   <ProcessFilter value={processFilter} onChange={onProcessChange} sortValue={sort} onSortChange={onSortChange} sortOptions={catalogSortOptions}/>
-  {items.length===0?<div className="mp-empty"><strong>No groups in this process</strong><span>Choose another process filter or add a new MES Group.</span></div>:<div className="mp-catalog-grid">{items.map(item=><CatalogRow key={item.groupName} item={item} busy={busy} updateGroup={updateGroup}/>)}</div>}
+  {items.length===0?<div className="mp-empty"><strong>No groups in this process</strong><span>Choose another process filter or add a new MES Group.</span></div>:<><div className="mp-catalog-table"><div className="mp-catalog-list-head"><span>MES group</span><span>Usage</span><span>Process mapping</span><span>Action</span></div><div className="mp-catalog-grid">{items.map(item=><CatalogRow key={item.groupName} item={item} busy={busy} updateGroup={updateGroup}/>)}</div></div><InventoryPagination pagination={pagination} onPageChange={onPageChange} onPageSizeChange={onPageSizeChange}/></>}
  </section>
 }
 
@@ -170,15 +179,22 @@ function CatalogRow({item,busy,updateGroup}){
  const [editing,setEditing]=useState(false)
  const [name,setName]=useState(item.groupName)
  const save=async()=>{const success=await updateGroup(item.groupName,value==='UNMAPPED'||value==='IGNORED'?null:value,value==='UNMAPPED'?'UNMAPPED':value==='IGNORED'?'IGNORED':'ACTIVE',name.trim());if(success)setEditing(false)}
- return <article><div className="mp-catalog-name">{editing?<input value={name} onChange={event=>setName(event.target.value)} autoFocus/>:<strong>{item.groupName}</strong>}<span>{item.workOrderCount} WO{item.workOrderCount===1?'':'s'} in this system</span></div><select value={value} onChange={event=>setValue(event.target.value)}><option value="UNMAPPED">Unmapped</option><option value="ACTIVE_BALANCE">Active Balance</option><option value="AUTO_INSERT_MAGNET_RUBBER">Auto Insert Magnet / Rubber</option><option value="IGNORED">Ignore</option></select><div className="mp-catalog-row-actions"><button className="secondary" onClick={()=>{setEditing(current=>!current);setName(item.groupName)}} disabled={busy}>{editing?'Cancel':'Edit name'}</button>{(value!==savedMapping || (editing && name.trim().toUpperCase()!==item.groupName.toUpperCase())) && <button onClick={save} disabled={busy||!name.trim()}>{editing?'Save changes':'Save mapping'}</button>}</div></article>
+ const mappingClass=value==='ACTIVE_BALANCE'?'mapping-active':value==='AUTO_INSERT_MAGNET_RUBBER'?'mapping-insert':value==='IGNORED'?'mapping-ignored':'mapping-unmapped'
+ return <article><div className="mp-catalog-name">{editing?<input value={name} onChange={event=>setName(event.target.value)} autoFocus/>:<strong>{item.groupName}</strong>}</div><div className="mp-catalog-usage"><strong>{item.workOrderCount}</strong><span>work order{item.workOrderCount===1?'':'s'}</span></div><select className={mappingClass} aria-label={`Process mapping for ${item.groupName}`} value={value} onChange={event=>setValue(event.target.value)}><option value="UNMAPPED">Unmapped</option><option value="ACTIVE_BALANCE">Active Balance</option><option value="AUTO_INSERT_MAGNET_RUBBER">Auto Insert Magnet / Rubber</option><option value="IGNORED">Ignore</option></select><div className="mp-catalog-row-actions"><button className="secondary" onClick={()=>{setEditing(current=>!current);setName(item.groupName)}} disabled={busy}>{editing?'Cancel':'Edit name'}</button>{(value!==savedMapping || (editing && name.trim().toUpperCase()!==item.groupName.toUpperCase())) && <button onClick={save} disabled={busy||!name.trim()}>{editing?'Save changes':'Save mapping'}</button>}</div></article>
 }
 
-function ModelInventory({items,busy,importExisting,checkMes,processFilter,onProcessChange,sort,onSortChange,includeReviewed,onReviewedChange}){
+function ModelInventory({items,busy,importExisting,checkMes,processFilter,onProcessChange,sort,onSortChange,pagination,onPageChange,onPageSizeChange}){
  const ready=items.filter(item=>item.mesStatus==='READY')
- return <section className="panel mp-inventory"><div className="mp-list-head"><div><h2>Models waiting for review</h2><p>Only models without a Profile are shown. Pending MES remains Needs review.</p></div><div className="mp-inventory-head-actions"><button className="mp-reviewed-toggle" onClick={()=>onReviewedChange(!includeReviewed)}>{includeReviewed?'Hide reviewed':'Show reviewed'}</button>{ready.length>0&&<button className="mp-import-all" onClick={()=>importExisting(null)} disabled={busy}>Create {ready.length} Draft profile{ready.length===1?'':'s'}</button>}</div></div>
+ return <section className="panel mp-inventory"><div className="mp-list-head"><div><h2>Models waiting for review</h2><p>Only models without a Profile are shown. Pending MES remains Needs review.</p></div><div className="mp-inventory-head-actions">{ready.length>0&&<button className="mp-import-all" onClick={()=>importExisting(null)} disabled={busy}>Create {ready.length} Draft profile{ready.length===1?'':'s'}</button>}</div></div>
   <ProcessFilter value={processFilter} onChange={onProcessChange} sortValue={sort} onSortChange={onSortChange} sortOptions={reviewSortOptions}/>
-  {items.length===0?<div className="mp-empty"><strong>No models found</strong><span>Choose another process filter or reviewed state.</span></div>:<div className="mp-table-wrap"><table><thead><tr><th>MODEL</th><th>WO IN SYSTEM</th><th>MES GROUP</th><th>SOURCE WO</th><th>DISCOVERY STATUS</th><th></th></tr></thead><tbody>{items.map(item=><tr key={`${item.modelName}-${item.processType}-${item.sourceWorkOrder}`}><td><strong>{item.modelName}</strong><small>{processLabel(item.processType)}</small></td><td>{item.workOrderCount}</td><td><div className="mp-groups">{item.groupNames.length?item.groupNames.map(group=><span key={group}>{group}</span>):<em>Not available</em>}</div>{item.mesError&&<small className="mp-mes-error">{item.mesError}</small>}</td><td>{item.sourceWorkOrder}</td><td><InventoryStatus item={item}/></td><td><div className="mp-inventory-actions"><button className="mp-check-mes" onClick={()=>checkMes(item)} disabled={busy}>{busy?'Checking...':'Check MES'}</button>{item.mesStatus==='READY'&&<button className="mp-row-import" onClick={()=>importExisting(item)} disabled={busy}>Create Draft</button>}</div></td></tr>)}</tbody></table></div>}
+  {items.length===0?<div className="mp-empty"><strong>No models found</strong><span>Choose another process filter.</span></div>:<><div className="mp-table-wrap"><table><thead><tr><th>MODEL</th><th>WO IN SYSTEM</th><th>MES GROUP</th><th>SOURCE WO</th><th>DISCOVERY STATUS</th><th></th></tr></thead><tbody>{items.map(item=><tr key={`${item.modelName}-${item.processType}-${item.sourceWorkOrder}`}><td><strong>{item.modelName}</strong><small>{processLabel(item.processType)}</small></td><td>{item.workOrderCount}</td><td><div className="mp-groups">{item.groupNames.length?item.groupNames.map(group=><span key={group}>{group}</span>):<em>Not available</em>}</div>{item.mesError&&<small className="mp-mes-error">{item.mesError}</small>}</td><td>{item.sourceWorkOrder}</td><td><InventoryStatus item={item}/></td><td><div className="mp-inventory-actions"><button className="mp-check-mes" onClick={()=>checkMes(item)} disabled={busy}>{busy?'Checking...':'Check MES'}</button>{item.mesStatus==='READY'&&<button className="mp-row-import" onClick={()=>importExisting(item)} disabled={busy}>Create Draft</button>}</div></td></tr>)}</tbody></table></div><InventoryPagination pagination={pagination} onPageChange={onPageChange} onPageSizeChange={onPageSizeChange}/></>}
  </section>
+}
+
+function InventoryPagination({pagination,onPageChange,onPageSizeChange}){
+ const from=pagination.totalItems===0?0:(pagination.page-1)*pagination.pageSize+1
+ const to=Math.min(pagination.page*pagination.pageSize,pagination.totalItems)
+ return <div className="mp-pagination"><span>Showing <strong>{from}–{to}</strong> of <strong>{pagination.totalItems}</strong></span><label>Rows<select value={pagination.pageSize} onChange={event=>onPageSizeChange(Number(event.target.value))}><option value="10">10</option><option value="20">20</option><option value="50">50</option></select></label><div><button disabled={!pagination.hasPreviousPage} onClick={()=>onPageChange(pagination.page-1)}>Previous</button><span>Page {pagination.page} of {Math.max(1,pagination.totalPages)}</span><button disabled={!pagination.hasNextPage} onClick={()=>onPageChange(pagination.page+1)}>Next</button></div></div>
 }
 
 function ProcessFilter({value,onChange,sortValue,onSortChange,sortOptions}){
@@ -219,16 +235,16 @@ function MesLoginDialog({close,connected}){
 }
 
 const profileSortOptions=[{value:'updated-desc',label:'Recently updated'},{value:'updated-asc',label:'Oldest updated'},{value:'model-asc',label:'Model A–Z'},{value:'model-desc',label:'Model Z–A'},{value:'process-asc',label:'Process type'}]
-const reviewSortOptions=[{value:'model-asc',label:'Model A–Z'},{value:'model-desc',label:'Model Z–A'},{value:'process-asc',label:'Process type'},{value:'wo-desc',label:'Most WOs'},{value:'wo-asc',label:'Fewest WOs'}]
+const reviewSortOptions=[{value:'review-first',label:'Needs review first'},{value:'wo-desc',label:'Most WOs'},{value:'wo-asc',label:'Fewest WOs'}]
 const catalogSortOptions=[{value:'group-asc',label:'Group A–Z'},{value:'group-desc',label:'Group Z–A'},{value:'process-asc',label:'Process type'},{value:'wo-desc',label:'Most WOs'},{value:'wo-asc',label:'Fewest WOs'}]
 const processLabel=processType=>processType==='ACTIVE_BALANCE'?'Active Balance':processType==='AUTO_INSERT_MAGNET_RUBBER'?'Auto Insert Magnet / Rubber':processType||'Unknown'
 const mappingLabel=route=>route.mappingStatus==='UNMAPPED'?'Unmapped':route.mappingStatus==='IGNORED'?'Ignored':route.mappedProcessType?`Mapped to ${processLabel(route.mappedProcessType)}`:'Other process'
 
 function ProfileEditor({draft,setDraft,selectedRoutes,setSelectedRoutes,updateRoute,addRoute,removeRoute,save,cancel,busy,editing}){
- return <section className="panel mp-editor"><div className="mp-editor-head"><div><span className="mp-step">02</span><div><h2>{editing?'Edit Profile':'Review discovered Profile'}</h2><p>Select exactly one MES group for this process. A new or edited profile remains Draft until confirmed.</p></div></div><span className="mp-draft">DRAFT</span></div>
+ return <section className="panel mp-editor"><div className="mp-editor-head"><div><span className="mp-step">02</span><div><h2>{editing?'Edit Profile':'Review discovered Profile'}</h2><p>Select the destinations for each part. Changes become Draft; existing WO delivery plans are preserved.</p></div></div><span className="mp-draft">DRAFT</span></div>
   <div className="mp-fields"><label>Model Name<input value={draft.modelName} onChange={e=>setDraft({...draft,modelName:e.target.value})}/></label><label>Process Type<select value={draft.processType} onChange={e=>setDraft({...draft,processType:e.target.value})}><option value="ACTIVE_BALANCE">Active Balance</option><option value="AUTO_INSERT_MAGNET_RUBBER">Auto Insert Magnet / Rubber</option></select></label><label>Source Work Order<input value={draft.sourceWorkOrder||''} onChange={e=>setDraft({...draft,sourceWorkOrder:e.target.value})}/></label><label className="wide">Model Description<input value={draft.modelDescription||''} onChange={e=>setDraft({...draft,modelDescription:e.target.value})}/></label></div>
   <div className="mp-route-title"><div><h3>MES routes</h3><p>Add Part conditions later when the selection rule is known.</p></div><button onClick={addRoute}>+ Add route</button></div>
-  <div className="mp-route-list">{draft.routes.length===0&&<div className="mp-route-empty">No matching group found. Add one manually to continue.</div>}{draft.routes.map((route,index)=><article key={index} className={!selectedRoutes.includes(index)?'unselected':''}><input className="mp-check" type="radio" name="profile-route" checked={selectedRoutes.includes(index)} onChange={()=>setSelectedRoutes([index])}/><label>Group Name<input value={route.groupName} onChange={e=>updateRoute(index,'groupName',e.target.value)} placeholder="ROTOR_BALANCE_F"/></label><label>Route Code<input value={route.routeCode} onChange={e=>updateRoute(index,'routeCode',e.target.value)}/></label><label>Step<input type="number" value={route.stepSequence} onChange={e=>updateRoute(index,'stepSequence',e.target.value)}/></label><label>Part No condition<input value={route.partNoCondition} onChange={e=>updateRoute(index,'partNoCondition',e.target.value)} placeholder="Optional"/></label><label>Part Name condition<input value={route.partNameCondition} onChange={e=>updateRoute(index,'partNameCondition',e.target.value)} placeholder="Optional"/></label><button className="mp-remove" onClick={()=>removeRoute(index)} aria-label="Remove route">×</button><small>{route.routeName||'No route name returned'}</small></article>)}</div>
-  <div className="mp-editor-actions"><button onClick={cancel}>Cancel</button><button className="primary" onClick={save} disabled={busy||!draft.modelName.trim()||selectedRoutes.length!==1}>{busy?'Saving...':editing?'Save changes as Draft':'Save Draft'}</button></div>
+  <div className="mp-route-list">{draft.routes.length===0&&<div className="mp-route-empty">No matching group found. Add one manually to continue.</div>}{draft.routes.map((route,index)=><article key={index} className={!selectedRoutes.includes(index)?'unselected':''}><input className="mp-check" type="checkbox" checked={selectedRoutes.includes(index)} onChange={()=>setSelectedRoutes(current=>current.includes(index)?current.filter(value=>value!==index):[...current,index])}/><label>Group Name<input value={route.groupName} onChange={e=>updateRoute(index,'groupName',e.target.value)} placeholder="ROTOR_BALANCE_F"/></label><label>Route Code<input value={route.routeCode} onChange={e=>updateRoute(index,'routeCode',e.target.value)}/></label><label>Step<input type="number" value={route.stepSequence} onChange={e=>updateRoute(index,'stepSequence',e.target.value)}/></label><label>Part No condition<input value={route.partNoCondition} onChange={e=>updateRoute(index,'partNoCondition',e.target.value)} placeholder="Optional"/></label><label>Part Name condition<input value={route.partNameCondition} onChange={e=>updateRoute(index,'partNameCondition',e.target.value)} placeholder="Optional"/></label><button className="mp-remove" onClick={()=>removeRoute(index)} aria-label="Remove route">×</button><small>{route.routeName||'No route name returned'}</small></article>)}</div>
+  <div className="mp-editor-actions"><button onClick={cancel}>Cancel</button><button className="primary" onClick={save} disabled={busy||!draft.modelName.trim()||selectedRoutes.length===0}>{busy?'Saving...':editing?'Save changes as Draft':'Save Draft'}</button></div>
  </section>
 }

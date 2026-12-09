@@ -46,3 +46,10 @@
 .delivery-events li > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .75rem; }
 .delivery-events details { margin-top: .45rem; }
 .delivery-events pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.delivery-plan { margin: 20px 0; padding: 16px; border: 1px solid #d5e3df; border-radius: 12px; background: #f7fbf9; }
+.delivery-plan h3 { margin: 0 0 10px; }
+.delivery-plan p { margin: 6px 0; }
+.delivery-plan-routes { list-style: none; padding: 0; margin: 14px 0 0; }
+.delivery-plan-routes li { padding: 12px 0; border-top: 1px solid #d5e3df; }
+.delivery-plan-routes li > div { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.delivery-plan-routes span, .delivery-plan small { font-size: 12px; color: #526e64; }

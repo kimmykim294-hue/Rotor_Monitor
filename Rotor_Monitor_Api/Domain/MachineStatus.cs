@@ -2,6 +2,8 @@ namespace RotorMonitor.Api.Domain;
 
 public static class MachineStatus
 {
+    public static readonly TimeSpan HeartbeatTimeout = TimeSpan.FromMinutes(15);
+
     public const string Run = "RUN";
     public const string Offline = "OFFLINE";
     public const string Standby = "STANDBY";

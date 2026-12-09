@@ -62,7 +62,7 @@ public sealed class RotorQuotaService(RotorMonitorDbContext db)
 
     public Task FinishAsync(string wo, string barcode, string state) =>
         db.Database.ExecuteSqlInterpolatedAsync($"""
-            UPDATE rotor_quota_piece SET state={state} WHERE wo={wo} AND barcode={barcode} AND state='reserved'
+            UPDATE rotor_quota_piece SET state={state} WHERE wo={wo} AND barcode={barcode} AND state IN ('reserved','unknown')
             """);
 
     private sealed record QuotaPlan(int Total, int Front, int Rear);

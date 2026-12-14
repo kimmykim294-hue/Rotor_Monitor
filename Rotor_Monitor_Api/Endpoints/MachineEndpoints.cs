@@ -91,6 +91,8 @@ public static class MachineEndpoints
             .WithTags("Machines").WithSummary("Get complete machine dashboard data and chart buckets");
         group.MapGet("/machines/{machineId}/parameter-trend", GetParameterTrendAsync)
             .WithTags("Machines").WithSummary("Get an aggregated measurement trend for a machine");
+        group.MapGet("/machines/{machineId}/op-cycle-time", GetOperatorCycleTimeAsync)
+            .WithTags("Machines");
         group.MapGet("/machines/{machineId}/results", GetResultsAsync)
             .WithTags("Machines").WithSummary("Get paged result history for a machine");
         group.MapGet("/machines/{machineId}/results/export", ExportResults)
@@ -189,6 +191,30 @@ public static class MachineEndpoints
         return Results.Ok(await service.RecordHeartbeatAsync(request, cancellationToken));
     }
 
+    private static async Task<IResult> GetOperatorCycleTimeAsync(
+        string machineId, DateTimeOffset? from, DateTimeOffset? to, string processType, string? workOrder,
+        RotorMonitorDbContext db, CancellationToken cancellationToken)
+    {
+        var process = ProductionProcesses.Normalize(processType);
+        var order = string.IsNullOrWhiteSpace(workOrder) ? null : workOrder.Trim();
+        var hasRange = from.HasValue || to.HasValue;
+        if (!ProductionProcesses.All.Contains(process) ||
+            (!hasRange && order is null) ||
+            (hasRange && (from is null || to is null || from.Value.Offset != TimeSpan.Zero ||
+                to.Value.Offset != TimeSpan.Zero || to < from || to - from > TimeSpan.FromDays(30))))
+            return Results.BadRequest(new { error = "Select a supported process and UTC period of up to 30 days." });
+
+        var rows = await OperatorCycleTimes.ReadAsync(db, machineId, [], process,
+            from ?? DateTimeOffset.MinValue, to ?? DateTimeOffset.MaxValue, true, cancellationToken, order);
+        var summary = rows.SingleOrDefault();
+        return Results.Ok(new
+        {
+            averageSeconds = summary?.ActiveSeconds,
+            measuredSamples = summary?.MeasuredSamples ?? 0,
+            eligibleSamples = summary?.EligibleSamples ?? 0
+        });
+    }
+
     private static async Task<IResult> GetResultsAsync(
         string machineId,
         [AsParameters] ResultQueryParameters parameters,
@@ -222,8 +248,9 @@ public static class MachineEndpoints
             query = query.Where(x => x.ProcessType == normalizedProcess);
         }
 
-        var rows = query.OrderBy(x => x.ResultAt).ThenBy(x => x.Id).Select(x => new
+        var rows = query.Select(x => new
         {
+            x.Id,
             x.ResultAt,
             x.OperatorId,
             x.SerialNumber,
@@ -254,7 +281,7 @@ public static class MachineEndpoints
                 FileAccess.ReadWrite, FileShare.None, 81920,
                 FileOptions.Asynchronous | FileOptions.DeleteOnClose);
             var headers = new[] { "TIME", "OPERATOR ID", "SERIAL NUMBER", "WORK ORDER", "MODEL", "SHIFT",
-                "CYCLE TIME", "RESULT", "P1 Mass", "P1 Phase", "P2 Mass", "P2 Phase", "ST Mass", "ST Phase",
+                "CYCLE TIME", "OP Cycle Time (sec)", "RESULT", "P1 Mass", "P1 Phase", "P2 Mass", "P2 Phase", "ST Mass", "ST Phase",
                 "Vibration 1", "Vibration P1", "Vibration 2", "Vibration P2", "RPM Reference", "RPM Maximum", "RPM Minimum" };
             using (var document = SpreadsheetDocument.Create(workbook,
                 SpreadsheetDocumentType.Workbook, autoSave: true))
@@ -287,26 +314,51 @@ public static class MachineEndpoints
                     foreach (var header in headers) sheetWriter.WriteElement(CreateTextCell(header, headerStyle: true));
                     sheetWriter.WriteEndElement();
                     uint rowNumber = 2;
-                    await foreach (var row in rows.AsAsyncEnumerable().WithCancellation(cancellationToken))
+                    // Use one snapshot for the exported results and their status history across all batches.
+                    await using var snapshot = await db.Database.BeginTransactionAsync(
+                        System.Data.IsolationLevel.RepeatableRead, cancellationToken);
+                    const int batchSize = 1000;
+                    DateTimeOffset? cursorAt = null;
+                    long cursorId = 0;
+                    while (true)
                     {
-                        var result = row.Result == "NG" ? "TEST FAIL" : row.Result;
-                        var values = new object?[]
+                        var remaining = cursorAt is { } after
+                            ? rows.Where(x => x.ResultAt > after || (x.ResultAt == after && x.Id > cursorId))
+                            : rows;
+                        var batch = await remaining.OrderBy(x => x.ResultAt).ThenBy(x => x.Id)
+                            .Take(batchSize).ToListAsync(cancellationToken);
+                        if (batch.Count == 0) break;
+                        var measurements = await OperatorCycleTimes.ReadAsync(db, machineId,
+                            batch.Select(x => x.Id).ToArray(), null,
+                            DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, false, cancellationToken);
+                        var cycleTimes = measurements.ToDictionary(x => x.Id!.Value, x => x.ActiveSeconds);
+                        foreach (var row in batch)
                         {
-                            row.ResultAt.ToOffset(TimeSpan.FromHours(7)).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
-                            row.OperatorId, row.SerialNumber, row.WorkOrder, row.Model, row.Shift, row.CycleTimeSeconds, result,
-                            row.P1Mass, row.P1Phase, row.P2Mass, row.P2Phase, row.StMass, row.StPhase,
-                            row.Vib1, row.VibP1, row.Vib2, row.VibP2, row.RpmRef, row.RpmMax, row.RpmMin
-                        };
-                        sheetWriter.WriteStartElement(new Row { RowIndex = rowNumber });
-                        foreach (var value in values)
-                            sheetWriter.WriteElement(value is decimal or double or float or int or long
-                                ? CreateNumberCell(value)
-                                : CreateTextCell(value?.ToString() ?? ""));
-                        sheetWriter.WriteEndElement();
-                        rowNumber++;
+                            cancellationToken.ThrowIfCancellationRequested();
+                            var result = row.Result == "NG" ? "TEST FAIL" : row.Result;
+                            var values = new object?[]
+                            {
+                                row.ResultAt.ToOffset(TimeSpan.FromHours(7)).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
+                                row.OperatorId, row.SerialNumber, row.WorkOrder, row.Model, row.Shift, row.CycleTimeSeconds,
+                                cycleTimes.GetValueOrDefault(row.Id), result,
+                                row.P1Mass, row.P1Phase, row.P2Mass, row.P2Phase, row.StMass, row.StPhase,
+                                row.Vib1, row.VibP1, row.Vib2, row.VibP2, row.RpmRef, row.RpmMax, row.RpmMin
+                            };
+                            sheetWriter.WriteStartElement(new Row { RowIndex = rowNumber });
+                            foreach (var value in values)
+                                sheetWriter.WriteElement(value is decimal or double or float or int or long
+                                    ? CreateNumberCell(value)
+                                    : CreateTextCell(value?.ToString() ?? ""));
+                            sheetWriter.WriteEndElement();
+                            rowNumber++;
+                        }
+                        if (batch.Count < batchSize) break;
+                        cursorAt = batch[^1].ResultAt;
+                        cursorId = batch[^1].Id;
                     }
+                    await snapshot.CommitAsync(cancellationToken);
                     sheetWriter.WriteEndElement();
-                    sheetWriter.WriteElement(new AutoFilter { Reference = $"A1:U{Math.Max(1, rowNumber - 1)}" });
+                    sheetWriter.WriteElement(new AutoFilter { Reference = $"A1:V{Math.Max(1, rowNumber - 1)}" });
                     sheetWriter.WriteEndElement();
                 }
                 workbookPart.Workbook.Save();

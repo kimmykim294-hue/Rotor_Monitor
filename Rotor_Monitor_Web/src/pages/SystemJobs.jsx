@@ -2,12 +2,13 @@ import { useEffect, useState } from 'react'
 import { formatDateTime, rotorApi } from '../api/rotorApi.js'
 import { useApiResource } from '../hooks/useApiResource.js'
 import { Icon } from '../components/Dashboard.jsx'
+import { navigate } from '../useRoute.js'
 import './SystemJobs.css'
 import './SystemJobs.polish.css'
 
 const emptyPage = { page: 1, pageSize: 10, totalItems: 0, totalPages: 0, hasPreviousPage: false, hasNextPage: false }
 
-export default function SystemJobs() {
+export default function SystemJobs({ canManageSettings }) {
   const [refresh, setRefresh] = useState(0)
   const [jobPage, setJobPage] = useState(1)
   const [jobPageSize, setJobPageSize] = useState(10)
@@ -40,7 +41,7 @@ export default function SystemJobs() {
   const planningTotal = (planningActive?.pendingCount || 0) + (planningRetry?.pendingCount || 0) + (planningAttention?.pendingCount || 0)
   const visibleQueues = (data?.queues || []).filter(queue => queue.queueName === 'MES_DELIVERY')
   return <div className="jobs-page">
-    <section className="jobs-head"><div><span>SYSTEM / OPERATIONS</span><h1>System Jobs</h1><p>Worker heartbeat, latest execution and production queue pressure.</p></div><div className="jobs-head-actions"><small>Auto refresh every 30 seconds</small><button onClick={() => setRefresh(value => value + 1)}><Icon name="refresh" size={17}/>Refresh</button></div></section>
+    <section className="jobs-head"><div><span>SYSTEM / OPERATIONS</span><h1>System Jobs</h1><p>Worker heartbeat, latest execution and production queue pressure.</p></div><div className="jobs-head-actions"><small>Auto refresh every 30 seconds</small>{canManageSettings && <button type="button" onClick={() => navigate('/system-jobs/machine-settings')}><Icon name="settings" size={17}/>Settings</button>}<button onClick={() => setRefresh(value => value + 1)}><Icon name="refresh" size={17}/>Refresh</button></div></section>
     {resource.error && <div className="jobs-error">{resource.error}<button onClick={resource.reload}>Retry</button></div>}
     <section className="jobs-overview" onClick={event => { if (event.target.closest('.jobs-planning-card')) setShowPlanningPreparation(value => !value) }}>
       <article className="jobs-workers-card"><div className="jobs-card-icon"><Icon name="check" size={19}/></div><div><span>Workers online</span><strong>{healthy}<small> / {totalJobs}</small></strong><em className="healthy">Healthy</em></div></article>

@@ -115,33 +115,47 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
             }).ToListAsync(cancellationToken);
         var hasMore = rows.Count > parameters.PageSize;
         var resultIds = rows.Take(parameters.PageSize).Select(x => x.Id).ToArray();
+        var cycleTimes = machineId is not null && resultIds.Length > 0
+            ? (await OperatorCycleTimes.ReadAsync(db, machineId, resultIds, parameters.ProcessType,
+                DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, false, cancellationToken))
+                .ToDictionary(x => x.Id!.Value)
+            : new Dictionary<long, OperatorCycleTimes.Measurement>();
         var deliveries = await db.Database.SqlQuery<DeliveryStatusRow>($"""
             SELECT result_id AS "Id", mes_delivery_state_name(state) AS "State", detail AS "Detail"
             FROM mes_delivery WHERE result_id = ANY({resultIds})
             """).ToDictionaryAsync(x => x.Id, cancellationToken);
-        var items = rows.Take(parameters.PageSize).Select(x => new
+        var items = rows.Take(parameters.PageSize).Select(x =>
         {
-            x.EventId,
-            x.ProcessType,
-            x.MachineId,
-            x.MachineName,
-            x.WorkOrder,
-            x.Model,
-            x.SerialNumber,
-            x.AttemptNo,
-            x.Result,
-            x.Disposition,
-            x.OperatorId,
-            x.ResultAt,
-            x.ReceivedAt,
-            x.Shift,
-            x.CycleTimeSeconds,
-            x.FailureCode,
-            x.PartNo,
-            x.PartName,
-            MesStatus = deliveries.GetValueOrDefault(x.Id)?.State,
-            MesDetail = deliveries.GetValueOrDefault(x.Id)?.Detail,
-            MesDeliveryId = deliveries.GetValueOrDefault(x.Id)?.Id
+            var cycle = cycleTimes.GetValueOrDefault(x.Id);
+            var delivery = deliveries.GetValueOrDefault(x.Id);
+            var item = new Dictionary<string, object?>
+            {
+                ["eventId"] = x.EventId,
+                ["processType"] = x.ProcessType,
+                ["machineId"] = x.MachineId,
+                ["machineName"] = x.MachineName,
+                ["workOrder"] = x.WorkOrder,
+                ["model"] = x.Model,
+                ["serialNumber"] = x.SerialNumber,
+                ["attemptNo"] = x.AttemptNo,
+                ["result"] = x.Result,
+                ["disposition"] = x.Disposition,
+                ["operatorId"] = x.OperatorId,
+                ["resultAt"] = x.ResultAt,
+                ["receivedAt"] = x.ReceivedAt,
+                ["shift"] = x.Shift,
+                ["opCycleTimeSeconds"] = cycle?.ElapsedSeconds,
+                ["opCycleActiveSeconds"] = cycle?.ActiveSeconds,
+                ["failureCode"] = x.FailureCode,
+                ["partNo"] = x.PartNo,
+                ["partName"] = x.PartName,
+                ["mesStatus"] = delivery?.State,
+                ["mesDetail"] = delivery?.Detail,
+                ["mesDeliveryId"] = delivery?.Id
+            };
+            if (parameters.IncludeTestCycleTime != false)
+                item["cycleTimeSeconds"] = x.CycleTimeSeconds;
+            return item;
         }).ToList();
         var last = rows.Take(parameters.PageSize).LastOrDefault();
 

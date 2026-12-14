@@ -361,7 +361,7 @@ public sealed class ModelProfileService(
         {
             var split = allowed.Any(x => x.Group is "ROTOR_BALANCE_F" or "ROTOR_BALANCE_R");
             var expected = split ? (kind == RotorPartKind.Front ? "ROTOR_BALANCE_F" : "ROTOR_BALANCE_R") : "ROTOR_BALANCE";
-            if (station.Group != expected) throw new ModelProfileException($"Select {expected} for this part.", 409);
+            if (split && station.Group != expected) throw new ModelProfileException($"Select {expected} for this part.", 409);
         }
         else if (!profile.Routes.Any(x => x.GroupName == station.Group))
             throw new ModelProfileException("Select the saved group for this profile.", 409);
@@ -401,7 +401,7 @@ public sealed class ModelProfileService(
         {
             var split = available.Any(x => x.Group is "ROTOR_BALANCE_F" or "ROTOR_BALANCE_R");
             var group = split ? (side == RotorPartKind.Front ? "ROTOR_BALANCE_F" : "ROTOR_BALANCE_R") : "ROTOR_BALANCE";
-            available = available.Where(x => x.Group == group).ToArray();
+            if (split) available = available.Where(x => x.Group == group).ToArray();
         }
         if (configuring) return available;
         var routes = await db.ModelProfileRoutes.AsNoTracking().Where(x => x.ModelProfile!.ModelName == part.Model &&
@@ -410,6 +410,14 @@ public sealed class ModelProfileService(
             .Select(x => new MesTrialStation(x.LineName!, x.SectionName!,
                 x.GroupNameFallback ?? x.MesGroup!.GroupName, x.StationName!)).ToArrayAsync(token);
         return routes.Length == 0 ? available : available.Intersect(routes).ToArray();
+    }
+
+    internal async Task<HashSet<string>> ActiveGroupsAsync(string process, CancellationToken token)
+    {
+        var groups = await db.MesGroupCatalog.AsNoTracking()
+            .Where(x => x.Status == "ACTIVE" && x.ProcessType == process)
+            .Select(x => x.GroupName).ToListAsync(token);
+        return groups.ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     private async Task<MesTrialStation[]> LineStationsAsync(long id, CancellationToken token)
@@ -423,10 +431,7 @@ public sealed class ModelProfileService(
             ?? throw new ModelProfileException("MES login is required to read line info.", 409);
         if (string.IsNullOrWhiteSpace(session.Details.EmployeeId))
             throw new ModelProfileException("The MES session has no employee number.", 422);
-        var groups = await db.MesGroupCatalog.AsNoTracking()
-            .Where(x => x.Status == "ACTIVE" && x.ProcessType == result.ProcessType)
-            .Select(x => x.GroupName).ToListAsync(token);
-        var allowed = groups.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var allowed = await ActiveGroupsAsync(result.ProcessType, token);
         using var request = new HttpRequestMessage(HttpMethod.Get,
             $"mes/tdc/get-line-info?EmployeeNO={Uri.EscapeDataString(session.Details.EmployeeId)}&LineName={Uri.EscapeDataString(result.LineName)}");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.AccessToken);
@@ -446,11 +451,7 @@ public sealed class ModelProfileService(
                 .Select(x => new MesTrialStation(Text(x, "LINE_NAME"), Text(x, "SECTION_NAME"),
                     Text(x, "GROUP_NAME"), Text(x, "STATION_NAME")))
                 .Where(x => string.Equals(x.Line, result.LineName, StringComparison.OrdinalIgnoreCase) &&
-                    (allowed.Contains(x.Group) || (result.ProcessType == ProductionProcesses.ActiveBalance &&
-                        (x.Group.Contains("ROTOR", StringComparison.OrdinalIgnoreCase) ||
-                         x.Group.Contains("BALANCE", StringComparison.OrdinalIgnoreCase) ||
-                         x.Group.Contains("BALANCING", StringComparison.OrdinalIgnoreCase)))) &&
-                    x.Section.Length > 0 && x.Station.Length > 0)
+                    allowed.Contains(x.Group) && x.Section.Length > 0 && x.Station.Length > 0)
                 .Distinct().ToArray();
         }
         catch (HttpRequestException) { throw new ModelProfileException("Cannot connect to MES line info.", 502); }
@@ -514,8 +515,14 @@ public sealed class ModelProfileService(
         var front = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var rear = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var unresolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var planGroups = await db.Database.SqlQuery<string>($"""
+            SELECT DISTINCT r.group_name AS "Value" FROM mes_wo_route r JOIN mes_wo_plan p ON p.id=r.plan_id
+            WHERE p.work_order_id={wo.Id} AND p.process={ProductionProcessValueConverter.ToCode(ProductionProcesses.ActiveBalance)}
+            """).ToListAsync(token);
+        var balanceGroups = planGroups.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        balanceGroups.UnionWith(["ROTOR_BALANCE", "ROTOR_BALANCE_F", "ROTOR_BALANCE_R"]);
         foreach (var row in envelope.Data.Where(x => string.Equals(x.WorkOrder?.Trim(), workOrder, StringComparison.OrdinalIgnoreCase) &&
-                     x.GroupName?.Trim().ToUpperInvariant() is "ROTOR_BALANCE" or "ROTOR_BALANCE_F" or "ROTOR_BALANCE_R"))
+                     balanceGroups.Contains(x.GroupName?.Trim() ?? "")))
         {
             var code = row.SerialNumber?.Trim();
             if (string.IsNullOrWhiteSpace(code)) throw new ModelProfileException("Needs review: MES history contains a missing barcode.", 422);
@@ -604,6 +611,9 @@ public sealed class ModelProfileService(
 
     private sealed record ManualAttemptReply(int? Status, string? Body);
 
+    internal const string MissingRecommendationPrefix = "MES returned no recommendation for part ";
+    internal const string UnusableRecommendationPrefix = "MES did not return one usable requiredQty for part ";
+
     public async Task<object> PartTargetsAsync(string wo, IReadOnlyCollection<string> partNos, CancellationToken token,
         AuthenticationHeaderValue? authorization = null)
     {
@@ -638,12 +648,13 @@ public sealed class ModelProfileService(
             if (quantities.Length == 1 && quantities[0] is int quantity && quantity >= 0)
                 targets.Add(part, quantity);
             else if (quantities.Length == 0)
-                missing.Add($"MES returned no recommendation for part {part} on WO {wo}.");
+                missing.Add($"{MissingRecommendationPrefix}{part} on WO {wo}.");
             else
-                missing.Add($"MES did not return one usable requiredQty for part {part} on WO {wo}.");
+                missing.Add($"{UnusableRecommendationPrefix}{part} on WO {wo}.");
         }
         if (targets.Count == 0 && missing.Count > 0)
-            throw new ModelProfileException(string.Join(" ", missing), 422);
+            throw new ModelProfileException(string.Join(" ", missing), 422)
+            { RecommendationTargetUnavailable = true };
         return targets;
     }
 
@@ -668,7 +679,8 @@ public sealed class ModelProfileService(
         var wo = result.WorkOrderRecord!;
         var kind = RotorPartRules.Classify(result.PartName);
         var sharedTwin = (kind is RotorPartKind.Front or RotorPartKind.Rear) &&
-            stations.Any(x => string.Equals(x.Group, "ROTOR_BALANCE", StringComparison.OrdinalIgnoreCase));
+            result.ProcessType == ProductionProcesses.ActiveBalance &&
+            stations.Any(x => x.Group is not ("ROTOR_BALANCE_F" or "ROTOR_BALANCE_R"));
         if (sharedTwin && stations.Length != 1)
             throw new ModelProfileException("Select one shared station for this twin part.", 400);
         var quota = new RotorQuotaService(db);
@@ -720,6 +732,10 @@ public sealed class ModelProfileService(
                     DeliveryState(new(statusCode, previousBody ?? "", false)) != "SENT"))
                     throw new ModelProfileException("This result already has a send attempt. Check MES before taking further action.", 409);
             }
+            // Recheck the current catalog even for pre-existing plans and manual retries.
+            var activeGroups = await ActiveGroupsAsync(result.ProcessType, token);
+            if (stations.Any(x => !activeGroups.Contains(x.Group)))
+                throw new ModelProfileException("The destination group is not active in the catalog for this process.", 409);
             if (sharedTwin)
                 await quota.ReserveAsync(wo.WorkOrderNumber, result.SerialNumber, kind, token);
             receipt.SetLength(0);
@@ -886,7 +902,8 @@ public sealed class ModelProfileService(
                 throw new ModelProfileException("MES history query was unsuccessful. Verification will be retried without resending.", 502);
             if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
                 throw new ModelProfileException("MES returned no route history for this work order.", 404);
-            var rows = data.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Object).ToArray();
+            var rows = data.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Object &&
+                (Text(x, "mo_NUMBER").Length == 0 || string.Equals(Text(x, "mo_NUMBER"), workOrder, StringComparison.OrdinalIgnoreCase))).ToArray();
             if (allowEmpty && data.GetArrayLength() == 0)
                 return new { modelName = "", routes = Array.Empty<object>() };
             var models = rows.Select(x => Text(x, "model_NAME")).Where(x => x.Length > 0)
@@ -907,16 +924,14 @@ public sealed class ModelProfileService(
                 .Where(x => x.groupName.Length > 0)
                 .DistinctBy(x => $"{x.groupName}\u001f{x.routeCode}", StringComparer.OrdinalIgnoreCase)
                 .OrderBy(x => x.stepSequence).ThenBy(x => x.groupName).ToArray();
-            var routes = allRoutes.Where(x => x.recognized ||
-                (requestedProcess == ProductionProcesses.ActiveBalance &&
-                    (x.groupName.Contains("ROTOR", StringComparison.OrdinalIgnoreCase) ||
-                     x.groupName.Contains("BALANCE", StringComparison.OrdinalIgnoreCase) ||
-                     x.groupName.Contains("BALANCING", StringComparison.OrdinalIgnoreCase)))).ToArray();
+            var routes = allRoutes.Where(x => x.recognized).ToArray();
+            var totals = rows.GroupBy(x => Text(x, "group_NAME"), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => new { pass = g.Max(x => Int(x, "pass_QTY")), fail = g.Max(x => Int(x, "fail_QTY")) }, StringComparer.OrdinalIgnoreCase);
             return new
             {
                 workOrder, modelName = models[0],
                 modelDescription = rows.Select(x => NullText(x, "model_DESC")).FirstOrDefault(x => x is not null),
-                processType = requestedProcess, routes, allRoutes,
+                processType = requestedProcess, routes, allRoutes, totals,
                 warning = routes.Length == 0 ? "No configured MES group was found for this Work Order. Review the returned routes and map the correct group." : null
             };
         }
@@ -1012,4 +1027,7 @@ public sealed class ModelProfileService(
 }
 
 public sealed class ModelProfileException(string message, int statusCode) : Exception(message)
-{ public int StatusCode { get; } = statusCode; }
+{
+    public int StatusCode { get; } = statusCode;
+    internal bool RecommendationTargetUnavailable { get; init; }
+}

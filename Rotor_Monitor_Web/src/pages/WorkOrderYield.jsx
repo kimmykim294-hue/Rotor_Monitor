@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { rotorApi, formatDateTime } from '../api/rotorApi.js'
+import { rotorApi, formatDateTime, formatOpCycleTime } from '../api/rotorApi.js'
 import { Icon } from '../components/Dashboard.jsx'
 import { systems } from '../data/dashboardData.js'
 import { useApiResource } from '../hooks/useApiResource.js'
@@ -13,7 +13,6 @@ const processes = [
 ]
 const quantity = new Intl.NumberFormat()
 const percent = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
-const cycleTime = new Intl.NumberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
 const formatQty = count => count == null ? '—' : quantity.format(count)
 
 function MachineBreakdown({ result, workOrder, processType }) {
@@ -33,7 +32,7 @@ function MachineBreakdown({ result, workOrder, processType }) {
     {passOnly && <p>Archived records retain PASS counts by machine. Total Test, Material Fail and TEST FAIL counts are unavailable.</p>}
     <div className="wo-yield-machine-list">
       <div className="wo-yield-machine-columns"><span>Machine</span><span>Group</span><span>Total Test</span>
-        <span>PASS</span><span>Material Fail</span><span>TEST FAIL</span><span>Avg. Cycle Time</span>
+        <span>PASS</span><span>Material Fail</span><span>TEST FAIL</span><span>Avg. OP Cycle Time</span>
         <span>Yield</span><span>Details</span></div>
       {machines.map(machine => {
       const yieldRate = machine.inputQty > 0 ? machine.passQty / machine.inputQty * 100 : null
@@ -48,8 +47,7 @@ function MachineBreakdown({ result, workOrder, processType }) {
         <strong data-label="PASS" className="wo-yield-pass">{formatQty(machine.passQty)}</strong>
         <strong data-label="Material Fail" className="wo-yield-fail">{formatQty(machine.failQty)}</strong>
         <strong data-label="TEST FAIL" className="wo-yield-test-fail">{formatQty(machine.testFailQty)}</strong>
-        <span data-label="Avg. Cycle Time">{machine.averageCycleTimeSeconds == null
-          ? '—' : `${cycleTime.format(machine.averageCycleTimeSeconds)} sec`}</span>
+        <span data-label="Avg. OP Cycle Time">{formatOpCycleTime(machine.averageOpCycleTimeSeconds)}</span>
         <strong data-label="Yield" className="wo-yield-machine-rate">
           {yieldRate == null ? '—' : percent.format(yieldRate) + '%'}</strong>
         <a className="wo-yield-machine-details"

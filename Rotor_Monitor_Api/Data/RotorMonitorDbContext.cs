@@ -18,6 +18,7 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
     public DbSet<MachineStatusEvent> MachineStatusEvents => Set<MachineStatusEvent>();
     public DbSet<ProductionDailySummary> ProductionDailySummaries => Set<ProductionDailySummary>();
     public DbSet<ProductionHourlySummary> ProductionHourlySummaries => Set<ProductionHourlySummary>();
+    public DbSet<OperatorHourlySummary> OperatorHourlySummaries => Set<OperatorHourlySummary>();
     public DbSet<MachineProductionRun> MachineProductionRuns => Set<MachineProductionRun>();
     public DbSet<MachineProductionRunOperator> MachineProductionRunOperators => Set<MachineProductionRunOperator>();
     public DbSet<MachineActivityEvent> MachineActivityEvents => Set<MachineActivityEvent>();
@@ -273,6 +274,24 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
             entity.HasIndex(x => x.BucketStart);
             entity.HasIndex(x => new { x.MachineRefId, x.BucketStart });
             entity.HasIndex(x => new { x.MachineRefId, x.WorkOrderRefId, x.BucketStart });
+            entity.HasOne(x => x.Machine).WithMany().HasForeignKey(x => x.MachineRefId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.WorkOrderRecord).WithMany().HasForeignKey(x => x.WorkOrderRefId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<OperatorHourlySummary>(entity =>
+        {
+            entity.ToTable("operator_hourly_summaries");
+            entity.Property(x => x.OperatorId).HasMaxLength(100);
+            entity.HasIndex(x => new { x.BucketStart, x.OperatorId, x.MachineRefId, x.WorkOrderRefId, x.ProcessType })
+                .IsUnique().HasDatabaseName("IX_operator_hourly_summaries_Bucket_Operator_Machine_WO_Process");
+            entity.HasIndex(x => new { x.ProcessType, x.BucketStart, x.OperatorId })
+                .HasDatabaseName("IX_operator_hourly_summaries_Process_Bucket_Operator");
+            entity.HasIndex(x => new { x.OperatorId, x.ProcessType, x.BucketStart })
+                .HasDatabaseName("IX_operator_hourly_summaries_Operator_Process_Bucket");
+            entity.HasIndex(x => new { x.WorkOrderRefId, x.ProcessType, x.BucketStart })
+                .HasDatabaseName("IX_operator_hourly_summaries_WO_Process_Bucket");
+            entity.HasIndex(x => new { x.MachineRefId, x.BucketStart })
+                .HasDatabaseName("IX_operator_hourly_summaries_Machine_Bucket");
             entity.HasOne(x => x.Machine).WithMany().HasForeignKey(x => x.MachineRefId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.WorkOrderRecord).WithMany().HasForeignKey(x => x.WorkOrderRefId).OnDelete(DeleteBehavior.Restrict);
         });

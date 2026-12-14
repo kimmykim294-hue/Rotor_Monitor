@@ -125,6 +125,7 @@ public static class ServiceCollectionExtensions
                 x.StaleHeartbeatMinutes is >= 2 and <= 120, "Invalid job-control settings.")
             .ValidateOnStart();
         services.AddMemoryCache();
+        services.AddSingleton<HistoricalDashboardCache>();
         var configuredKeyRingPath = configuration["DataProtection:KeyRingPath"];
         var keyRingPath = string.IsNullOrWhiteSpace(configuredKeyRingPath)
             ? Path.Combine(AppContext.BaseDirectory, "DataProtection-Keys")
@@ -181,6 +182,8 @@ public static class ServiceCollectionExtensions
         services.AddHttpContextAccessor();
         services.AddScoped<DashboardQueryService>();
         services.AddScoped<ProductionHourlySummaryService>();
+        services.AddScoped<OperatorHourlySummaryService>();
+        services.AddScoped<OperatorPerformanceService>();
         services.AddScoped<ProductionIssueService>();
         services.AddScoped<RetentionMaintenanceService>();
         services.AddScoped<DatabaseDiagnosticsService>();
@@ -246,7 +249,7 @@ public static class ServiceCollectionExtensions
             performance.DbContextPoolSize);
         var allowedOrigins = configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
         services.AddCors(options => options.AddDefaultPolicy(policy =>
-            policy.WithOrigins(allowedOrigins).AllowAnyHeader().AllowAnyMethod().AllowCredentials()));
+            policy.WithOrigins(allowedOrigins).AllowAnyHeader().AllowAnyMethod().AllowCredentials().WithExposedHeaders("ETag")));
         return services;
     }
 }

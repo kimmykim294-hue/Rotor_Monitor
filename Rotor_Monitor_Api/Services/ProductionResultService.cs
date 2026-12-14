@@ -19,6 +19,7 @@ public sealed class ProductionResultService(
     MachineProductionHistoryService machineProductionHistoryService,
     MachineActivityTimelineService machineActivityTimelineService,
     ProductionHourlySummaryService hourlySummaryService,
+    OperatorHourlySummaryService operatorHourlySummaryService,
     ProductionIssueService productionIssueService,
     WorkOrderAutoProvisionService workOrderAutoProvisionService,
     IHubContext<DashboardHub> dashboardHub,
@@ -167,7 +168,9 @@ public sealed class ProductionResultService(
                     x.WorkOrderRefId == workOrder.Id && x.SerialNumber == serialNumber,
                 cancellationToken);
             var previousPassingResult = latest?.ProductionResultEvent.Result == "PASS"
-                ? new { latest.ProductionResultEvent.ResultAt, MachineId = latest.ProductionResultEvent.Machine!.MachineId }
+                ? new { latest.ProductionResultEvent.ResultAt, latest.ProductionResultEvent.MachineRefId,
+                    MachineId = latest.ProductionResultEvent.Machine!.MachineId,
+                    latest.ProductionResultEvent.OperatorId }
                 : null;
             var previousLatestPart = latest?.ProductionResultEvent.PartNo;
             var previousLatestWasProductionPass = latest?.ProductionResultEvent is
@@ -276,6 +279,9 @@ public sealed class ProductionResultService(
             await hourlySummaryService.RecordAttemptAsync(
                 entity.ResultAt, machineId, workOrderNo, processType, result,
                 entity.CycleTimeSeconds, entity.BalanceDetails?.RpmRef, receivedAt, cancellationToken);
+            await operatorHourlySummaryService.RecordAttemptAsync(
+                entity.ResultAt, entity.OperatorId, entity.MachineRefId, entity.WorkOrderRefId,
+                processType, result, entity.CycleTimeSeconds, receivedAt, cancellationToken);
 
             var currentPassDelta = 0;
             var currentFailDelta = 0;
@@ -324,6 +330,10 @@ public sealed class ProductionResultService(
                         -1,
                         receivedAt,
                         cancellationToken);
+                    await operatorHourlySummaryService.AdjustOutputAsync(
+                        previousPassingResult.ResultAt, previousPassingResult.OperatorId,
+                        previousPassingResult.MachineRefId, workOrder.Id, processType, -1,
+                        receivedAt, cancellationToken);
                     outputDelta--;
                 }
                 if (latest is null)
@@ -352,6 +362,9 @@ public sealed class ProductionResultService(
                     await hourlySummaryService.AdjustOutputAsync(
                         request.ResultAt, machineId, workOrderNo, processType,
                         1, receivedAt, cancellationToken);
+                    await operatorHourlySummaryService.AdjustOutputAsync(
+                        request.ResultAt, entity.OperatorId, entity.MachineRefId, workOrder.Id,
+                        processType, 1, receivedAt, cancellationToken);
                     outputDelta++;
                 }
             }
@@ -532,7 +545,7 @@ public sealed class ProductionResultService(
             VALUES ({schedule.SourceScheduleId},{workOrder.Id},{schedule.WorkOrderNumber},
                 {PlanningScheduleReceiptOutcomes.Consumed},{fingerprint},{schedule.SourceUpdatedAt},
                 {consumedAt},{consumedAt.AddDays(_planningReceiptDays)})
-            ON CONFLICT DO UPDATE SET "Outcome"={PlanningScheduleReceiptOutcomes.Consumed},
+            ON CONFLICT ("SourceScheduleId") DO UPDATE SET "Outcome"={PlanningScheduleReceiptOutcomes.Consumed},
                 "WorkOrderRefId"=EXCLUDED."WorkOrderRefId",
                 "RevisionFingerprint"=EXCLUDED."RevisionFingerprint",
                 "SourceUpdatedAt"=GREATEST(planning_schedule_receipts."SourceUpdatedAt",EXCLUDED."SourceUpdatedAt"),

@@ -13,12 +13,11 @@ public sealed class MesDeliveryWorker(IServiceScopeFactory scopes, IOptions<JobC
 
     protected override async Task ExecuteAsync(CancellationToken token)
     {
-        static DateTimeOffset NextHour()
-        {
-            var now = DateTimeOffset.UtcNow;
-            return new DateTimeOffset(now.Year, now.Month, now.Day, now.Hour, 0, 0, TimeSpan.Zero).AddHours(1);
-        }
-        var nextDelivery = NextHour();
+        static DateTimeOffset HourStart(DateTimeOffset utc) =>
+            new(utc.Year, utc.Month, utc.Day, utc.Hour, 0, 0, TimeSpan.Zero);
+
+        // Pick up deliveries already due at the hour when the worker starts or restarts.
+        var nextDelivery = HourStart(DateTimeOffset.UtcNow);
         while (!token.IsCancellationRequested)
         {
             try
@@ -30,7 +29,7 @@ public sealed class MesDeliveryWorker(IServiceScopeFactory scopes, IOptions<JobC
                 {
                     boundary = nextDelivery;
                     processed += await DrainAsync(boundary, false, token);
-                    nextDelivery = NextHour();
+                    nextDelivery = HourStart(DateTimeOffset.UtcNow).AddHours(1);
                 }
                 await monitor.SucceededAsync(Job, _instance, processed, token);
             }
@@ -66,12 +65,17 @@ public sealed class MesDeliveryWorker(IServiceScopeFactory scopes, IOptions<JobC
         using var scope = scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<RotorMonitorDbContext>();
         var profiles = scope.ServiceProvider.GetRequiredService<ModelProfileService>();
+        // Recover deliveries parked by older versions after a recommendation lookup miss.
+        var missingRecommendation = ModelProfileService.MissingRecommendationPrefix + "%";
+        var unusableRecommendation = ModelProfileService.UnusableRecommendationPrefix + "%";
+        const string legacyMissingGroup = "No usable group remains on this line. Review the Catalog and MES line info.";
         var candidates = await db.Database.SqlQuery<Candidate>($"""
             SELECT result_id AS "Id",wo AS "Wo",CASE process WHEN 1 THEN 'ACTIVE_BALANCE' WHEN 2 THEN 'AUTO_INSERT_MAGNET_RUBBER' END AS "Process",mes_delivery_state_name(state) AS "State",destination::text AS "Destination",attempts AS "Attempts" FROM mes_delivery
             WHERE received_at < {boundary} AND updated_at < {boundary} AND
                 (next_retry_at IS NULL OR next_retry_at <= now()) AND
                 EXISTS(SELECT 1 FROM production_result_events e WHERE e."Id"=mes_delivery.result_id) AND
                 ((state=mes_delivery_state_code('QUEUED') AND NOT {prepareOnly}) OR
+                  (state=mes_delivery_state_code('NEEDS_REVIEW') AND (detail LIKE {missingRecommendation} OR detail LIKE {unusableRecommendation} OR detail={legacyMissingGroup})) OR
                   state IN (mes_delivery_state_code('WAITING_PROFILE'),mes_delivery_state_code('VERIFYING_GROUP'),mes_delivery_state_code('SENT_PENDING_PROFILE'),mes_delivery_state_code('SENDING'),mes_delivery_state_code('GROUP_NOT_FOUND'),mes_delivery_state_code('SEND_FAILED')))
             ORDER BY received_at,result_id LIMIT 64
             """).ToArrayAsync(token);
@@ -93,6 +97,7 @@ public sealed class MesDeliveryWorker(IServiceScopeFactory scopes, IOptions<JobC
                             (next_retry_at IS NULL OR next_retry_at <= now()) AND
                             EXISTS(SELECT 1 FROM production_result_events e WHERE e."Id"=mes_delivery.result_id) AND
                             ((state=mes_delivery_state_code('QUEUED') AND NOT {prepareOnly}) OR
+                              (state=mes_delivery_state_code('NEEDS_REVIEW') AND (detail LIKE {missingRecommendation} OR detail LIKE {unusableRecommendation} OR detail={legacyMissingGroup})) OR
                               state IN (mes_delivery_state_code('WAITING_PROFILE'),mes_delivery_state_code('VERIFYING_GROUP'),mes_delivery_state_code('SENT_PENDING_PROFILE'),mes_delivery_state_code('SENDING'),mes_delivery_state_code('GROUP_NOT_FOUND'),mes_delivery_state_code('SEND_FAILED')))
                         """, token);
                     if (changed == 0) continue;

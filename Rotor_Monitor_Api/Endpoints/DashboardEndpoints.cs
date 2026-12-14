@@ -35,6 +35,7 @@ public static class DashboardEndpoints
 
     private static async Task<IResult> GetOverviewAsync(
         [FromQuery] int? days,
+        [FromQuery] DateOnly? date,
         [FromQuery] string? processType,
         OverviewSubscriptions subscriptions,
         DashboardQueryService service,
@@ -43,6 +44,11 @@ public static class DashboardEndpoints
         var process=RotorMonitor.Api.Domain.ProductionProcesses.Normalize(processType);
         if(days is not null and not (1 or 7 or 30) || !RotorMonitor.Api.Domain.ProductionProcesses.All.Contains(process))
             return Results.BadRequest(new{error="Unsupported overview process or period."});
+        if (date is { } selectedDate)
+        {
+            try { return Results.Ok(await service.GetOverviewAsync(cancellationToken, 1, process, selectedDate)); }
+            catch (ArgumentOutOfRangeException ex) { return Results.BadRequest(new { error = ex.Message }); }
+        }
         return Results.Ok(subscriptions.Latest(days??1,process)?.Data ??
             await service.GetOverviewAsync(cancellationToken,days??1,process));
     }

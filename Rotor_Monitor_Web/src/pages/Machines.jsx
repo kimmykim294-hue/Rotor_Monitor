@@ -1,7 +1,7 @@
 import { usePageState } from '../hooks/usePageState.js'
 import { useState } from 'react'
 import { Icon, PageTitle } from '../components/Dashboard.jsx'
-import { rotorApi, toMachineCard } from '../api/rotorApi.js'
+import { formatOpCycleTime, rotorApi, toMachineCard } from '../api/rotorApi.js'
 import { useMachineDirectory } from '../hooks/useMachineDirectory.js'
 import { WorkOrderGroups } from '../components/WorkOrderGroups.jsx'
 import PartDeliveries from '../components/PartDeliveries.jsx'
@@ -61,7 +61,7 @@ export default function Machines({ system, systemKey, machineStates = {}, status
 
   const directory = useMachineDirectory(
     options => view === 'machines'
-      ? rotorApi.machines({ page, pageSize: machinePageSize, search, status: filter === 'All' ? null : filter.toUpperCase(), processType: system.processType, summary:true, ...utcPeriod(1) }, options)
+      ? rotorApi.machines({ page, pageSize: machinePageSize, search, status: filter === 'All' ? null : filter.toUpperCase(), processType: system.processType, summary:true, includeOpCycleTime: systemKey === 'balance', ...utcPeriod(1) }, options)
       : rotorApi.dashboardWorkOrders({ page, pageSize: PAGE_SIZE, search, processType: system.processType }, options),
     [systemKey, view, page, machinePageSize, search, filter],
     `${productionRevision}:${deleteRevision}`,
@@ -136,7 +136,7 @@ export default function Machines({ system, systemKey, machineStates = {}, status
           return <article role="button" tabIndex={0} onContextMenu={event => openMachineMenu(event, machine)} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openMachine(machine.id) } }} className={`compact-machine ${machine.status.toLowerCase()}`} key={machine.id} onClick={() => openMachine(machine.id)}>
             {machine.status === 'Moved' && <small>Current process: {machine.currentProcessType === 'ACTIVE_BALANCE' ? 'Balance' : 'Insert'}</small>}
             <div className="compact-head"><span className="machine-symbol"><i/></span><span className="compact-name"><span className="compact-title-line"><b>{machine.name}</b>{machine.location?.trim() && <span className="compact-location" title={machine.location}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg><span>{machine.location}</span></span>}</span><small><span>{machine.deviceName?.trim() || machine.id}</span>{machine.machineVersion?.trim() && <em title={`Machine version ${machine.machineVersion}`}>v{machine.machineVersion}</em>}</small></span><span className="compact-status"><i/>{machine.status}</span></div>
-            <div className="compact-values"><span><small>{systemKey === 'balance' ? 'Avg. cycle time · Current WO' : 'Speed'}</small><strong>{systemKey === 'balance' ? (machine.averageCycleTimeSeconds == null ? '—' : Number(machine.averageCycleTimeSeconds).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })) : machine.speed.toLocaleString()} <em>{systemKey === 'balance' ? 'sec' : 'pcs/min'}</em></strong></span><span><small>Output today</small><strong>{machine.output.toLocaleString()} <em>pcs</em></strong></span></div>
+            <div className="compact-values"><span><small>{systemKey === 'balance' ? 'Avg. OP Cycle Time · Current WO' : 'Speed'}</small><strong>{systemKey === 'balance' ? formatOpCycleTime(machine.averageOpCycleTimeSeconds) : machine.speed.toLocaleString()} {systemKey !== 'balance' && <em>pcs/min</em>}</strong></span><span><small>Output today</small><strong>{machine.output.toLocaleString()} <em>pcs</em></strong></span></div>
             {['Alarm', 'Maintenance', 'CALCULATE'].includes(machine.status) && machine.statusMessage && <div className={`machine-error-message ${machine.status === 'Maintenance' ? 'maintenance-message' : machine.status === 'CALCULATE' ? 'calculate-message' : ''}`} title={machine.statusMessage}><Icon name="bell" size={13}/><span>{summarizeAlarmReason(machine.statusMessage)}</span></div>}
             <div className="machine-card-job">
               {job ? <><div className="machine-job-product"><span><small>Work Order</small><b title={job.workOrder}>{job.workOrder}</b></span><span><small>Model</small><b title={job.model || undefined}>{job.model || '—'}</b></span><span><small>Rotor No</small><b title={job.partNo || undefined}>{job.partNo || '—'}</b></span><span><small>Rotor Name</small><b title={job.partName || undefined}>{job.partName || '—'}</b></span></div>

@@ -5,6 +5,7 @@ import { Sidebar, Topbar } from './components/Dashboard.jsx'
 import { systems } from './data/dashboardData.js'
 import { rotorApi, toMachineCard } from './api/rotorApi.js'
 import { useOverviewStream } from './hooks/useOverviewStream.js'
+import { useApiResource } from './hooks/useApiResource.js'
 import { useDashboardRealtime } from './hooks/useDashboardRealtime.js'
 import { useAlarmSound } from './hooks/useAlarmSound.js'
 import Overview from './pages/Overview.jsx'
@@ -26,6 +27,7 @@ import ProductionIssues from './pages/ProductionIssues.jsx'
 import ModelProfiles from './pages/ModelProfiles.jsx'
 import UpcomingWorkOrders from './pages/UpcomingWorkOrders.jsx'
 import SystemJobs from './pages/SystemJobs.jsx'
+import MachineSettings from './pages/MachineSettings.jsx'
 
 if (typeof document !== 'undefined' && typeof window.ResizeObserver === 'function' && !window.__rotorScrollInstalled) {
   window.__rotorScrollInstalled = true
@@ -78,10 +80,12 @@ function DashboardApp({ username, roles, photo, onLogout }) {
 
   const systemKey = route?.systemKey ?? 'balance'
   const system = systems[systemKey]
-  const globalWorkOrderPage = route?.page === 'wo-yield' || route?.page === 'retention' || route?.page === 'model-profiles' || route?.page === 'upcoming-wo' || route?.page === 'system-jobs'
+  const globalWorkOrderPage = route?.page === 'wo-yield' || route?.page === 'retention' || route?.page === 'model-profiles' || route?.page === 'upcoming-wo' || route?.page === 'system-jobs' || route?.page === 'machine-settings'
+  const canManageSettings = roles.some(role => ['admin', 'rotor_admin'].includes(role.toLowerCase()))
   const navigationSystemKey = globalWorkOrderPage ? '' : systemKey
   const headerSystem = globalWorkOrderPage ? { ...system, name: 'All Production' } : system
   const [overviewDays, setOverviewDays] = useState(1)
+  const [overviewDate, setOverviewDate] = useState('')
   const [statusNow, setStatusNow] = useState(() => Date.now())
   useEffect(() => {
     const updateClock = () => { if (document.visibilityState === 'visible') setStatusNow(Date.now()) }
@@ -92,8 +96,13 @@ function DashboardApp({ username, roles, photo, onLogout }) {
   const { revision, transport, machineRevisions, machineStates, connected } =
     useDashboardRealtime(true, system.processType)
   useAlarmSound(machineStates, system.processType, route?.page === 'machines')
-  const dashboard = useOverviewStream(transport, connected,
-    route?.page === 'overview', overviewDays, system.processType)
+  const liveDashboard = useOverviewStream(transport, connected,
+    route?.page === 'overview' && !overviewDate, overviewDays, system.processType)
+  const historicalDashboard = useApiResource(options =>
+    route?.page === 'overview' && overviewDate
+      ? rotorApi.overview(1, system.processType, options, overviewDate)
+      : Promise.resolve(null), [route?.page, overviewDate, system.processType])
+  const dashboard = overviewDate && route?.page === 'overview' ? historicalDashboard : liveDashboard
 
   const liveMachineSource = dashboard.data?.machines || []
   const machines = liveMachineSource.map(item => {
@@ -124,7 +133,7 @@ function DashboardApp({ username, roles, photo, onLogout }) {
   } else if (route.page === 'machine-results') {
     content = <MachineResultHistory key={path} machineId={route.id} system={system} systemKey={systemKey} goBack={back} revision={machineRevisions[route.id] || 0}/>
   } else if (route.page === 'overview') {
-    content = <Overview key={path} days={overviewDays} onDaysChange={setOverviewDays} system={system} systemKey={systemKey} machines={machines} overview={dashboard.data} live={dashboard.live} outputSeries={dashboard.data?.productionOutput||[]} recentResults={dashboard.data?.recentActivity} loading={dashboard.loading} error={dashboard.error} openMachine={openMachine} openRecord={openRecord}/>
+    content = <Overview key={path} days={overviewDate ? 1 : overviewDays} selectedDate={overviewDate} onDateChange={setOverviewDate} onDaysChange={value => { setOverviewDate(''); setOverviewDays(value) }} system={system} systemKey={systemKey} machines={machines} overview={dashboard.data} live={dashboard.live} outputSeries={dashboard.data?.productionOutput||[]} recentResults={dashboard.data?.recentActivity} loading={dashboard.loading} error={dashboard.error} openMachine={openMachine} openRecord={openRecord}/>
   } else if (route.page === 'issues') {
     content = <ProductionIssues key={systemKey} systemKey={systemKey} processType={system.processType} revision={revision}/>
   } else if (route.page === 'machines') {
@@ -138,13 +147,15 @@ function DashboardApp({ username, roles, photo, onLogout }) {
   } else if (route.page === 'upcoming-wo') {
     content = <UpcomingWorkOrders/>
   } else if (route.page === 'system-jobs') {
-    content = <SystemJobs/>
+    content = <SystemJobs canManageSettings={canManageSettings}/>
+  } else if (route.page === 'machine-settings') {
+    content = <MachineSettings canManageSettings={canManageSettings}/>
   } else {
     content = <TracePage key={path} system={system} systemKey={systemKey} revision={revision} onOpenRecord={openRecord}/>
   }
 
   return <div className="shell" style={{ '--accent': system.accent }}>
-    <Sidebar systemKey={navigationSystemKey} machineCount={dashboard.data?.machineStatus?.total} changeSystem={key => navigate(`/${key}/overview`)} page={route?.page === 'retention' ? 'wo-yield' : route?.page} setPage={page => navigate(page === 'wo-yield' ? '/wo-yield' : page === 'model-profiles' ? '/model-profiles' : page === 'upcoming-wo' ? '/upcoming-wo' : page === 'system-jobs' ? '/system-jobs' : `/${systemKey}/${page}`)} username={username} roles={roles} photo={photo} onLogout={onLogout}/>
+    <Sidebar systemKey={navigationSystemKey} machineCount={dashboard.data?.machineStatus?.total} changeSystem={key => navigate(`/${key}/overview`)} page={route?.page === 'retention' ? 'wo-yield' : route?.page === 'machine-settings' ? 'system-jobs' : route?.page} setPage={page => navigate(page === 'wo-yield' ? '/wo-yield' : page === 'model-profiles' ? '/model-profiles' : page === 'upcoming-wo' ? '/upcoming-wo' : page === 'system-jobs' ? '/system-jobs' : `/${systemKey}/${page}`)} username={username} roles={roles} photo={photo} onLogout={onLogout}/>
     <main><Topbar system={headerSystem} connected={route?.page === 'overview' ? dashboard.live : connected} username={username} roles={roles} photo={photo}/><div className="workspace">{content}</div></main>
   </div>
 }

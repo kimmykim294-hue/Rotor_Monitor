@@ -60,7 +60,8 @@ var configuration = new ConfigurationBuilder().SetBasePath(Path.Combine(root, "R
 var connection = configuration.GetConnectionString("RotorMonitor")!;
 var settings = new NpgsqlConnectionStringBuilder(connection);
 if (settings.Host is not ("localhost" or "127.0.0.1")) throw new Exception("Integration writes are restricted to localhost.");
-var isolatedRetention = args.Contains("--check-retention-isolated");
+var dashboardLoad = args.Contains("--benchmark-daily-overview");
+var isolatedRetention = dashboardLoad || args.Contains("--check-retention-isolated");
 if (isolatedRetention)
 {
     settings.Database = "retention_audit_" + Guid.NewGuid().ToString("N");
@@ -81,6 +82,7 @@ ProductionResultService Ingestion(RotorMonitorDbContext context) => new(context,
     new ShiftResolver(Options.Create(new ShiftScheduleOptions()),Options.Create(new TimeOptions())),
     new MachineRegistrationService(context,clock),new MachineProductionHistoryService(context),
     new MachineActivityTimelineService(context,clock),new ProductionHourlySummaryService(context,Options.Create(new TimeOptions())),
+    new OperatorHourlySummaryService(context,Options.Create(new TimeOptions())),
     new ProductionIssueService(context),new WorkOrderAutoProvisionService(context,null!,clock),null!,policy,
     Options.Create(new PlanningOptions()),clock,
     new PerformanceMetrics(),NullLogger<ProductionResultService>.Instance);
@@ -93,6 +95,11 @@ if (args.Contains("--check-mes-flow"))
 }
 await using var db = Context();
 if (isolatedRetention) await db.Database.MigrateAsync();
+if (dashboardLoad)
+{
+    await DailyOverviewBenchmark.RunAsync(db, () => Context());
+    return;
+}
 if (args.Contains("--inspect-test-send"))
 {
     var result = await db.ProductionResultEvents.AsNoTracking().Include(x => x.WorkOrderRecord)
@@ -333,6 +340,7 @@ try
         var result=new ProductionResultEvent { EventId=Guid.NewGuid(),MachineRefId=machine.Id,WorkOrderRefId=wo.Id,
             ProcessType=balance,SerialNumber=item.Item1,Result=item.Item2,AttemptNo=item.Item3,
             ResultAt=old.AddSeconds(ids.Count),ReceivedAt=old.AddSeconds(ids.Count),GroupName="TEST_GROUP",
+            OperatorId=ids.Count is 0 or 3 ? "OP-A" : "OP-B",
             PartNo=item.Item1=="A"?"PART-FRONT":"PART-REAR",
             PartName=item.Item1=="A"?"Front rotor":"Rear rotor",
             CycleTimeSeconds=10*(ids.Count+1),Shift="DAY",BalanceDetails=new BalanceResultDetail{RpmRef=1000} };
@@ -343,6 +351,58 @@ try
         else latest.ProductionResultEventId=result.Id;
         await db.SaveChangesAsync();
     }
+    var operatorProjection=new OperatorHourlySummaryService(db,Options.Create(new TimeOptions()));
+    foreach(var result in await db.ProductionResultEvents.AsNoTracking().Where(x=>x.WorkOrderRefId==wo.Id)
+        .OrderBy(x=>x.Id).ToListAsync())
+        await operatorProjection.RecordAttemptAsync(result.ResultAt,result.OperatorId,result.MachineRefId,
+            result.WorkOrderRefId,result.ProcessType,result.Result,result.CycleTimeSeconds,result.ReceivedAt,default);
+    var latestPass=await db.SerialLatestResults.AsNoTracking().Where(x=>x.WorkOrderRefId==wo.Id &&
+        x.ProductionResultEvent.Result=="PASS").Select(x=>x.ProductionResultEvent).SingleAsync();
+    await operatorProjection.AdjustOutputAsync(latestPass.ResultAt,latestPass.OperatorId,latestPass.MachineRefId,
+        latestPass.WorkOrderRefId,latestPass.ProcessType,1,latestPass.ReceivedAt,default);
+    var performance=new OperatorPerformanceService(db,clock);
+    var operatorPeriod=performance.ValidatePeriod(old.AddHours(-1),old.AddHours(1),balance);
+    var leaderboardJson=JsonSerializer.SerializeToElement(await performance.GetLeaderboardAsync(operatorPeriod,10,default));
+    var leaders=leaderboardJson.GetProperty("items").EnumerateArray().ToArray();
+    Check(leaders.Length==2 && leaders[0].GetProperty("OperatorId").GetString()=="OP-B" &&
+        leaders[0].GetProperty("Totals").GetProperty("Output").GetInt32()==1,
+        "Operator leaderboard ranks latest PASS output without losing attempt attribution");
+    var operatorDetail=await performance.GetOperatorAsync("OP-B",operatorPeriod,1,20,default);
+    var operatorJson=JsonSerializer.SerializeToElement(operatorDetail);
+    Check(operatorJson.GetProperty("workOrders").GetProperty("items").GetArrayLength()==1 &&
+        operatorJson.GetProperty("workOrders").GetProperty("items")[0].GetProperty("WorkOrder").GetString()==wo.WorkOrderNumber,
+        "Operator popup query aggregates first and resolves work-order metadata without client evaluation");
+    var teamJson=JsonSerializer.SerializeToElement(await performance.GetWorkOrderOperatorsAsync(
+        wo.WorkOrderNumber,operatorPeriod,default));
+    Check(teamJson.GetProperty("operatorCount").GetInt32()==2 &&
+        teamJson.GetProperty("output").GetInt32()==1,
+        "Work-order operator detail preserves team size and contribution denominator");
+    await operatorProjection.AdjustOutputAsync(latestPass.ResultAt,null,machine.Id,wo.Id,balance,1,old,default);
+    var mixedTeam=JsonSerializer.SerializeToElement(await performance.GetWorkOrderOperatorsAsync(
+        wo.WorkOrderNumber,operatorPeriod,default));
+    var mixedDetail=JsonSerializer.SerializeToElement(await performance.GetOperatorAsync("OP-B",operatorPeriod,1,20,default));
+    Check(mixedTeam.GetProperty("output").GetInt32()==2 && mixedTeam.GetProperty("unassignedOutput").GetInt32()==1 &&
+        mixedTeam.GetProperty("items")[0].GetProperty("ContributionPercent").GetDecimal()==50 &&
+        mixedDetail.GetProperty("workOrders").GetProperty("items")[0].GetProperty("ContributionPercent").GetDecimal()==50,
+        "Operator card and team use the same WO denominator including unassigned output");
+    await db.OperatorHourlySummaries.Where(x=>x.WorkOrderRefId==wo.Id &&
+        x.OperatorId==OperatorHourlySummaryService.UnassignedOperator).ExecuteDeleteAsync();
+    var hourlyJson=JsonSerializer.SerializeToElement(await performance.GetMachineHourlyAsync(
+        machine.MachineId,operatorPeriod,default));
+    Check(hourlyJson.GetProperty("items").GetArrayLength()==1 &&
+        hourlyJson.GetProperty("items")[0].GetProperty("Operators").GetArrayLength()==2,
+        "Machine hourly operator query is translated by PostgreSQL and returns identified operators");
+    var concurrentAt=old.AddHours(3);
+    await Task.WhenAll(Enumerable.Range(0,12).Select(async _ =>
+    {
+        await using var concurrentDb=Context();
+        var projection=new OperatorHourlySummaryService(concurrentDb,Options.Create(new TimeOptions()));
+        await projection.RecordAttemptAsync(concurrentAt,"OP-RACE",machine.Id,wo.Id,balance,"PASS",10,
+            concurrentAt,default);
+    }));
+    Check(await db.OperatorHourlySummaries.Where(x=>x.WorkOrderRefId==wo.Id && x.OperatorId=="OP-RACE")
+        .SumAsync(x=>x.PassAttempts)==12,
+        "Concurrent operator attempts use one atomic upsert without lost updates");
     await db.Database.ExecuteSqlInterpolatedAsync($"""
         INSERT INTO mes_delivery(result_id,wo,process,result,state,received_at,updated_at,destination,attempts)
         VALUES ({ids[2]},{wo.WorkOrderNumber},{(short)1},{(short)1},mes_delivery_state_code('SENT'),{old},{old},
@@ -355,6 +415,14 @@ try
         StationName="TEST",LineName="TEST",FirstResultAt=old,LastResultAt=old,ResultCount=4,UpdatedAt=old});
     await db.SaveChangesAsync();db.ChangeTracker.Clear();
     var assignment=new Dictionary<string,string?>{[mac]=wo.WorkOrderNumber};
+    using var chartCache = new Microsoft.Extensions.Caching.Memory.MemoryCache(
+        new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+    var chartService = new DashboardQueryService(db,chartCache,clock,Options.Create(new TimeOptions()));
+    var chart = JsonSerializer.SerializeToElement(await chartService.GetProductionOutputAsync(
+        new ProductionOutputParameters { MachineId=mac, ProcessType=balance, Bucket="day",
+            From=old.AddHours(-1), To=old.AddHours(1) },default));
+    Check(chart.GetProperty("items")[0].GetProperty("OperatorCount").GetInt32()==2,
+        "Machine chart returns distinct operator counts alongside production totals");
     Check((await CurrentWorkOrderCycleTime.ReadAsync(db,assignment,balance,default))[mac]==25m,
         "Current WO cycle time uses weighted attempt samples from hourly summaries");
     var liveYieldMethod=typeof(RotorMonitor.Api.Endpoints.WorkOrderEndpoints).GetMethod("GetYieldAsync",
@@ -392,10 +460,13 @@ try
     }
     Check(await db.ProductionResultEvents.CountAsync(x=>x.WorkOrderRefId==wo.Id)==4 &&
         !await db.ProductionDailySummaries.AnyAsync(x=>x.WorkOrderRefId==wo.Id) &&
+        await db.OperatorHourlySummaries.AnyAsync(x=>x.WorkOrderRefId==wo.Id) &&
         await db.WorkOrderProcessSummaries.AnyAsync(x=>x.Id==summary.Id && x.Status=="COMPLETED"),
         "Failure rolls back summary preparation, state transition and source deletion together");
     var first=await Service(db).ArchiveDetailsBatchAsync(summary.Id,default);
     Check(first.Progress && !first.Finished && first.DeletedRows==2,"90-day deletion obeys batch size and commits a resumable checkpoint");
+    Check(!await db.OperatorHourlySummaries.AnyAsync(x=>x.WorkOrderRefId==wo.Id),
+        "Operator hourly projection follows the existing 90-day detail retention lifecycle");
     Check((await CurrentWorkOrderCycleTime.ReadAsync(db,assignment,balance,default))[mac]==25m,
         "Cycle time remains correct during partial source deletion without counting daily and raw twice");
     var daily=await db.ProductionDailySummaries.AsNoTracking().SingleAsync(x=>x.WorkOrderRefId==wo.Id);

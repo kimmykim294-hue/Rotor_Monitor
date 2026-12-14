@@ -3,6 +3,15 @@ import './ProfileDestinations.css'
 import { rotorApi } from '../api/rotorApi.js'
 import { VerifiedHistory } from './MesTrialPreview.jsx'
 
+function isTwinRotor(name) {
+  const text = name?.trim() ?? ''
+  const match = /^ROTOR\s+ASSY\b\s*(?:\(\s*([FR])\s*\)|(?!\())/i.exec(text)
+  if (!match) return false
+  const prefix = match[1]?.toUpperCase()
+  const suffix = /\(\s*([FR])\s*\)\s*$/i.exec(text)?.[1]?.toUpperCase()
+  return Boolean((prefix || suffix) && (!prefix || !suffix || prefix === suffix))
+}
+
 export default function ProfileDestinations({ profile, onSaved, close }) {
   const [wo, setWo] = useState(profile.sourceWorkOrder || '')
   const [parts, setParts] = useState(null)
@@ -26,10 +35,10 @@ export default function ProfileDestinations({ profile, onSaved, close }) {
     setChoice('')
     setRows([])
     const available = await rotorApi.profileStationOptions(item.id)
-    const side = profile.processType === 'ACTIVE_BALANCE' && /^ROTOR\s+ASSY\s*\(([FR])\)/i.exec(item.partName)?.[1]?.toUpperCase()
-    const split = available.some(row => ['ROTOR_BALANCE_F','ROTOR_BALANCE_R'].includes(row.group))
-    const groups = side ? [split ? 'ROTOR_BALANCE_' + side : 'ROTOR_BALANCE'] : profile.routes.map(row => row.groupName)
-    const options = available.filter(row => groups.includes(row.group))
+    const groups = profile.routes.map(row => row.groupName)
+    const preferred = available.filter(row => groups.includes(row.group))
+    const twin = profile.processType === 'ACTIVE_BALANCE' && isTwinRotor(item.partName)
+    const options = twin && !preferred.length ? available : preferred
     setRows(options)
     if (options.length === 1) {
       setChoice('0')
@@ -53,7 +62,8 @@ export default function ProfileDestinations({ profile, onSaved, close }) {
     {rows.length > 1 && <label>Station for {part.partNo} <select value={choice} disabled={busy} onChange={e => setChoice(e.target.value)}>
       <option value="">Select station</option>{rows.map((s,i) => <option key={i} value={i}>{[s.line,s.section,s.group,s.station].join(' / ')}</option>)}
     </select> <button disabled={busy || choice === ''} onClick={() => load(() => save(part, rows[Number(choice)]))}>Save station</button></label>}
-    {part && rows.some(row => row.group === 'ROTOR_BALANCE') && /^ROTOR\s+ASSY\s*\([FR]\)/i.test(part.partName) &&
+    {part && profile.processType === 'ACTIVE_BALANCE' && isTwinRotor(part.partName) &&
+      rows.some(row => !['ROTOR_BALANCE_F', 'ROTOR_BALANCE_R'].includes(row.group)) &&
       <VerifiedHistory key={wo} workOrder={wo.trim()} busy={busy} load={load}/>}
     {message && <p role="status">{message}</p>}
     </div>}

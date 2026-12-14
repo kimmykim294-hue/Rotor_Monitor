@@ -237,6 +237,8 @@ public sealed class RetentionMaintenanceService(
             summary.UpdatedAt = now;
             await db.ProductionHourlySummaries.Where(x => x.WorkOrderRefId == summary.WorkOrderRefId &&
                 x.ProcessType == summary.ProcessType).ExecuteDeleteAsync(ct);
+            await db.OperatorHourlySummaries.Where(x => x.WorkOrderRefId == summary.WorkOrderRefId &&
+                x.ProcessType == summary.ProcessType).ExecuteDeleteAsync(ct);
             await db.SaveChangesAsync(ct);
             if (!await db.WorkOrderProcessSummaries.AnyAsync(x => x.WorkOrderRefId == summary.WorkOrderRefId &&
                 x.Status != "ARCHIVED", ct))
@@ -339,6 +341,7 @@ public sealed class RetentionMaintenanceService(
                 (x.ProcessType==process || (x.ProcessType==null && !otherProcess))).Select(x=>x.Id),ct),
             ()=>DeleteIdsAsync(db.ProductionDailySummaries,db.ProductionDailySummaries.Where(x=>x.WorkOrderRefId==id && x.ProcessType==process).Select(x=>x.Id),ct),
             ()=>DeleteIdsAsync(db.ProductionHourlySummaries,db.ProductionHourlySummaries.Where(x=>x.WorkOrderRefId==id && x.ProcessType==process).Select(x=>x.Id),ct),
+            ()=>DeleteIdsAsync(db.OperatorHourlySummaries,db.OperatorHourlySummaries.Where(x=>x.WorkOrderRefId==id && x.ProcessType==process).Select(x=>x.Id),ct),
             ()=>DeleteIdsAsync(db.MachineProductionRuns,db.MachineProductionRuns.Where(x=>x.WorkOrderRefId==id && x.ProcessType==process).Select(x=>x.Id),ct),
             ()=>DeleteIdsAsync(db.MachineActivityEvents,db.MachineActivityEvents.Where(x=>x.WorkOrderRefId==id && x.ProcessType==process).Select(x=>x.Id),ct),
             ()=>DeleteGroupRowsAsync("work_order_group_serials",id,process,ct),
@@ -385,6 +388,7 @@ public sealed class RetentionMaintenanceService(
             ()=>DeleteIdsAsync(db.MachineProductionRuns,db.MachineProductionRuns.Where(x=>x.WorkOrderRefId==id).Select(x=>x.Id),ct),
             ()=>DeleteIdsAsync(db.ProductionDailySummaries,db.ProductionDailySummaries.Where(x=>x.WorkOrderRefId==id).Select(x=>x.Id),ct),
             ()=>DeleteIdsAsync(db.ProductionHourlySummaries,db.ProductionHourlySummaries.Where(x=>x.WorkOrderRefId==id).Select(x=>x.Id),ct),
+            ()=>DeleteIdsAsync(db.OperatorHourlySummaries,db.OperatorHourlySummaries.Where(x=>x.WorkOrderRefId==id).Select(x=>x.Id),ct),
             ()=>DeleteGroupRowsAsync("work_order_group_serials",id,null,ct),
             ()=>DeleteGroupRowsAsync("work_order_group_machines",id,null,ct),
             ()=>DeleteGroupRowsAsync("work_order_groups",id,null,ct)

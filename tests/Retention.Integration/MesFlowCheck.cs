@@ -27,6 +27,9 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
     private bool failHistoryAfterSend;
     private bool historyFailed;
     private bool timeoutOnSend;
+    private bool recommendationMissing;
+    private bool recommendationQuantityInvalid;
+    private bool moUnavailable;
     private int targetDetailCalls;
 
     public HttpClient CreateClient(string name) => new(this, disposeHandler: false)
@@ -45,13 +48,14 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
             return Reply(HttpStatusCode.OK, """{"items":[{"partNo":"LIMIT-F","planQty":2.0},{"partNo":"LIMIT-R","planQty":4}]}""");
         }
         if (scenarioWo != null && path.StartsWith("/workorder/workorders/recommend/"))
-            return Reply(HttpStatusCode.OK, JsonSerializer.Serialize(new[] { new { workOrderNo = scenarioWo, requiredQty = scenarioTarget } }));
+            return Reply(HttpStatusCode.OK, recommendationMissing ? "[]" :
+                JsonSerializer.Serialize(new[] { new { workOrderNo = scenarioWo, requiredQty = recommendationQuantityInvalid ? (int?)null : scenarioTarget } }));
         if (scenarioWo != null && path == "/mes/get-mo-pass-yield")
         {
             if (failHistoryAfterSend && scenarioRecorded.Count > 0 && !historyFailed)
             { historyFailed = true; return Reply(HttpStatusCode.ServiceUnavailable, "{}"); }
             return Reply(HttpStatusCode.OK, JsonSerializer.Serialize(new { success = true,
-                data = scenarioRecorded.Select(group => new { model_NAME = Model, group_NAME = group }).ToArray() }));
+                data = scenarioRecorded.Select(group => new { model_NAME = Model, group_NAME = group, pass_QTY = sends.Count(x => x.StartsWith(scenarioWo + "-") && x.Contains("/" + group + "/")).ToString() }).ToArray() }));
         }
         if (scenarioWo != null && path == "/mes/tdc/get-line-info")
             return Reply(HttpStatusCode.OK, JsonSerializer.Serialize(scenarioGroups.Select(group => new
@@ -90,6 +94,7 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
         if (scenarioWo != null)
         {
             if (timeoutOnSend) throw new TaskCanceledException("Simulated MES timeout");
+            if (moUnavailable) return Reply(HttpStatusCode.BadRequest, """{"error":"FAIL:MO IS NOT INLINE OR CLOSED"}""");
             if (fields[5] != silentGroup) scenarioRecorded.Add(fields[5]);
             return Reply(HttpStatusCode.OK, """{"result":"OK","description":"N/A"}""");
         }
@@ -132,7 +137,7 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
             await scope.ServiceProvider.GetRequiredService<MesSessionStore>().LoginAsync("test", "test",
                 new DefaultHttpContext(), default, "test", now.AddHours(1));
             db.WorkOrders.Add(new() { WorkOrderNumber = wo, Model = Model, TargetQty = 100, CreatedAt = now, UpdatedAt = now });
-            foreach (var group in new[] { "BALANCING", "ROTOR_BALANCE" })
+            foreach (var group in new[] { "BALANCING", "ROTOR_BALANCE", "ROTOR1", "ROTOR2", "ROTOR3", "ROTOR_BALANCE_F", "ROTOR_BALANCE_R" })
                 db.MesGroupCatalog.Add(new() { GroupName = group, ProcessType = Process, Status = "ACTIVE", CreatedAt = now, UpdatedAt = now });
             await db.SaveChangesAsync();
             var ingest = ingestion(db);
@@ -204,20 +209,26 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
                 SELECT state AS "Value" FROM mes_delivery_read WHERE wo={order} ORDER BY result_id
                 """).ToArrayAsync();
 
-            await Scenario("FIRST-CHECK", 2, 2, ["ROTOR_BALANCE", "ROTOR1"], 1, "ROTOR_BALANCE");
+            await Scenario("FIRST-CHECK", 2, 2, ["ROTOR_BALANCE", "MAIN_ROTOR_FEED", "ROTOR_CASE_FEED", "ROTOR_AOI_GLUE", "ROTOR1"], 1, "ROTOR_BALANCE");
             var before = fake.sends.Count;
             await Next();
-            var firstCheckStates = await OrderStates("FIRST-CHECK");
-            if (!firstCheckStates.SequenceEqual(["SENT"]) || fake.sends.Count != before + 2 ||
-                !fake.sends[^1].Contains("/ROTOR1/"))
-            {
-                var details = await db.Database.SqlQuery<string>($"""SELECT COALESCE(detail,'') AS "Value" FROM mes_delivery WHERE wo={"FIRST-CHECK"}""").ToArrayAsync();
-                throw new Exception($"200 OK without a group must retry the same piece at the next group. States={string.Join(',', firstCheckStates)} Sends={string.Join(',', fake.sends.Skip(before))} Detail={string.Join(',', details)}");
-            }
-            if (!await db.ModelProfileRoutes.AsNoTracking().AnyAsync(x => x.IsActive &&
-                (x.GroupNameFallback ?? x.MesGroup!.GroupName) == "ROTOR1"))
-                throw new Exception("Confirmed replacement group was not saved to the profile.");
-            Console.WriteLine("PASS: existing model on a new WO, false 200 success, same-piece fallback and profile replacement.");
+            if (!(await OrderStates("FIRST-CHECK")).SequenceEqual(["VERIFYING_GROUP"]) ||
+                fake.sends.Count != before + 1 || !fake.sends[^1].Contains("/ROTOR_BALANCE/"))
+                throw new Exception("A delayed profile group must not trigger a second send.");
+            fake.scenarioRecorded.Add("ROTOR_BALANCE");
+            await Next(true);
+            if (!(await OrderStates("FIRST-CHECK")).SequenceEqual(["SENT"]) || fake.sends.Count != before + 1)
+                throw new Exception("Delayed history must confirm the original profile route without resending.");
+            Console.WriteLine("PASS: delayed profile verification without another send.");
+
+            await db.ModelProfileRoutes.Where(x => x.IsActive && x.PartNoCondition == pass.Production.PartNo)
+                .ExecuteUpdateAsync(update => update.SetProperty(x => x.IsActive, false));
+            await Scenario("DISCOVERY", 2, 2, ["MAIN_ROTOR_FEED", "ROTOR_CASE_FEED", "ROTOR_AOI_GLUE", "ROTOR1"], 1);
+            before = fake.sends.Count;
+            await Next();
+            if (!(await OrderStates("DISCOVERY")).SequenceEqual(["SENT"]) ||
+                fake.sends.Count != before + 1 || !fake.sends[^1].Contains("/ROTOR1/"))
+                throw new Exception("Discovery must use only active catalog groups.");
 
             await Scenario("VERIFY-RETRY", 2, 2, ["ROTOR1"], 1, historyFailure: true);
             before = fake.sends.Count;
@@ -274,6 +285,15 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
             }
             Console.WriteLine("PASS: shared Twin verified starting history, half per side and no excess send.");
 
+            await Scenario("TWIN-BALANCING", 4, 4, ["BALANCING"], 0);
+            await Side("TWIN-BALANCING", "F", 1);
+            await Side("TWIN-BALANCING", "R", 1);
+            before = fake.sends.Count;
+            await Next(); await Next();
+            if (!(await OrderStates("TWIN-BALANCING")).SequenceEqual(["SENT", "SENT"]) ||
+                fake.sends.Skip(before).Count(x => x.Contains("/BALANCING/")) != 2)
+                throw new Exception("Both rotor sides must be able to use the line's shared BALANCING group.");
+
             await Scenario("TIMEOUT", 2, 2, ["ROTOR1"], 2);
             fake.timeoutOnSend = true;
             before = fake.sends.Count;
@@ -289,18 +309,74 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
             await db.Database.ExecuteSqlRawAsync("UPDATE mes_delivery SET state=mes_delivery_state_code('NEEDS_REVIEW') WHERE wo='TIMEOUT' AND state=mes_delivery_state_code('WAITING_PROFILE')");
             fake.timeoutOnSend = false;
             await Scenario("MISSING-RETRY", 2, 2, ["ROTOR1"], 1, "ROTOR1");
+            before = fake.sends.Count;
             await Next();
             var retryId = await db.ProductionResultEvents.AsNoTracking().Where(x => x.SerialNumber == "MISSING-RETRY-0").Select(x => x.Id).SingleAsync();
             var missingStates = await OrderStates("MISSING-RETRY");
-            var retryQueued = missingStates.SequenceEqual(["NEEDS_REVIEW"]) &&
-                await WorkOrderDeliveryPlanService.QueueRetryAsync(db, retryId, default);
-            if (!retryQueued)
-                throw new Exception($"A confirmed absent group must allow an explicit retry. States={string.Join(',', missingStates)} Sends={string.Join(',', fake.sends.Skip(before))}");
-            fake.silentGroup = null;
+            if (!missingStates.SequenceEqual(["VERIFYING_GROUP"]) ||
+                await WorkOrderDeliveryPlanService.QueueRetryAsync(db, retryId, default))
+                throw new Exception("Pending history cannot be requeued for another send.");
+            fake.scenarioRecorded.Add("ROTOR1");
             await Next();
-            if (!(await OrderStates("MISSING-RETRY")).SequenceEqual(["SENT"]))
-                throw new Exception("Explicit retry after an absent group failed.");
-            Console.WriteLine("PASS: retry distinguishes confirmed rejection from an uncertain timeout.");
+            if (!(await OrderStates("MISSING-RETRY")).SequenceEqual(["SENT"]) || fake.sends.Count != before + 1)
+                throw new Exception("History recovery must preserve a single send.");
+
+            const string retryWo = "RECOMMENDATION-RETRY";
+            await Scenario(retryWo, 2, 2, ["ROTOR1"], 2);
+            fake.recommendationMissing = true;
+            before = fake.sends.Count;
+            await Next(); await Next();
+            if (!(await OrderStates(retryWo)).SequenceEqual(["WAITING_PROFILE", "WAITING_PROFILE"]) ||
+                await Next() || fake.sends.Count != before)
+                throw new Exception("Missing recommendations must schedule a retry without sending or polling again immediately.");
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE mes_delivery SET next_retry_at=now() - interval '1 second' WHERE wo={retryWo};
+                UPDATE mes_delivery SET state=mes_delivery_state_code('NEEDS_REVIEW'),next_retry_at=NULL
+                WHERE result_id IN (SELECT result_id FROM mes_delivery_read WHERE wo={retryWo} AND barcode={retryWo + "-1"});
+                """);
+            fake.recommendationMissing = false;
+            await Next(); await Next();
+            if (!(await OrderStates(retryWo)).SequenceEqual(["SENT", "SENT"]) || fake.sends.Count != before + 2)
+                throw new Exception("Both scheduled retries and legacy recommendation misses must recover automatically.");
+            Console.WriteLine("PASS: recommendation backoff and automatic recovery of new and legacy deliveries.");
+
+            foreach (var detailTargetWo in new[] { "DETAIL-TARGET", "DETAIL-TARGET-INVALID" })
+            {
+                await Scenario(detailTargetWo, 2, 2, ["ROTOR1"], 1);
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO work_order_part_targets(work_order_id,part_no,plan_qty,first_result_at,resolved_at,lookup_status)
+                    SELECT "Id",{pass.Production.PartNo},2,now(),now(),2::smallint FROM work_orders WHERE "WorkOrderNumber"={detailTargetWo}
+                    ON CONFLICT (work_order_id,part_no) DO UPDATE SET plan_qty=2,resolved_at=now(),lookup_status=2
+                    """);
+                fake.recommendationQuantityInvalid = detailTargetWo == "DETAIL-TARGET-INVALID";
+                fake.recommendationMissing = !fake.recommendationQuantityInvalid;
+                if (fake.recommendationQuantityInvalid)
+                    await db.Database.ExecuteSqlInterpolatedAsync($"""
+                        UPDATE mes_delivery SET state=mes_delivery_state_code('NEEDS_REVIEW'),
+                            detail={$"MES did not return one usable requiredQty for part {pass.Production.PartNo} on WO {detailTargetWo}."}
+                        WHERE wo={detailTargetWo}
+                        """);
+                before = fake.sends.Count;
+                await Next();
+                if (!(await OrderStates(detailTargetWo)).SequenceEqual(["SENT"]) || fake.sends.Count != before + 1)
+                    throw new Exception("A verified WO detail target must allow delivery when the recommendation quantity is unavailable.");
+            }
+            fake.recommendationMissing = false;
+            fake.recommendationQuantityInvalid = false;
+            Console.WriteLine("PASS: verified WO detail target fills in for a missing recommendation or unusable quantity.");
+
+            const string unavailableWo = "MO-UNAVAILABLE";
+            await Scenario(unavailableWo, 2, 2, ["ROTOR1"], 2);
+            fake.moUnavailable = true;
+            await Next(); await Next();
+            fake.moUnavailable = false;
+            var moDetails = await db.Database.SqlQuery<string>($"""
+                SELECT detail AS "Value" FROM mes_delivery_read WHERE wo={unavailableWo} ORDER BY result_id
+                """).ToArrayAsync();
+            if (!(await OrderStates(unavailableWo)).SequenceEqual(["NEEDS_REVIEW", "NEEDS_REVIEW"]) ||
+                moDetails.Any(detail => !detail.Contains("MO is not inline or is closed", StringComparison.Ordinal)))
+                throw new Exception("The MES work order rejection must appear on both affected deliveries.");
+            Console.WriteLine("PASS: MES work order rejection is preserved when all routes fail and for subsequent pieces.");
 
             await Scenario("MANUAL", 2, 2, ["ROTOR1"], 1);
             var manualId = await db.ProductionResultEvents.AsNoTracking().Where(x => x.SerialNumber == "MANUAL-0").Select(x => x.Id).SingleAsync();

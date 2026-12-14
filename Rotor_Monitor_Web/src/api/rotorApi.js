@@ -3,14 +3,14 @@ import { auth } from '../auth.js'
 const configuredBase = import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, '')
 export const apiBaseUrl = configuredBase || `${window.location.protocol}//${window.location.hostname}:5098`
 
-async function request(path, options) {
+async function request(path, options, { noContent = false, rawResponse = false } = {}) {
   const requestToken=auth.token()
   const response = await fetch(`${apiBaseUrl}${path}`, {
     ...options,
     headers: { Accept: 'application/json', ...(requestToken ? { Authorization: `Bearer ${requestToken}` } : {}), ...options?.headers },
     credentials: 'include',
   })
-  if (response.status === 404 && options?.method !== 'DELETE') return null
+  if (response.status === 404 && options?.method !== 'DELETE' && !noContent && !rawResponse) return null
   if (!response.ok) {
     const problem = await response.json().catch(() => null)
     const error = new Error(problem?.error || problem?.detail || problem?.message || problem?.title || `API request failed (${response.status})`)
@@ -21,8 +21,10 @@ async function request(path, options) {
     if (response.status === 401 && path !== '/auth/login' && !mesOnlyRequest && requestToken && auth.token()===requestToken) auth.clear()
     throw error
   }
+  if (rawResponse) return response
   if (response.status === 204) return null
   if (options?.method === 'DELETE') throw new Error(`Deletion was not confirmed by the API (HTTP ${response.status}).`)
+  if (noContent) return null
   return response.json()
 }
 
@@ -50,6 +52,22 @@ function queryString(values) {
 }
 
 export const rotorApi = {
+  machineSettings: async options => {
+    try {
+      const response = await request('/machine-settings', { ...options, cache: 'no-store' }, { rawResponse: true })
+      const etag = response.headers.get('ETag')
+      if (!etag) throw new Error('The API did not expose the settings version.')
+      return { settings: await response.json(), etag }
+    } catch (error) {
+      if (error.code === 'MACHINE_SETTINGS_UNPUBLISHED') return { settings: null, etag: null }
+      throw error
+    }
+  },
+  saveMachineSettings: (settings, etag) => request('/admin/machine-settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...(etag ? { 'If-Match': etag } : { 'If-None-Match': '*' }) },
+    body: JSON.stringify(settings),
+  }, { noContent: true }),
   systemJobs: (filters, options) => request(`/system/jobs${queryString(filters)}`, options),
   databaseStorage: (filters, options) => request(`/system/database/storage${queryString(filters)}`, options),
   mesDeliveryFailures: (filters, options) => request(`/system/mes-delivery-failures${queryString(filters)}`, options),
@@ -75,7 +93,11 @@ export const rotorApi = {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ location }),
   }),
   profilePhoto: (options) => request('/auth/profile-photo',options),
-  overview: (days = 1, processType = 'ACTIVE_BALANCE', options) => request(`/dashboard/overview${queryString({ days, processType })}`, options),
+  overview: (days = 1, processType = 'ACTIVE_BALANCE', options, date) => request(`/dashboard/overview${queryString({ days, processType, date })}`, options),
+  operatorLeaderboard: (filters, options) => request(`/operator-performance/leaderboard${queryString(filters)}`, options),
+  operatorPerformance: (operatorId, filters, options) => request(`/operator-performance/operators/${encodeURIComponent(operatorId)}${queryString(filters)}`, options),
+  workOrderOperators: (workOrder, filters, options) => request(`/operator-performance/work-orders/${encodeURIComponent(workOrder)}/operators${queryString(filters)}`, options),
+  machineOperatorHourly: (machineId, filters, options) => request(`/operator-performance/machines/${encodeURIComponent(machineId)}/hourly${queryString(filters)}`, options),
   productionIssues: (includeResolved = false, page = 1, options, processType, cursor) => request(`/production-issues${queryString({ includeResolved, page, processType, cursor })}`, options),
   issueActions: (id, options) => request(`/production-issues/${id}/actions`, options),
   acknowledgeIssue: (id, lastSeenAt) => request(`/production-issues/${id}/acknowledge`, {
@@ -96,6 +118,7 @@ export const rotorApi = {
   machineDashboard: (machineId, filters, options) => request(`/machines/${encodeURIComponent(machineId)}/dashboard${queryString(filters)}`, options),
   machineParameterTrend: (machineId, filters, options) => request(`/machines/${encodeURIComponent(machineId)}/parameter-trend${queryString(filters)}`, options),
   machineResults: (machineId, filters, options) => request(`/machines/${encodeURIComponent(machineId)}/results${queryString(filters)}`, options),
+  machineOpCycleTime: (machineId, filters, options) => request(`/machines/${encodeURIComponent(machineId)}/op-cycle-time${queryString(filters)}`, options),
   exportMachineResults: (machineId, filters, options) => download(`/machines/${encodeURIComponent(machineId)}/results/export${queryString(filters)}`, options),
   machineProductionHistory: (machineId, filters) => request(`/machines/${encodeURIComponent(machineId)}/production-history${queryString(filters)}`),
   machineActivityTimeline: (machineId, filters, options) => request(`/machines/${encodeURIComponent(machineId)}/activity-timeline${queryString(filters)}`, options),
@@ -116,7 +139,7 @@ export const rotorApi = {
   }),
   rotorHistory: workOrder => request(`/model-profiles/rotor-history${queryString({workOrder})}`),
   deliveries: (workOrder,before,options) => request(`/model-profiles/deliveries${queryString({workOrder,before})}`,options),
-  retryDelivery: id => request(`/model-profiles/deliveries/${id}/retry`,{method:'POST'}),
+  retryDelivery: id => request(`/model-profiles/deliveries/${id}/retry`, { method: 'POST' }, { noContent: true }),
   deliveryHistory: (id,options) => request(`/model-profiles/deliveries/${id}/history`,options),
   deliveryPlan: (id,options) => request(`/model-profiles/deliveries/${id}/plan`,options),
   sendMesTrial: (id, stations) => request(`/model-profiles/trial-send/${encodeURIComponent(id)}`, {
@@ -209,6 +232,15 @@ export function formatCycleTime(value) {
   return `${numeric.toLocaleString(undefined, { maximumFractionDigits: 3 })} sec`
 }
 
+export function formatOpCycleTime(seconds) {
+  if (!Number.isFinite(seconds)) return '—'
+  if (seconds < 60) return formatCycleTime(seconds)
+  const rounded = Math.round(seconds)
+  const hours = Math.floor(rounded / 3600)
+  const minutes = Math.floor(rounded % 3600 / 60)
+  return `${hours ? `${hours}h ` : ''}${minutes}m ${String(rounded % 60).padStart(2, '0')}s`
+}
+
 export function toLogRow(item) {
   return {
     mesStatus: item.mesStatus,
@@ -225,6 +257,10 @@ export function toLogRow(item) {
     shift: item.shift,
     output: item.result === 'NG' ? 'TEST FAIL' : item.result,
     cycleTime: formatCycleTime(item.cycleTimeSeconds),
+    opCycleTime: formatOpCycleTime(item.opCycleActiveSeconds),
+    opCycleDescription: item.opCycleTimeSeconds == null ? undefined : item.opCycleActiveSeconds == null
+      ? `${formatOpCycleTime(item.opCycleTimeSeconds)} elapsed · Online time unavailable or no Online time recorded`
+      : `${formatOpCycleTime(item.opCycleTimeSeconds)} elapsed between results`,
     end: formatTime(item.resultAt),
   }
 }

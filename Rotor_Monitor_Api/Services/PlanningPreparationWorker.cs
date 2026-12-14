@@ -135,7 +135,7 @@ public sealed class PlanningPreparationWorker(IServiceScopeFactory scopes, IOpti
                     {PlanningRevisionFingerprint.Create(candidate.SourceScheduleId, candidate.DpsStartDate,
                         candidate.RouteCode, candidate.Model, candidate.LineCode)},
                     {candidate.SourceUpdatedAt},{now},{now.AddDays(options.Value.ReceiptRetentionDays)})
-                ON CONFLICT DO UPDATE SET
+                ON CONFLICT ("SourceScheduleId") DO UPDATE SET
                     "WorkOrderRefId"=EXCLUDED."WorkOrderRefId","Outcome"=EXCLUDED."Outcome",
                     "RevisionFingerprint"=EXCLUDED."RevisionFingerprint",
                     "SourceUpdatedAt"=GREATEST(

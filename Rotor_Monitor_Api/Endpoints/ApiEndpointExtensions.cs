@@ -32,6 +32,7 @@ public static class ApiEndpointExtensions
         endpoints.MapSystemJobEndpoints();
         var api = endpoints.MapGroup(string.Empty);
         endpoints.MapAuthEndpoints();
+        endpoints.MapMachineAppSettingsEndpoints();
         api.MapWorkOrderEndpoints();
         api.MapProductionResultEndpoints();
         api.MapMachineEndpoints();
@@ -40,6 +41,7 @@ public static class ApiEndpointExtensions
         api.MapMesArchiveEndpoints();
         api.MapModelProfileEndpoints();
         api.MapPlanningEndpoints();
+        api.MapOperatorPerformanceEndpoints();
         endpoints.MapHub<DashboardHub>("/hubs/dashboard", options => options.CloseOnAuthenticationExpiration = true);
         return endpoints;
     }

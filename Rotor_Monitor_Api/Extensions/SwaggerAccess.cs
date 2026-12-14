@@ -79,9 +79,35 @@ public static class SwaggerAccess
             options.SwaggerEndpoint("v1/swagger.json", $"Rotor Monitor API — {app.Environment.EnvironmentName}");
             options.DocumentTitle = $"[{app.Environment.EnvironmentName}] Rotor Monitor API";
             options.DisplayRequestDuration();
+            options.HeadContent += ProductionResultExampleScript;
         });
         return app;
     }
+
+    private const string ProductionResultExampleScript = """
+        <script>
+        document.addEventListener('click', event => {
+          const button = event.target.closest?.('button.try-out__btn');
+          if (!button || button.classList.contains('cancel')) return;
+          const operation = button.closest('.opblock-post');
+          if (operation?.querySelector('.opblock-summary-path')?.dataset.path !== '/production-results') return;
+
+          requestAnimationFrame(() => {
+            const editor = operation.querySelector('textarea.body-param__text');
+            if (!editor) return;
+            let body;
+            try { body = JSON.parse(editor.value); }
+            catch { return; }
+            if (!body || typeof body !== 'object' || Array.isArray(body)) return;
+
+            body.resultAt = new Date().toISOString();
+            const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+            setValue.call(editor, JSON.stringify(body, null, 2));
+            editor.dispatchEvent(new Event('input', { bubbles: true }));
+          });
+        });
+        </script>
+        """;
 
     private const string LoginPage = """
         <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">

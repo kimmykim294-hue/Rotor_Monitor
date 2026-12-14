@@ -208,7 +208,7 @@ public static class WorkOrderEndpoints
                 var machines = await NameYieldMachinesAsync(db, workOrder, processType, counts.Select(x =>
                     new WorkOrderYieldMachine(x.MachineId, x.PassQty, x.FailQty, x.TestFailQty,
                         x.PassQty + x.FailQty + x.TestFailQty)),
-                    cancellationToken);
+                    cancellationToken, includeOpCycleTime: true);
                 var partCountRows = await resultRows
                     .Where(x => x.PartNo != null && x.PartNo.Trim() != "")
                     .GroupBy(x => new { PartNo = x.PartNo!.Trim().ToUpper(), x.PartName, x.MachineRefId })
@@ -280,15 +280,18 @@ public static class WorkOrderEndpoints
 
     private static async Task<WorkOrderYieldMachine[]> NameYieldMachinesAsync(
         RotorMonitorDbContext db, string workOrder, string processType,
-        IEnumerable<WorkOrderYieldMachine> counts, CancellationToken cancellationToken)
+        IEnumerable<WorkOrderYieldMachine> counts, CancellationToken cancellationToken,
+        bool includeOpCycleTime = false)
     {
         var rows = counts.ToArray();
         if (rows.Length == 0) return [];
         var ids = rows.Select(x => x.MachineId).ToArray();
-        var cycleTimes = await CurrentWorkOrderCycleTime.ReadAsync(db,
-            ids.ToDictionary(id => id, _ => (string?)workOrder), processType, cancellationToken);
         var names = await db.Machines.AsNoTracking().Where(x => ids.Contains(x.MachineId))
-            .ToDictionaryAsync(x => x.MachineId, x => x.MachineName, cancellationToken);
+            .ToDictionaryAsync(x => x.MachineId, x => new { x.Id, x.MachineName }, cancellationToken);
+        var cycleTimes = includeOpCycleTime
+            ? (await OperatorCycleTimes.ReadWorkOrdersAsync(db, names.Keys.ToDictionary(id => id, _ => workOrder),
+                processType, cancellationToken)).ToDictionary(x => x.MachineRefId, x => x.ActiveSeconds)
+            : new Dictionary<long, double?>();
         var groupRows = await db.WorkOrderGroupMachines.AsNoTracking()
             .Where(x => x.WorkOrderRecord!.WorkOrderNumber == workOrder && x.ProcessType == processType &&
                 ids.Contains(x.Machine.MachineId))
@@ -296,8 +299,10 @@ public static class WorkOrderEndpoints
         var groups = groupRows.ToLookup(x => x.MachineId, x => x.GroupName);
         return rows.Select(x => x with
             {
-                MachineName = names.GetValueOrDefault(x.MachineId),
-                AverageCycleTimeSeconds = cycleTimes.GetValueOrDefault(x.MachineId),
+                MachineName = names.GetValueOrDefault(x.MachineId)?.MachineName,
+                AverageOpCycleTimeSeconds = names.TryGetValue(x.MachineId, out var machine)
+                    ? cycleTimes.GetValueOrDefault(machine.Id)
+                    : null,
                 GroupNames = groups[x.MachineId].Where(name => name != "")
                     .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(name => name).ToArray()
             })
@@ -308,7 +313,7 @@ public static class WorkOrderEndpoints
     private sealed record WorkOrderYieldMachine(
         string MachineId, int PassQty, int? FailQty = null, int? TestFailQty = null,
         int? InputQty = null, string? MachineName = null, string[]? GroupNames = null,
-        decimal? AverageCycleTimeSeconds = null);
+        double? AverageOpCycleTimeSeconds = null);
 
     private sealed record WorkOrderYieldPartTarget(string PartNo, int? TargetQty);
     private sealed record WorkOrderYieldMesSent(string PartNo, int SentQty);

@@ -40,11 +40,20 @@ public static class ProductionResultEndpoints
     }
 
     private static async Task<IResult> AcceptResultAsync([FromBody] ProductionResultRequest request,
-        ProductionResultService service, CancellationToken cancellationToken)
+        ProductionResultService service, TimeProvider clock, CancellationToken cancellationToken)
     {
         var error = ProductionResultRequestValidator.Validate(request);
         if (error is not null) return Results.BadRequest(new { error });
-        try { return Results.Accepted(value: await service.AcceptAsync(request, cancellationToken)); }
+        var receivedAt = clock.GetUtcNow();
+        try { return Results.Accepted(value: await service.AcceptAsync(request, receivedAt, cancellationToken)); }
+        catch (ArgumentException ex)
+        {
+            return Results.BadRequest(new
+            {
+                request.EventId, accepted = false, retryable = false, code = "INVALID_PRODUCTION_RESULT",
+                error = ex.Message, request.ResultAt, serverReceivedAt = receivedAt
+            });
+        }
         catch (PartTargetFullException ex)
         {
             return Results.Conflict(new { request.EventId, accepted = false, code = "PART_TARGET_FULL",

@@ -28,6 +28,7 @@ export function parseRoute(path) {
   if(/^\/model-profiles\/?$/.test(path))return {systemKey:null,page:'model-profiles',id:null}
   if(/^\/upcoming-wo\/?$/.test(path))return {systemKey:null,page:'upcoming-wo',id:null}
   if(/^\/system-jobs\/?$/.test(path))return {systemKey:null,page:'system-jobs',id:null}
+  if(/^\/system-jobs\/machine-settings\/?$/.test(path))return {systemKey:null,page:'machine-settings',id:null}
   if(/^\/retention\/?$/.test(path))return {systemKey:null,page:'retention',id:null}
   const retention=/^\/(balance|magnet)\/retention\/?$/.exec(path)
   if(retention)return {systemKey:null,page:'retention',id:null}

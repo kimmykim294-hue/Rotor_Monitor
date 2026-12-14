@@ -1,30 +1,30 @@
-.machine-duration-panel .visual-heading{margin-bottom:10px}
+.machine-duration-panel .visual-heading{margin-bottom:18px}
 .machine-duration-panel .md-refresh{flex-shrink:0;text-align:right;font-size:11px;color:#20785d}
 .md-refresh>span{display:inline-flex;align-items:center;gap:5px;font-weight:600}
 .md-refresh i{width:5px;height:5px;border-radius:50%;background:currentColor}
 .md-refresh small{display:block;margin-top:5px;color:#809289;font-size:11px}
 .md-refresh.is-stale{color:#9a6725}
-.md-tabs{display:flex;gap:3px;border-bottom:1px solid #e3ebe6;overflow-x:auto}
-.md-tabs button{border:0;border-bottom:2px solid transparent;background:transparent;padding:9px 11px;white-space:nowrap;font:inherit;font-size:13px;color:#536b5f;cursor:pointer}
-.md-tabs button[aria-pressed=true]{border-bottom-color:#21765b;color:#21624c;font-weight:600}
-.md-legend{display:flex;flex-wrap:wrap;gap:7px 12px;padding:10px 0 6px;font-size:12px;color:#78887f}
+.md-tabs{display:flex;gap:4px;flex-wrap:wrap;padding:4px;border:1px solid #e2ede7;border-radius:11px;background:#f1f7f4}
+.md-tabs button{border:0;border-radius:8px;background:transparent;padding:9px 11px;white-space:nowrap;font:inherit;font-size:13px;color:#536b5f;cursor:pointer}
+.md-tabs button[aria-pressed=true]{background:#fff;box-shadow:0 1px 5px #24473718;color:#21624c;font-weight:600}
+.md-legend{display:flex;flex-wrap:wrap;gap:8px 16px;padding:14px 4px;font-size:11px;color:#526c60}
 .md-legend span,.md-times>span{display:inline-flex;align-items:center;gap:5px}
 .md-legend i,.md-times i{width:7px;height:7px;flex-shrink:0;border-radius:2px}
-.md-row{display:grid;grid-template-columns:125px minmax(0,1fr) 65px;gap:18px;width:100%;align-items:start;text-align:left;border:0;padding:8px 0;background:transparent;color:#244737;font:inherit;cursor:pointer}
-.md-row:hover{background:#f7faf8}
+.md-rows{display:grid;gap:10px}.md-row{display:grid;grid-template-columns:125px minmax(0,1fr) 65px;gap:18px;width:100%;align-items:center;text-align:left;border:1px solid #e2ede7;border-radius:12px;padding:12px;background:#fff;color:#244737;font:inherit;cursor:pointer}
+.md-row:hover{border-color:#b6d6c7;background:#f6fbf8}
 .md-identity{min-width:0;padding-top:3px}
 .md-identity strong{display:block;font-size:15px;overflow-wrap:anywhere}
 .md-identity small{display:block;font-size:11px;color:#6c8074;margin-top:5px;overflow-wrap:anywhere}
 .md-distribution{min-width:0}
-.md-bar{display:flex;height:24px;border-radius:4px;overflow:hidden;background:#edf2ef}
+.md-bar{display:flex;height:10px;border-radius:999px;overflow:hidden;background:#edf2ef}
 .md-bar>i{height:100%;flex-shrink:1;min-width:0;font-style:normal}
-.md-awaiting{display:flex;align-items:center;justify-content:center;width:100%;font-size:12px;color:#667d70}
-.md-times{display:flex;flex-wrap:wrap;gap:5px 10px;margin-top:4px;font-size:12px;color:#60786b}
-.md-times b{font-weight:500;color:#496657}
-.md-rate{text-align:right;padding-top:4px;font-variant-numeric:tabular-nums}
+.md-no-history .md-bar{height:22px}.md-no-history .md-times{display:none}.md-awaiting{display:flex;align-items:center;justify-content:center;width:100%;font-size:12px;color:#667d70}
+.md-times{display:flex;flex-wrap:wrap;gap:4px 6px;margin-top:7px;font-size:11px;color:#60786b}
+.md-times>span{padding:2px 6px;border-radius:5px;background:#f1f6f3;white-space:nowrap}.md-times b{font-weight:500;color:#496657}
+.md-rate{text-align:center;padding:5px 3px;border-radius:8px;background:#eef6f2;font-variant-numeric:tabular-nums}
 .md-rate b{display:block;font-size:14px;font-weight:600}
 .md-rate small{display:block;margin-top:5px;font-size:11px;color:#6c8074}
-.md-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid #e8efeb;margin-top:5px;padding-top:10px;font-size:12px;color:#6c8074}
+.md-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid #e8efeb;margin-top:14px;padding-top:12px;font-size:12px;color:#6c8074}
 .md-footer b{color:#486856;font-weight:500}
 .md-footer>div{display:flex;gap:6px;flex-wrap:wrap}
 .md-footer button{border:1px solid #dce8e0;background:#fff;color:#426e57;border-radius:4px;padding:6px 9px;font:inherit;cursor:pointer}

@@ -64,7 +64,7 @@ public static class ModelProfileEndpoints
         });
         group.MapPost("/deliveries/{id:long}/retry", async (long id,RotorMonitorDbContext db,CancellationToken token) =>
             await WorkOrderDeliveryPlanService.QueueRetryAsync(db, id, token)
-                ? Results.Ok() : Results.Conflict()).RequireAuthorization();
+                ? Results.NoContent() : Results.Conflict(new { error = "This delivery is no longer eligible for retry. Refresh to see its current status." })).RequireAuthorization();
         group.MapGet("/{id:long}", async (long id, ModelProfileService service, CancellationToken token) =>
             await service.DetailAsync(id, token) is { } profile ? Results.Ok(profile) : Results.NotFound());
         group.MapGet("/rotor-history", async (string workOrder, ModelProfileService service, CancellationToken token) =>

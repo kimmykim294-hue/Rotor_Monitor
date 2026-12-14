@@ -6,6 +6,7 @@ public sealed class ResultQueryParameters
     public int PageSize { get; init; } = 50;
     public string? Cursor { get; init; }
     public bool? IncludeTotal { get; init; }
+    public bool? IncludeTestCycleTime { get; init; }
     public DateTimeOffset? From { get; init; }
     public DateTimeOffset? To { get; init; }
     public string? Result { get; init; }
@@ -28,6 +29,7 @@ public class DashboardRangeParameters
 
 public sealed class MachineDashboardQueryParameters : DashboardRangeParameters
 {
+    public bool IncludeOpCycleTime { get; init; }
     public int Page { get; init; } = 1;
     public int PageSize { get; init; } = 10;
     public string? Search { get; init; }

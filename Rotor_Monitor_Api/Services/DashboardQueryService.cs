@@ -18,7 +18,8 @@ public sealed class DashboardQueryService(
     IHttpClientFactory? clients = null, IHttpContextAccessor? httpContext = null,
     ILogger<DashboardQueryService>? logger = null, IServiceScopeFactory? scopes = null,
     IOptions<RetentionOptions>? retentionOptions = null,
-    WorkOrderCompletionNotifier? completionNotifier = null)
+    WorkOrderCompletionNotifier? completionNotifier = null,
+    HistoricalDashboardCache? historicalCache = null)
 {
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> OverviewLocks = new();
     private static readonly TimeSpan OverviewCacheDuration = TimeSpan.FromSeconds(2);
@@ -141,11 +142,28 @@ public sealed class DashboardQueryService(
     }
 
     public async Task<object> GetOverviewAsync(CancellationToken cancellationToken, int days = 1,
-        string? requestedProcessType = null)
+        string? requestedProcessType = null, DateOnly? date = null)
     {
         var processType = ProductionProcesses.Normalize(requestedProcessType);
         if(days is not (1 or 7 or 30) || !ProductionProcesses.All.Contains(processType))
             throw new ArgumentException("Unsupported overview process or period.");
+        if (date is { } selectedDate)
+        {
+            var today = DateOnly.FromDateTime(timeProvider.GetUtcNow().ToOffset(_plantOffset).Date);
+            if (selectedDate > today || selectedDate < today.AddYears(-1))
+                throw new ArgumentOutOfRangeException(nameof(date), "Select a date within the past year.");
+            async Task<object> ReadDay(CancellationToken token)
+            {
+                await using var snapshot = await db.Database.BeginTransactionAsync(
+                    System.Data.IsolationLevel.RepeatableRead, token);
+                var payload = await ComputeOverviewAsync(token, 1, processType, selectedDate);
+                await snapshot.CommitAsync(token);
+                return payload;
+            }
+            return selectedDate < today && historicalCache is not null
+                ? await historicalCache.GetAsync(("overview", processType, selectedDate), ReadDay, cancellationToken)
+                : await ReadDay(cancellationToken);
+        }
         await ResolvePendingPartTargetsAsync(db, [], cancellationToken);
         var cacheKey = $"dashboard-overview:{processType}:{days}";
         if (cache.TryGetValue(cacheKey, out object? cached) && cached is not null)
@@ -173,18 +191,21 @@ public sealed class DashboardQueryService(
         }
     }
 
-    private async Task<object> ComputeOverviewAsync(CancellationToken cancellationToken, int days, string processType)
+    private async Task<object> ComputeOverviewAsync(CancellationToken cancellationToken, int days, string processType, DateOnly? date = null)
     {
         var now = timeProvider.GetUtcNow();
-        var plantToday = now.ToOffset(_plantOffset).Date;
+        var liveNow = now;
+        var plantToday = date?.ToDateTime(TimeOnly.MinValue) ?? now.ToOffset(_plantOffset).Date;
         var from = new DateTimeOffset(plantToday, _plantOffset).ToUniversalTime().AddDays(1 - days);
+        if (date.HasValue && from.AddDays(1) <= now)
+            now = from.AddDays(1).AddTicks(-10);
         var fromPlantDate = from.ToOffset(_plantOffset).Date;
         var toPlantDate = now.ToOffset(_plantOffset).Date;
         var machines = await GetOverviewMachineRowsAsync(
-            now - MachineStatus.HeartbeatTimeout, processType, cancellationToken);
+            liveNow - MachineStatus.HeartbeatTimeout, processType, cancellationToken);
         var processMachineIds = await db.Machines.AsNoTracking()
             .Where(x => x.ProcessType == processType).Select(x => x.MachineId).ToListAsync(cancellationToken);
-        var heartbeatCutoff = now - MachineStatus.HeartbeatTimeout;
+        var heartbeatCutoff = liveNow - MachineStatus.HeartbeatTimeout;
         var totalMachines = processMachineIds.Count;
         // Preserve the existing status definitions while calculating every live bucket
         // from one consistent database snapshot instead of five sequential queries.
@@ -216,7 +237,7 @@ public sealed class DashboardQueryService(
         };
 
         var runningWorkOrderWindowMinutes = Math.Max(1, timeOptions.Value.RunningWorkOrderInactivityMinutes);
-        var runningCutoff = now.AddMinutes(-runningWorkOrderWindowMinutes);
+        var runningCutoff = liveNow.AddMinutes(-runningWorkOrderWindowMinutes);
         var activeMachineRows = await db.MachineStates.AsNoTracking()
             .Where(x => x.Machine.ProcessType == processType && x.CurrentWorkOrderRefId != null &&
                 x.LastProductionSentAt >= runningCutoff)
@@ -227,8 +248,6 @@ public sealed class DashboardQueryService(
                 MachineCount = group.Count(),
                 LastProductionAt = group.Max(x => x.LastProductionSentAt)!.Value
             })
-            .OrderByDescending(x => x.LastProductionAt)
-            .Take(5)
             .ToListAsync(cancellationToken);
         var activeWorkOrderIds = activeMachineRows.Select(x => x.WorkOrderRefId).ToList();
         var activeMachineCounts = activeMachineRows.ToDictionary(x => x.WorkOrderRefId);
@@ -250,6 +269,7 @@ public sealed class DashboardQueryService(
             .ToListAsync(cancellationToken);
         var runningWorkOrders = activeWorkOrders
             .OrderByDescending(x => activeMachineCounts[x.WorkOrderRefId].LastProductionAt)
+            .ThenBy(x => x.WorkOrderRefId)
             .Select(x => new
         {
             x.workOrder,
@@ -333,8 +353,9 @@ public sealed class DashboardQueryService(
                 Fail = g.Sum(x => x.FailAttempts)
                 ,Ng = g.Sum(x => x.TestFailAttempts)
             }).ToListAsync(cancellationToken);
+        var hourlyChart = days == 1 && archivedProductionOutput.Count == 0;
         var productionOutput = rawProductionOutput.Concat(archivedProductionOutput)
-            .GroupBy(x => new { x.Year, x.Month, x.Day, x.Hour })
+            .GroupBy(x => new { x.Year, x.Month, x.Day, Hour = hourlyChart ? x.Hour : 0 })
             .Select(g => new
             {
                 g.Key.Year,
@@ -413,7 +434,7 @@ public sealed class DashboardQueryService(
             .Select(g => new { MachineId = g.Key, Output = g.Sum(x => x.Output) })
             .Where(x => x.Output > 0)
             .OrderByDescending(x => x.Output).ThenBy(x => x.MachineId)
-            .Take(5).ToListAsync(cancellationToken);
+            .Take(8).ToListAsync(cancellationToken);
         var topIds = topMachineOutputs.Select(x => x.MachineId).ToArray();
         var topNames = await db.Machines.AsNoTracking().Where(x => topIds.Contains(x.MachineId))
             .ToDictionaryAsync(x => x.MachineId, x => x.MachineName, cancellationToken);
@@ -425,7 +446,8 @@ public sealed class DashboardQueryService(
         }).ToList();
         return new
         {
-            period = new { days, from, to = now, bucket = days == 1 ? "hour" : "day" },
+            period = new { days, date, from, to = now, bucket = hourlyChart ? "hour" : "day",
+                hasArchivedProduction = archivedProductionOutput.Count > 0 },
             production = new
             {
                 output,
@@ -568,7 +590,8 @@ public sealed class DashboardQueryService(
             .ThenBy(x => x.MachineId, StringComparer.OrdinalIgnoreCase)
             .Skip((parameters.Page - 1) * parameters.PageSize).Take(parameters.PageSize)
             .Select(x => x.MachineId).ToList();
-        var items = await GetMachineRowsAsync(from, to, machineIds, cancellationToken, processType,parameters.Summary);
+        var items = await GetMachineRowsAsync(from, to, machineIds, cancellationToken, processType,
+            parameters.Summary, parameters.IncludeOpCycleTime);
         return new
         {
             generatedAt = timeProvider.GetUtcNow(),
@@ -755,6 +778,37 @@ public sealed class DashboardQueryService(
             .OrderBy(x => x.Year).ThenBy(x => x.Month).ThenBy(x => x.Day).ThenBy(x => x.Hour)
             .ToList();
 
+        if (!string.IsNullOrWhiteSpace(parameters.MachineId))
+        {
+            var machineId = parameters.MachineId.Trim();
+            var process = ProductionProcesses.Normalize(parameters.ProcessType);
+            var counts = await db.OperatorHourlySummaries.AsNoTracking()
+                .Where(x => x.Machine.MachineId == machineId && x.ProcessType == process &&
+                    x.BucketStart >= from && x.BucketStart <= to)
+                .GroupBy(x => new
+                {
+                    Year = x.BucketStart.AddHours(_plantOffset.TotalHours).Year,
+                    Month = x.BucketStart.AddHours(_plantOffset.TotalHours).Month,
+                    Day = x.BucketStart.AddHours(_plantOffset.TotalHours).Day,
+                    Hour = bucket == "hour" ? x.BucketStart.AddHours(_plantOffset.TotalHours).Hour : 0
+                })
+                .Select(g => new
+                {
+                    g.Key,
+                    Attempts = g.Sum(x => x.PassAttempts + x.MaterialFailAttempts + x.TestFailAttempts),
+                    Count = g.Where(x => x.OperatorId != OperatorHourlySummaryService.UnassignedOperator)
+                        .Select(x => x.OperatorId).Distinct().Count()
+                }).ToListAsync(cancellationToken);
+            var byBucket = counts.ToDictionary(x => x.Key);
+            var machineItems = items.Select(x => new
+            {
+                x.Year, x.Month, x.Day, x.Hour, x.Pass, x.Output, x.Fail, x.Ng,
+                OperatorCount = byBucket.TryGetValue(new { x.Year, x.Month, x.Day, x.Hour }, out var count) &&
+                    count.Attempts == x.Pass + x.Fail + x.Ng ? (int?)count.Count : null
+            });
+            return new { generatedAt = timeProvider.GetUtcNow(), period = new { from, to }, bucket, items = machineItems };
+        }
+
         return new { generatedAt = timeProvider.GetUtcNow(), period = new { from, to }, bucket, items };
     }
 
@@ -867,6 +921,7 @@ public sealed class DashboardQueryService(
                 machine.MachineId,
                 machine.MachineName,
                 machine.DeviceName,
+                machine.MachineVersion,
                 processType,
                 currentProcessType = machine.ProcessType,
                 hasCurrentProduction,
@@ -975,7 +1030,7 @@ public sealed class DashboardQueryService(
         DateTimeOffset to,
         IReadOnlyCollection<string> machineIds,
         CancellationToken cancellationToken,
-        string processType,bool summary)
+        string processType, bool summary, bool includeOpCycleTime)
     {
         var requestedOrder = machineIds.Select((machineId, index) => new { machineId, index })
             .ToDictionary(x => x.machineId, x => x.index, StringComparer.OrdinalIgnoreCase);
@@ -999,6 +1054,15 @@ public sealed class DashboardQueryService(
         var currentCycleTimes = await CurrentWorkOrderCycleTime.ReadAsync(db,
             machines.ToDictionary(x => x.MachineId, x => x.ProcessType == processType
                 ? profiles.GetValueOrDefault(x.MachineId)?.CurrentWorkOrder : null), processType, cancellationToken);
+        var opCycleTimes = new Dictionary<long, double?>();
+        if (includeOpCycleTime)
+        {
+            var assignments = machines
+                .Where(x => x.ProcessType == processType && profiles.GetValueOrDefault(x.MachineId)?.CurrentWorkOrder is not null)
+                .ToDictionary(x => x.MachineId, x => profiles[x.MachineId].CurrentWorkOrder!);
+            var measurements = await OperatorCycleTimes.ReadWorkOrdersAsync(db, assignments, processType, cancellationToken);
+            opCycleTimes = measurements.ToDictionary(x => x.MachineRefId, x => x.ActiveSeconds);
+        }
         var latestProducts = await db.ProductionResultEvents.AsNoTracking()
             .Where(x => x.ProcessType == processType && x.Disposition == "PRODUCTION" &&
                 machineIds.Contains(x.Machine!.MachineId) &&
@@ -1093,6 +1157,7 @@ public sealed class DashboardQueryService(
                 state?.LastHeartbeatAt,
                 output,
                 currentCycleTimes.GetValueOrDefault(machine.MachineId),
+                opCycleTimes.GetValueOrDefault(machine.Id),
                 metric?.AverageRpm,
                 machine.Location,
                 machine.ProcessType,
@@ -1353,6 +1418,8 @@ public sealed class DashboardQueryService(
         DateTimeOffset? LastHeartbeatAt,
         int Output,
         decimal? AverageCycleTimeSeconds,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        double? AverageOpCycleTimeSeconds,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         decimal? AverageRpm,
         string? Location,

@@ -81,7 +81,7 @@ async Task<string> Send(int machine,int serial)
     var request=new ProductionResultRequest(id,DateTimeOffset.UtcNow,
         new MachinePayload(mac,$"MC-{machine}","LOAD_LINE","8660001",mac),
         new ProductionPayload($"LIVE-{(sharedWo?((machine-1)%50)/4+1:machine)}",$"LIVE-{id:N}","PART-LOAD","Synthetic part"),
-        new ProductionResultPayload(result,12,null,machine<=50?new MeasurementsPayload(.12m,180,.15m,90,null,null,null,null,null,null,1500,2000,1000):null),
+        new ProductionResultPayload(result,12,null,machine<=50?new MeasurementsPayload(.12m,180,.15m,90,null,null,1500,2000,1000):null),
         process);
     await using var scope=provider.CreateAsyncScope();
     var accepted=await scope.ServiceProvider.GetRequiredService<ProductionResultService>().AcceptAsync(request,default);

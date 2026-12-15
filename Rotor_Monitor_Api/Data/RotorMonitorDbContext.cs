@@ -191,10 +191,6 @@ public sealed class RotorMonitorDbContext(DbContextOptions<RotorMonitorDbContext
             entity.Property(x => x.P2Phase).HasColumnName("P2_Phase");
             entity.Property(x => x.StMass).HasColumnName("ST_mass");
             entity.Property(x => x.StPhase).HasColumnName("ST_Phase");
-            entity.Property(x => x.Vib1).HasColumnName("Vib1");
-            entity.Property(x => x.VibP1).HasColumnName("Vib_p1");
-            entity.Property(x => x.Vib2).HasColumnName("Vib2");
-            entity.Property(x => x.VibP2).HasColumnName("Vib_p2");
             entity.Property(x => x.RpmRef).HasColumnName("RPM_Ref");
             entity.Property(x => x.RpmMax).HasColumnName("RPM_Max");
             entity.Property(x => x.RpmMin).HasColumnName("RPM_Min");

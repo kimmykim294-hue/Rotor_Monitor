@@ -2,6 +2,41 @@
 .production-hour-heading{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding-bottom:.8rem;border-bottom:1px solid #e1ebe6}.production-hour-heading .production-selected-yield{min-width:6.5rem}.production-hour-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.65rem;margin-top:.8rem}.production-hour-metrics>div{position:relative;display:grid;grid-template-columns:1fr auto;align-items:end;gap:.1rem .4rem;overflow:hidden;padding:.65rem .75rem;border:1px solid #dfe9e4;border-radius:9px;background:#fff}.production-hour-metrics>div:before{position:absolute;inset:0 auto 0 0;width:3px;background:#90aaa0;content:""}.production-hour-metrics>div.pass:before{background:#168263}.production-hour-metrics>div.fail:before{background:#c45143}.production-hour-metrics>div.test-fail:before{background:#d28b23}.production-hour-metrics span{grid-column:1/-1;display:flex;align-items:center;gap:.35rem;color:#687e75;font-size:.62rem}.production-hour-metrics span i{width:.42rem;height:.42rem;border-radius:50%;background:currentColor}.production-hour-metrics strong{color:#17372d;font-size:1.08rem}.production-hour-metrics small{color:#83958e;font-size:.58rem}.production-operator-section{margin-top:.9rem}.production-operator-heading{display:flex;align-items:end;justify-content:space-between;gap:1rem;margin-bottom:.45rem}.production-operator-heading>div{display:grid;gap:.1rem}.production-operator-heading span{color:#08765a;font-size:.58rem;font-weight:800;letter-spacing:.08em}.production-operator-heading strong{color:#17372d;font-size:.78rem}.production-operator-heading small{color:#7a8e85;font-size:.62rem}.production-operator-detail{display:block;margin:0 -25px -23px;border-top:1px solid #dbe7e1;background:#fbfdfc;padding:1rem 1.3rem 1.2rem}
 @media(max-width:800px){.production-hour-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.production-operator-detail{margin-inline:-16px}.production-operator-heading{align-items:start;flex-direction:column}.production-operator-table{grid-column:auto}}
 .production-operator-empty{display:grid;min-height:4.5rem;place-items:center;border:1px dashed #cadbd4;border-radius:9px;background:#fff;color:#758a81;font-size:.72rem}
-.production-hover-tooltip{position:fixed;z-index:1000;display:grid;gap:.2rem;transform:translate(-50%,-110%);pointer-events:none;padding:.65rem .8rem;border:1px solid #d8ebe2;border-radius:10px;background:#fff;box-shadow:0 8px 24px #173e2f24;white-space:nowrap}.production-hover-tooltip span{color:#6c8379;font-size:.65rem;font-weight:700}.production-hover-tooltip strong{color:#126e56;font-size:.85rem}.production-hover-tooltip small{color:#83958d;font-size:.63rem}
-.production-hover-results{display:grid;gap:.25rem;margin:.35rem 0;padding:.45rem 0;border-block:1px solid #e5efea}.production-hover-results span{display:flex;justify-content:space-between;gap:1.5rem;font-weight:500}.production-hover-results b{color:#17372d;font-weight:750}
+
+
 .production-with-operators .operator-mock-badge{border-color:#cce4da;background:#edf8f3;color:#176b53;font-size:.68rem;letter-spacing:0;text-transform:none;white-space:nowrap}.production-with-operators .production-operator-detail{padding:1.2rem 1.4rem 1.5rem;background:linear-gradient(180deg,#f5faf7,#fff)}.production-hour-heading{padding-bottom:1rem}.production-selected-hour span{color:#168263;font-size:.68rem;letter-spacing:.08em}.production-selected-hour strong{font-size:1.2rem}.production-selected-hour small{font-size:.75rem}.production-selected-yield{border:0;border-radius:10px;background:#e5f4ed;padding:.55rem .8rem}.production-selected-yield strong{font-size:1.4rem}.production-hour-metrics{gap:.7rem;margin-top:1rem}.production-hour-metrics>div{min-height:4.8rem;padding:.8rem .9rem;box-shadow:0 3px 12px #173e2f0a}.production-hour-metrics span{font-size:.72rem;font-weight:650}.production-hour-metrics strong{font-size:1.25rem}.production-hour-metrics .pass span i{color:#168263}.production-hour-metrics .fail span i{color:#c45143}.production-hour-metrics .test-fail span i{color:#d28b23}.production-operator-section{margin-top:1.2rem}.production-operator-heading{margin-bottom:.65rem}.production-operator-heading span{font-size:.65rem}.production-operator-heading strong{font-size:.9rem}.production-operator-heading small{font-size:.7rem}.production-operator-table>div{padding:.7rem .85rem}.production-operator-table>div:first-child{font-size:.65rem}.production-operator-table>div+div{font-size:.8rem}.production-operator-table>div+div:hover{background:#f5faf7}@media(max-width:800px){.production-with-operators .operator-mock-badge{display:inline-flex}.production-with-operators .production-operator-detail{padding:1rem}.production-hour-metrics>div{min-height:4rem}}
+
+.production-with-operators .production-plot {
+  background: linear-gradient(150deg, #f4faf7, #fbfdfc);
+  border-radius: 14px;
+  margin-bottom: 18px;
+}
+.production-slot { cursor: pointer; }
+.production-slot:focus-visible { outline: none; stroke: #24815f; stroke-width: 2; }
+.production-snapshot {
+  position: absolute;
+  z-index: 2;
+  top: 12px;
+  width: min(208px, calc(100% - 16px));
+  box-sizing: border-box;
+  pointer-events: none;
+  display: grid;
+  gap: 4px;
+  padding: 16px;
+  background: #f4f9f6;
+  border: 1px solid #d8e7e0;
+  border-radius: 14px;
+  box-shadow: 0 8px 24px #17383126;
+  color: #23483e;
+  font-variant-numeric: tabular-nums;
+}
+.production-snapshot > span, .production-snapshot small { font-size: 12px; color: #526e65; }
+.production-snapshot > strong { font-size: 28px; line-height: 1.1; }
+.production-snapshot dl { margin: 10px 0; display: grid; gap: 8px; }
+.production-snapshot dl div, .snapshot-yield { display: flex; justify-content: space-between; font-size: 13px; }
+.production-snapshot dd { margin: 0; font-weight: 800; }
+.production-snapshot dt { display: flex; align-items: center; gap: 8px; }
+.production-snapshot i { width: 8px; height: 8px; border-radius: 50%; background: #24815f; }
+.production-snapshot .fail { background: #d85b4f; }
+.production-snapshot .testFail { background: #d28b23; }
+.snapshot-yield { border-top: 1px solid #d8e7e0; padding-top: 10px; color: #12604b; }

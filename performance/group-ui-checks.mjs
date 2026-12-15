@@ -12,6 +12,10 @@ const context = vm.createContext({
   AbortController, document, startDurationRefresh,
   setTimeout(fn, delay) { assert.ok([15000,30000].includes(delay)); timers.set(++timerId, fn); return timerId },
   clearTimeout(id) { timers.delete(id) },
+  useRef(initial) {
+    const index = cursor++
+    return slots[index] ??= { current: initial }
+  },
   useState(initial) {
     const index = cursor++
     if (!(index in slots)) slots[index] = initial
@@ -23,10 +27,11 @@ const context = vm.createContext({
     previous?.cleanup?.(); effects[index] = { deps, cleanup: fn() }
   },
 })
+context.window = context
 vm.runInContext(`${source}\nglobalThis.hook = useMachineDirectory`, context)
-const render = (page = 1) => {
+const render = (page = 1, changes = null) => {
   cursor = 0
-  return context.hook(options => new Promise((resolve, reject) => requests.push({ ...options, page, resolve, reject })), [page])
+  return context.hook(options => new Promise((resolve, reject) => requests.push({ ...options, page, resolve, reject })), [page], 0, changes, true)
 }
 const settle = async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve() }
 render()
@@ -43,7 +48,7 @@ for (const fn of listeners) fn()
 assert.equal(requests.length, 2)
 render(2)
 assert.equal(requests[1].signal.aborted, true, 'Page changes abort old fetch')
-requests[2].resolve({ page: 2 }); await settle()
+requests[2].resolve({ page: 2, items: [{ machineId: 'MC1' }] }); await settle()
 requests[1].resolve({ page: 1 }); await settle()
 assert.equal(render(2).data.page, 2, 'Late response cannot replace new page')
 for (const [id, fn] of [...timers]) { timers.delete(id); fn() }
@@ -51,6 +56,17 @@ requests[3].reject(new Error('Temporary outage')); await settle()
 assert.equal(render(2).data.page, 2, 'Retain displayed quantities on network outage')
 assert.equal(render(2).error, 'Temporary outage')
 assert.equal(timers.size, 1, 'One retry timer only')
+render(2, { machines: ['MC2'] })
+assert.equal(requests.length, 4, 'Unrelated machine results do not refresh the visible page')
+const matching = { machines: ['MC1'] }
+render(2, matching)
+render(2, matching)
+assert.equal(requests.length, 5, 'A visible machine result triggers one refresh')
+requests[4].resolve({ page: 2, items: [{ machineId: 'MC1' }] })
+await settle()
+assert.equal([...timers.values()].length, 1)
+render(2, { machines: [], directoryChanged: true })
+assert.equal(requests.length, 6, 'Status changes can alter page membership')
 for (const effect of effects) effect?.cleanup?.()
 assert.equal(timers.size, 0)
 assert.equal(listeners.size, 0)

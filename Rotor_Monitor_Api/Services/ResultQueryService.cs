@@ -36,7 +36,7 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
         var x = await db.ProductionResultEvents.AsNoTracking().Include(x => x.BalanceDetails)
             .Include(x => x.Machine).Include(x => x.WorkOrderRecord)
             .SingleOrDefaultAsync(x => x.EventId == eventId, cancellationToken);
-        return x is null ? null : ToDetail(x);
+        return x is null ? null : ToDetail(x, await RotorPartLookup.WarningsAsync(db, x, cancellationToken));
     }
 
     public Task<object> GetByWorkOrderAsync(
@@ -240,8 +240,9 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
         return query;
     }
 
-    private static object ToDetail(ProductionResultEvent x) => new
+    private static object ToDetail(ProductionResultEvent x, ProductionWarning[]? warnings) => new
     {
+        warnings,
         x.EventId,
         x.SchemaVersion,
         x.ProcessType,
@@ -278,13 +279,11 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
                 x.BalanceDetails?.P2Phase,
                 x.BalanceDetails?.StMass,
                 x.BalanceDetails?.StPhase,
-                x.BalanceDetails?.Vib1,
-                x.BalanceDetails?.VibP1,
-                x.BalanceDetails?.Vib2,
-                x.BalanceDetails?.VibP2,
                 x.BalanceDetails?.RpmRef,
                 x.BalanceDetails?.RpmMax,
-                x.BalanceDetails?.RpmMin)
+                x.BalanceDetails?.RpmMin,
+                x.BalanceDetails?.Gav,
+                x.BalanceDetails?.Ang)
         }
     };
 }

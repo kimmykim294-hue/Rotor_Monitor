@@ -34,6 +34,8 @@ public static class ServiceCollectionExtensions
         services.AddSignalR();
         services.AddSingleton<RotorMonitor.Api.Realtime.OverviewSubscriptions>();
         services.AddHostedService<OverviewBroadcastWorker>();
+        services.AddSingleton<ProductionBroadcastWorker>();
+        services.AddHostedService(provider => provider.GetRequiredService<ProductionBroadcastWorker>());
         var publicKeyPath = configuration["Authentication:PublicKeyPath"] ?? "Keys/public.key";
         var resolvedPublicKeyPath = Path.IsPathRooted(publicKeyPath)
             ? publicKeyPath : Path.Combine(AppContext.BaseDirectory, publicKeyPath);

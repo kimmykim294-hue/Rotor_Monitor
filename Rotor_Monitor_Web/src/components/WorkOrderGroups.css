@@ -1,12 +1,32 @@
-.wo-production-groups { padding: 12px 16px; }
-.wo-production-group { border: 1px solid #d6e2df; border-radius: 8px; margin-bottom: 10px; overflow: hidden; }
-.wo-production-group summary { display: flex; align-items: center; gap: 12px; padding: 14px; cursor: pointer; background: #f2f7f5; color: #173e33; }
-.wo-production-group summary::before { content: '▸'; }
-.wo-production-group summary > span:first-of-type { min-width: 0; overflow-wrap: anywhere; }
-.wo-production-group[open] summary::before { content: '▾'; }
+.wo-production-groups { padding: 12px 16px 16px; }
+.wo-production-group { border: 1px solid #dce9e3; border-radius: 10px; overflow: hidden; }
+.wo-production-group + .wo-production-group { margin-top: 8px; }
+.wo-production-group summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  cursor: pointer;
+  background: #f5f9f7;
+  color: #173e33;
+}
+.wo-production-group summary::-webkit-details-marker { display: none; }
+.wo-production-group summary:hover { background: #edf6f1; }
+.wo-production-group summary::before {
+  content: '';
+  flex: 0 0 7px;
+  height: 7px;
+  border: solid #457768;
+  border-width: 0 2px 2px 0;
+  transform: rotate(-45deg);
+}
+.wo-production-group[open] summary::before { transform: rotate(45deg); }
+.wo-group-name { min-width: 0; overflow-wrap: anywhere; font-size: 15px; font-weight: 600; }
 .wo-production-group summary:focus-visible, .wo-group-machines button:focus-visible { outline: 2px solid #16785f; outline-offset: -2px; }
-.wo-production-group small { display: block; margin-top: 4px; font-size: 11px; font-weight: 400; color: #637a75; }
-.wo-group-quantity { margin-left: auto; text-align: right; white-space: nowrap; }
+.wo-production-group small { display: block; margin-top: 4px; font-size: 12px; font-weight: 400; color: #526c63; }
+.wo-group-name small { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wo-sent { background: #d9f1e7; color: #096849; border-radius: 5px; padding: 2px 7px; font-size: 11px; font-weight: 600; }
+.wo-group-quantity { margin-left: auto; text-align: right; white-space: nowrap; font-size: 17px; font-weight: 600; }
 .wo-group-note { padding: 8px 14px; font-size: 11px; color: #637a75; overflow-wrap: anywhere; }
 .wo-group-sync-error{color:#c43d35;font-weight:700}
 .wo-group-machines { padding: 0 14px 8px 28px; }

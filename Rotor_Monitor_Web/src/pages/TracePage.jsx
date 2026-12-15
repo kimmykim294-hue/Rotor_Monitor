@@ -1,9 +1,10 @@
+import { useEffect, useRef } from 'react'
 import { usePageState } from '../hooks/usePageState.js'
 import { PageTitle, Icon, LogTable } from '../components/Dashboard.jsx'
 import { rotorApi, toLogRow } from '../api/rotorApi.js'
 import { useApiResource } from '../hooks/useApiResource.js'
 
-function TracePage({system,revision,onOpenRecord}){
+function TracePage({system,changes,onOpenRecord}){
  const [query,setQuery]=usePageState('pages/TracePage.jsx:query', '')
  const [serialNumber,setSerialNumber]=usePageState('pages/TracePage.jsx:serialNumber', '')
  const [result,setResult]=usePageState('pages/TracePage.jsx:result', '')
@@ -12,7 +13,22 @@ function TracePage({system,revision,onOpenRecord}){
  const [cursors,setCursors]=usePageState('pages/TracePage.jsx:cursors', [null])
  const isLive=true
  const processType=system.processType
- const resource=useApiResource(options=>rotorApi.results({page:1,cursor:cursors[page-1],includeTotal:false,pageSize:50,serialNumber,result,shift,processType},options),[processType,page,cursors[page-1],serialNumber,result,shift],revision)
+ const resource=useApiResource(options=>rotorApi.results({page:1,cursor:cursors[page-1],includeTotal:false,pageSize:50,serialNumber,result,shift,processType},options),[processType,page,cursors[page-1],serialNumber,result,shift])
+ const reload = resource.reload
+ const previousChanges = useRef(changes)
+ useEffect(() => {
+  if (previousChanges.current === changes) return
+  previousChanges.current = changes
+  if (!changes || page !== 1 || document.visibilityState !== 'visible') return
+  if (changes.unknownSerial || (serialNumber ? changes.serials.has(serialNumber) : changes.serials.size > 0)) reload()
+ }, [changes, page, serialNumber, reload])
+ useEffect(() => {
+  const resume = () => {
+   if (page === 1 && document.visibilityState === 'visible') reload()
+  }
+  document.addEventListener('visibilitychange', resume)
+  return () => document.removeEventListener('visibilitychange', resume)
+ }, [page, reload])
  const rows=(resource.data?.items||[]).map(toLogRow)
  const reset=()=>{setPage(1);setCursors([null])}
  const search=event=>{event.preventDefault();reset();setSerialNumber(query.trim())}

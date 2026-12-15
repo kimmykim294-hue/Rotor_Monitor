@@ -4,21 +4,6 @@ import './DeliveryHistory.css'
 import { rotorApi } from '../api/rotorApi.js'
 import { useApiResource } from '../hooks/useApiResource.js'
 
-export default function PartDeliveries({workOrder,processType}) {
-
-
-
-  const {data,error,reload} = useApiResource(options=>rotorApi.deliveries(workOrder,null,options),[workOrder])
-  const parts = (data?.parts ?? []).filter(part => !processType || part.processType === processType)
-  return <section className="panel mp-list"><header className="mp-list-head"><h2>Part production</h2>
-    <button onClick={reload}>Refresh</button></header>
-    {error && <p role="alert">{String(error)}</p>}
-    <div className="mp-table-wrap"><table><thead><tr><th>Process</th><th>Part No</th><th>Received</th></tr></thead>
-      <tbody>{parts.map(p=><tr key={JSON.stringify([p.processType,p.partNo])}><td>{p.processType}</td><td>{p.partNo || 'Unknown'}</td>
-        <td>{p.received}</td></tr>)}</tbody></table></div>
-  </section>
-}
-
 export function DeliveryHistory({ row, close, retry, retrying, retryError }) {
   const dialog = useRef(null)
   const { data, error, loading } = useApiResource(

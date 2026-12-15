@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { formatDateTime } from '../api/rotorApi.js'
 import { useStatusStatistics } from '../hooks/useStatusStatistics.js'
 
@@ -6,9 +5,8 @@ const labels = { CALCULATE: 'CALCULATE', ALARM: 'Alarm', MAINTENANCE: 'Maintenan
 const colors = { CALCULATE: '#6d28d9', ALARM: '#c53030', MAINTENANCE: '#a85b00' }
 
 // Mounted only for the selected statistics tab; no background polling.
-export default function StatusStatistics({ machineId, status }) {
-  const [days, setDays] = useState(1)
-  const resource = useStatusStatistics(machineId, days, status)
+export default function StatusStatistics({ machineId, status, days, processType }) {
+  const resource = useStatusStatistics(machineId, days, status, processType)
   const label = labels[status]
   const { data, loading, error } = resource
   const items = data?.items || []
@@ -19,10 +17,6 @@ export default function StatusStatistics({ machineId, status }) {
 
   return <article className="panel chart-panel calibration-chart status-statistics" style={{ '--statistics-color': colors[status] }} aria-busy={loading}>
     <div className="section-head"><div><h2>{label} occurrences</h2><p>{days === 1 ? 'Hourly' : 'Daily'} occurrence count · Thailand time</p></div></div>
-    <div className="calibration-period" role="group" aria-label={`${label} statistics period`}>
-      {[[1, 'Today'], [7, 'Last 7 days'], [30, 'Last 30 days']].map(([value, label]) => <button key={value} aria-pressed={days === value} onClick={() => setDays(value)}>{label}</button>)}
-      <button disabled={loading} onClick={resource.reload}>Refresh</button>
-    </div>
     {error && <div className="api-inline-error" role="alert">{error} <button disabled={loading} onClick={resource.reload}>Retry</button></div>}
     {loading && <div role="status">{data ? 'Updating statistics...' : 'Loading statistics...'}</div>}
     {data && <>

@@ -32,6 +32,19 @@ public static partial class RotorPartRules
         };
     }
 
+    // Return only the unclassified portion. Preserve known sides even when skewed.
+    public static (int Front, int Rear) EstimateSharedBaseline(int knownFront, int knownRear,
+        int unidentified, int mesTotal)
+    {
+        if (knownFront < 0 || knownRear < 0 || unidentified < 0 || mesTotal < 0)
+            throw new ArgumentOutOfRangeException(nameof(mesTotal));
+        var known = checked(knownFront + knownRear);
+        var total = Math.Max(checked(known + unidentified), mesTotal);
+        var extra = total - known;
+        var front = Math.Clamp(total - total / 2 - knownFront, 0, extra);
+        return (front, extra - front);
+    }
+
     // Both counts include accepted, pending and uncertain deliveries.
     // Evaluate while holding the WO quota lock in the reservation transaction.
     public static bool HasSharedQuota(int workOrderPlan, int partPlan, RotorPartKind side,

@@ -5,21 +5,26 @@ namespace RotorMonitor.Api.Services;
 
 public sealed class WorkOrderCompletionNotifier(
     IHubContext<DashboardHub> hub,
-    ILogger<WorkOrderCompletionNotifier> logger)
+    ILogger<WorkOrderCompletionNotifier> logger,
+    ProductionBroadcastWorker? broadcasts = null)
 {
     public async Task NotifyAsync(string workOrder, string processType, int actualQty,
         DateTimeOffset completedAt, CancellationToken token = default)
     {
         try
         {
-            await hub.Clients.Group(DashboardHub.ProductionEventsGroup).SendAsync("WorkOrderCompleted", new
+            var payload = new
             {
                 workOrder,
                 processType,
                 actualQty,
                 completedAt,
                 completionSource = "LOCAL_PART_TARGETS_REACHED"
-            }, token);
+            };
+            if (broadcasts is not null)
+                broadcasts.Publish("WorkOrderCompleted", payload);
+            else
+                await hub.Clients.Group(DashboardHub.ProductionEventsGroup).SendAsync("WorkOrderCompleted", payload, token);
         }
         catch (Exception exception) when (!token.IsCancellationRequested)
         {

@@ -18,7 +18,7 @@ import BalanceRecordDetail from './pages/BalanceRecordDetail.jsx'
 import MachineProductionHistory from './pages/MachineProductionHistory.jsx'
 import MachineResultHistory from './pages/MachineResultHistory.jsx'
 import Machines from './pages/Machines.jsx'
-import { navigate, parseRoute, useRoute } from './useRoute.js'
+import { goBackOr, navigate, parseRoute, useRoute } from './useRoute.js'
 import { effectiveMachineStatus } from './utils/machineStatus.js'
 import { latestMachineState } from './utils/latestMachineState.js'
 import { auth, photoUrl } from './auth.js'
@@ -93,7 +93,7 @@ function DashboardApp({ username, roles, photo, onLogout }) {
     document.addEventListener('visibilitychange', updateClock)
     return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', updateClock) }
   }, [systemKey])
-  const { revision, transport, machineRevisions, machineStates, connected } =
+  const { changes, transport, machineRevisions, machineStates, connected } =
     useDashboardRealtime(true, system.processType)
   useAlarmSound(machineStates, system.processType, route?.page === 'machines')
   const liveDashboard = useOverviewStream(transport, connected,
@@ -116,9 +116,8 @@ function DashboardApp({ username, roles, photo, onLogout }) {
   const openMachine = id => navigate(`/${systemKey}/machine/${encodeURIComponent(id)}`)
   const openRecord = eventId => navigate(`/${systemKey}/record/${encodeURIComponent(eventId)}`)
   const back = () => {
-    const previous = window.history.state?.rotorFrom
-    if (parseRoute(previous)?.systemKey === systemKey) window.history.back()
-    else navigate(`/${systemKey}/overview`, { replace: true })
+    const workOrder = route?.page === 'machine-results' && new URLSearchParams(window.location.search).get('workOrder')
+    goBackOr(workOrder ? `/wo-yield?${new URLSearchParams({ workOrder })}` : `/${systemKey}/overview`)
   }
 
   let content
@@ -135,9 +134,9 @@ function DashboardApp({ username, roles, photo, onLogout }) {
   } else if (route.page === 'overview') {
     content = <Overview key={path} days={overviewDate ? 1 : overviewDays} selectedDate={overviewDate} onDateChange={setOverviewDate} onDaysChange={value => { setOverviewDate(''); setOverviewDays(value) }} system={system} systemKey={systemKey} machines={machines} overview={dashboard.data} live={dashboard.live} outputSeries={dashboard.data?.productionOutput||[]} recentResults={dashboard.data?.recentActivity} loading={dashboard.loading} error={dashboard.error} openMachine={openMachine} openRecord={openRecord}/>
   } else if (route.page === 'issues') {
-    content = <ProductionIssues key={systemKey} systemKey={systemKey} processType={system.processType} revision={revision}/>
+    content = <ProductionIssues key={systemKey} systemKey={systemKey} processType={system.processType} changes={changes}/>
   } else if (route.page === 'machines') {
-    content = <Machines key={path} system={system} systemKey={systemKey} machineStates={machineStates} statusNow={statusNow} productionRevision={revision} openMachine={openMachine}/>
+    content = <Machines key={path} system={system} systemKey={systemKey} machineStates={machineStates} statusNow={statusNow} changes={changes} openMachine={openMachine}/>
   } else if (route.page === 'wo-yield') {
     content = <WorkOrderYield key={path}/>
   } else if (route.page === 'retention') {
@@ -151,7 +150,7 @@ function DashboardApp({ username, roles, photo, onLogout }) {
   } else if (route.page === 'machine-settings') {
     content = <MachineSettings canManageSettings={canManageSettings}/>
   } else {
-    content = <TracePage key={path} system={system} systemKey={systemKey} revision={revision} onOpenRecord={openRecord}/>
+    content = <TracePage key={path} system={system} systemKey={systemKey} changes={changes} onOpenRecord={openRecord}/>
   }
 
   return <div className="shell" style={{ '--accent': system.accent }}>

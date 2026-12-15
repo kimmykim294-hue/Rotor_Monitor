@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useVisiblePolling } from '../hooks/useVisiblePolling.js'
+import { useState } from 'react'
 import { formatDateTime, rotorApi } from '../api/rotorApi.js'
 import { useApiResource } from '../hooks/useApiResource.js'
 import { Icon } from '../components/Dashboard.jsx'
@@ -16,16 +17,13 @@ export default function SystemJobs({ canManageSettings }) {
   const [planningPage, setPlanningPage] = useState(1)
   const [planningPageSize, setPlanningPageSize] = useState(10)
   const [showDatabase, setShowDatabase] = useState(false)
-  const [showMesFailures, setShowMesFailures] = useState(false)
-  const [showIncompleteProduction, setShowIncompleteProduction] = useState(false)
-  const [showPlanningPreparation, setShowPlanningPreparation] = useState(false)
+  const [activePanel, setActivePanel] = useState(null)
+  const togglePanel = panel => setActivePanel(current => current === panel ? null : panel)
+  const closePanel = () => setActivePanel(null)
   const resource = useApiResource(options => rotorApi.systemJobs({ jobPage, jobPageSize,
     includePlanningRuns: showPlanning, planningPage, planningPageSize }, options),
     [jobPage, jobPageSize, showPlanning, planningPage, planningPageSize], refresh)
-  useEffect(() => {
-    const timer = window.setInterval(() => setRefresh(value => value + 1), 30000)
-    return () => window.clearInterval(timer)
-  }, [])
+  useVisiblePolling(setRefresh)
   const data = resource.data
   const jobs = data?.jobs || []
   const healthy = data?.jobSummary?.healthy ?? jobs.filter(job => job.status === 'HEALTHY').length
@@ -43,17 +41,18 @@ export default function SystemJobs({ canManageSettings }) {
   return <div className="jobs-page">
     <section className="jobs-head"><div><span>SYSTEM / OPERATIONS</span><h1>System Jobs</h1><p>Worker heartbeat, latest execution and production queue pressure.</p></div><div className="jobs-head-actions"><small>Auto refresh every 30 seconds</small>{canManageSettings && <button type="button" onClick={() => navigate('/system-jobs/machine-settings')}><Icon name="settings" size={17}/>Settings</button>}<button onClick={() => setRefresh(value => value + 1)}><Icon name="refresh" size={17}/>Refresh</button></div></section>
     {resource.error && <div className="jobs-error">{resource.error}<button onClick={resource.reload}>Retry</button></div>}
-    <section className="jobs-overview" onClick={event => { if (event.target.closest('.jobs-planning-card')) setShowPlanningPreparation(value => !value) }}>
+    <section className="jobs-overview">
       <article className="jobs-workers-card"><div className="jobs-card-icon"><Icon name="check" size={19}/></div><div><span>Workers online</span><strong>{healthy}<small> / {totalJobs}</small></strong><em className="healthy">Healthy</em></div></article>
       <article className={attention ? 'jobs-attention-card' : 'jobs-clear-card'}><div className="jobs-card-icon"><Icon name="bell" size={19}/></div><div><span>Need attention</span><strong>{attention}</strong><em className={attention ? 'attention' : 'healthy'}>{attention ? 'Check workers' : 'All clear'}</em></div></article>
-      {visibleQueues.map(queue => <article className={`${queue.pendingCount > 0 ? 'queue-pending' : 'queue-clear'} ${queue.queueName === 'MES_DELIVERY' ? 'jobs-mes-card' : 'jobs-planning-card'}`} key={queue.queueName}><div className="jobs-card-icon"><Icon name={queue.queueName === 'MES_DELIVERY' ? 'link' : 'calendar'} size={19}/></div><div><span>{queue.queueName.replaceAll('_', ' ')}</span><strong>{queue.pendingCount.toLocaleString()}</strong><em>{queue.pendingCount ? 'Pending items' : 'Queue clear'}</em><small>Oldest: {queue.oldestAt ? formatDateTime(queue.oldestAt) : 'None'}</small></div></article>)}
-      <article className={`${planningAttention?.pendingCount ? 'queue-pending' : 'queue-clear'} jobs-planning-card`}><div className="jobs-card-icon"><Icon name="calendar" size={19}/></div><div><span>Planning preparation</span><strong>{planningTotal.toLocaleString()}</strong><em>{planningAttention?.pendingCount ? `${planningAttention.pendingCount} need attention` : 'Preparation queue'}</em><small>Preparing {(planningActive?.pendingCount || 0).toLocaleString()} · Retry {(planningRetry?.pendingCount || 0).toLocaleString()}</small></div></article>
-      <button type="button" className={`jobs-failure-card ${mesFailures?.pendingCount ? 'has-items' : ''}`} onClick={() => setShowMesFailures(value => !value)}><div className="jobs-card-icon"><Icon name="bell" size={19}/></div><div><span>MES delivery failures</span><strong>{(mesFailures?.pendingCount || 0).toLocaleString()}</strong><em>{mesFailures?.pendingCount ? 'Requires attention' : 'No failures'}</em><small>Oldest: {mesFailures?.oldestAt ? formatDateTime(mesFailures.oldestAt) : 'None'}</small></div></button>
-      <button type="button" className={`jobs-failure-card jobs-incomplete-card ${incompleteProduction?.pendingCount ? 'has-items' : ''}`} onClick={() => setShowIncompleteProduction(value => !value)}><div className="jobs-card-icon"><Icon name="list" size={19}/></div><div><span>Production data incomplete</span><strong>{(incompleteProduction?.pendingCount || 0).toLocaleString()}</strong><em>{incompleteProduction?.pendingCount ? 'Incomplete WOs' : 'All complete'}</em><small>Production received · data missing</small></div></button>
+      {visibleQueues.map(queue => <button type="button" aria-expanded={activePanel === 'queue'} onClick={() => togglePanel('queue')} className={`jobs-failure-card ${queue.pendingCount > 0 ? 'queue-pending' : 'queue-clear'} ${queue.queueName === 'MES_DELIVERY' ? 'jobs-mes-card' : 'jobs-planning-card'}`} key={queue.queueName}><div className="jobs-card-icon"><Icon name={queue.queueName === 'MES_DELIVERY' ? 'link' : 'calendar'} size={19}/></div><div><span>{queue.queueName.replaceAll('_', ' ')}</span><strong>{queue.pendingCount.toLocaleString()}</strong><em>{queue.pendingCount ? 'Pending items' : 'Queue clear'}</em><small>Oldest: {queue.oldestAt ? formatDateTime(queue.oldestAt) : 'None'}</small></div></button>)}
+      <button type="button" aria-expanded={activePanel === 'planning'} onClick={() => togglePanel('planning')} className={`jobs-failure-card ${planningAttention?.pendingCount ? 'queue-pending' : 'queue-clear'} jobs-planning-card`}><div className="jobs-card-icon"><Icon name="calendar" size={19}/></div><div><span>Planning preparation</span><strong>{planningTotal.toLocaleString()}</strong><em>{planningAttention?.pendingCount ? `${planningAttention.pendingCount} need attention` : 'Preparation queue'}</em><small>Preparing {(planningActive?.pendingCount || 0).toLocaleString()} · Retry {(planningRetry?.pendingCount || 0).toLocaleString()}</small></div></button>
+      <button type="button" className={`jobs-failure-card ${mesFailures?.pendingCount ? 'has-items' : ''}`} aria-expanded={activePanel === 'failures'} onClick={() => togglePanel('failures')}><div className="jobs-card-icon"><Icon name="bell" size={19}/></div><div><span>MES delivery failures</span><strong>{(mesFailures?.pendingCount || 0).toLocaleString()}</strong><em>{mesFailures?.pendingCount ? 'Requires attention' : 'No failures'}</em><small>Oldest: {mesFailures?.oldestAt ? formatDateTime(mesFailures.oldestAt) : 'None'}</small></div></button>
+      <button type="button" className={`jobs-failure-card jobs-incomplete-card ${incompleteProduction?.pendingCount ? 'has-items' : ''}`} aria-expanded={activePanel === 'incomplete'} onClick={() => togglePanel('incomplete')}><div className="jobs-card-icon"><Icon name="list" size={19}/></div><div><span>Production data incomplete</span><strong>{(incompleteProduction?.pendingCount || 0).toLocaleString()}</strong><em>{incompleteProduction?.pendingCount ? 'Incomplete WOs' : 'All complete'}</em><small>Production received · data missing</small></div></button>
     </section>
-    {showMesFailures && <MesDeliveryFailures onClose={() => setShowMesFailures(false)}/>} 
-    {showIncompleteProduction && <IncompleteProductionData onClose={() => setShowIncompleteProduction(false)}/>} 
-    {showPlanningPreparation && <PlanningPreparationDetails onClose={() => setShowPlanningPreparation(false)}/>} 
+    {activePanel === 'queue' && <MesDeliveryQueue refresh={refresh} onClose={closePanel}/>}
+    {activePanel === 'failures' && <MesDeliveryFailures refresh={refresh} onRefresh={() => setRefresh(value => value + 1)} onClose={closePanel}/>}
+    {activePanel === 'incomplete' && <IncompleteProductionData onClose={closePanel}/>}
+    {activePanel === 'planning' && <PlanningPreparationDetails onClose={closePanel}/>}
     <section className="jobs-panel"><div className="jobs-panel-head"><div><h2>Worker health</h2><p>Live heartbeat and latest execution for each background worker.</p></div><span>{healthy} healthy · {attention} attention</span></div><div className="jobs-table"><table><thead><tr><th>JOB</th><th>STATUS</th><th>HEARTBEAT</th><th>LAST SUCCESS</th><th>DURATION</th><th>PROCESSED</th><th>FAILURES</th><th>DETAIL</th></tr></thead><tbody>{jobs.map(job => <tr key={job.jobName}><td className="job-name"><strong>{job.jobName}</strong><small>{job.instanceId}</small></td><td><span className={`job-status ${job.status.toLowerCase()}`}><i/>{job.status}</span></td><td>{formatDateTime(job.lastHeartbeatAt)}</td><td>{formatDateTime(job.lastSucceededAt)}</td><td>{job.lastDurationMs == null ? '—' : `${job.lastDurationMs.toLocaleString()} ms`}</td><td className="job-number">{job.lastProcessedCount.toLocaleString()}</td><td className={`job-number ${job.consecutiveFailures ? 'has-failures' : ''}`}>{job.consecutiveFailures}</td><td className="job-detail">{job.lastError || '—'}</td></tr>)}</tbody></table></div><JobsPagination value={jobsPage} setPage={setJobPage} setPageSize={value => { setJobPage(1); setJobPageSize(value) }}/></section>
     {!showPlanning ? <button className="planning-history-link" onClick={() => setShowPlanning(true)}><Icon name="calendar" size={18}/><span><strong>Planning run history</strong><small>Open synchronization history and execution details</small></span><Icon name="chev" size={16}/></button> : <section className="jobs-panel"><div className="jobs-panel-head"><div><h2>Planning run history</h2><p>Synchronization runs are loaded only while this section is open.</p></div><button className="planning-close" onClick={() => setShowPlanning(false)}>Close</button></div><div className="jobs-table"><table><thead><tr><th>TYPE</th><th>STATUS</th><th>STARTED</th><th>DURATION</th><th>SCHEDULES</th><th>DISCOVERED</th><th>DETAIL</th></tr></thead><tbody>{(data?.recentPlanningRuns || []).map((run, index) => <tr key={`${run.type}-${run.startedAt}-${index}`}><td>{run.type}</td><td><span className={`job-status ${run.status.toLowerCase()}`}>{run.status}</span></td><td>{formatDateTime(run.startedAt)}</td><td>{run.completedAt ? `${Math.max(0, new Date(run.completedAt) - new Date(run.startedAt)).toLocaleString()} ms` : 'Running'}</td><td>{run.scheduleCount}</td><td>{run.preparedCount}</td><td className="job-detail">{run.error || '—'}</td></tr>)}</tbody></table></div><JobsPagination value={planning} setPage={setPlanningPage} setPageSize={value => { setPlanningPage(1); setPlanningPageSize(value) }}/></section>}
     {!showDatabase ? <button className="planning-history-link database-monitor-link" onClick={() => setShowDatabase(true)}><Icon name="grid" size={18}/><span><strong>Database monitor</strong><small>Open database growth, storage usage and table statistics</small></span><Icon name="chev" size={16}/></button> : <DatabaseMonitor onClose={() => setShowDatabase(false)}/>} 
@@ -117,16 +116,129 @@ function IncompleteProductionData({ onClose }) {
   </section>
 }
 
-function MesDeliveryFailures({ onClose }) {
+function MesDeliveryQueue({ refresh, onClose }) {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
-  const [refresh, setRefresh] = useState(0)
-  const resource = useApiResource(options => rotorApi.mesDeliveryFailures({ page, pageSize }, options), [page, pageSize], refresh)
+  const { data, error } = useApiResource(options => rotorApi.mesDeliveryQueue({ page, pageSize }, options), [page, pageSize], refresh)
+  return <section className="jobs-panel mes-failures-panel jobs-queue-panel">
+    <div className="jobs-panel-head">
+      <div><h2>MES delivery queue</h2><p>Oldest first &middot; Updates every 30 seconds</p></div>
+      <div className="database-actions"><button type="button" onClick={onClose}>Close</button></div>
+    </div>
+    {error ? <div className="database-error">{error}</div> : !data ?
+      <div className="database-loading">Loading MES queue...</div> : <>
+        <MesDeliveryTable data={data} pending/>
+        <JobsPagination value={data.pagination} setPage={setPage} setPageSize={value => { setPage(1); setPageSize(value) }}/>
+      </>}
+  </section>
+}
+
+function deliveryDetail(item) {
+  const detail = item.detail
+  if (!detail) return String.fromCharCode(8212)
+  const match = detail.match(/MES \/mes\/get-test-data(?: HTTP (\d+))?/)
+  if (!match) return detail
+  const split = match.index + match[0].length
+  return <div className="mes-history-message">
+    <strong>{match[1] ? 'MES API error' : 'MES history'} &middot; {match[0].slice(4)}</strong>
+    <span>{detail.slice(split).replace(/^: */,'')}</span>
+  </div>
+}
+
+function MesDeliveryTable({ data, pending = false, hiddenView, onToggle, disabled }) {
+  return <div className="jobs-table mes-failures-table"><table><thead><tr><th>{pending ? 'RECEIVED' : 'UPDATED'}</th><th>WORK ORDER</th><th>SERIAL / PART</th><th>PROCESS</th><th>RESULT</th><th>STATUS</th><th>ATTEMPTS</th><th>DETAIL</th>{!pending && <th>VIEW</th>}</tr></thead><tbody>{data.items.length === 0 ? <tr><td className="mes-empty" colSpan={pending ? 8 : 9}>{pending ? 'No pending MES deliveries.' : hiddenView ? 'No hidden failures.' : 'No visible failures.'}</td></tr> : data.items.map(item => <tr key={item.resultId}><td>{formatDateTime(pending ? item.receivedAt : item.updatedAt)}</td><td><strong>{item.workOrder}</strong></td><td><strong>{item.serialNumber}</strong><small>{item.partNo}</small></td><td>{processLabel(item.process)}</td><td>{item.result}</td><td><span className={`mes-failure-state ${item.state.toLowerCase()}`}>{pending ? item.state.replaceAll('_', ' ') : failureStateLabel(item.state)}</span></td><td>{item.attempts}</td><td className="job-detail">{deliveryDetail(item)}</td>
+        {!pending && <td><button type="button" className="failure-view-action" disabled={disabled}
+          onClick={() => onToggle(item)}>{hiddenView ? 'Restore' : 'Hide'}</button></td>}
+      </tr>)}</tbody></table></div>
+}
+
+function MesDeliveryFailures({ onClose, refresh, onRefresh }) {
+  const [hiddenView, setHiddenView] = useState(false)
+  async function toggleItem(item) {
+    if (checking) return
+    setChecking(true)
+    setCheckError('')
+    setSummary(null)
+    try {
+      await rotorApi.setMesFailureHidden(item.resultId, item.updatedAt, !hiddenView)
+      if (page > 1 && data.items.length === 1) setPage(page - 1)
+    } catch (error) {
+      setCheckError(error.message)
+    } finally {
+      onRefresh()
+      setChecking(false)
+    }
+  }
+  const [checking, setChecking] = useState(false)
+  const [progress, setProgress] = useState('')
+  const [summary, setSummary] = useState(null)
+  const [checkError, setCheckError] = useState('')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(10)
+  const resource = useApiResource(options => rotorApi.mesDeliveryFailures({ page, pageSize, hiddenView }, options), [page, pageSize, hiddenView], refresh)
   const data = resource.data
+  async function recheckAll() {
+    if (checking) return
+    setChecking(true)
+    setCheckError('')
+    setSummary(null)
+    try {
+      const orders = await rotorApi.mesFailureOrders()
+      if (!Array.isArray(orders)) throw new Error('Recheck is unavailable. Check the API version.')
+      const totals = { total: 0, confirmed: 0, queued: 0, held: 0, skipped: 0, errors: [], reasons: [] }
+      for (const [index, order] of orders.entries()) {
+        setProgress(`WO ${order} · ${index + 1} of ${orders.length}`)
+        try {
+          const result = await rotorApi.recheckMesDeliveries(order)
+          if (!result) throw new Error('Recheck endpoint unavailable.')
+          for (const key of ['total', 'confirmed', 'queued', 'held', 'skipped']) totals[key] += result[key]
+          totals.errors.push(...result.errors)
+          if (result.reasons?.length) totals.reasons.push(`WO ${order}: ${result.reasons.join(" | ")}`)
+        } catch (error) {
+          if ([401, 403].includes(error.status)) throw error
+          totals.errors.push(`WO ${order}: ${error.message}. Refresh to check its status.`)
+        }
+        setSummary({ ...totals, errors: [...totals.errors], reasons: [...totals.reasons] })
+      }
+      if (!orders.length) setSummary(totals)
+    } catch (error) {
+      setCheckError(error.message)
+    } finally {
+      setPage(1)
+      onRefresh()
+      setChecking(false)
+      setProgress('')
+    }
+  }
   return <section className="jobs-panel mes-failures-panel">
-    <div className="jobs-panel-head"><div><h2>MES delivery failures</h2><p>Results that could not be delivered or require operator review.</p></div><div className="database-actions"><button onClick={() => setRefresh(value => value + 1)}>Refresh</button><button className="planning-close" onClick={onClose}>Close</button></div></div>
+    <div className="jobs-panel-head">
+      <div><h2>MES delivery failures</h2><p>Recheck All checks visible failures across all pages. Hidden items are skipped.</p></div>
+      <div className="database-actions">
+        {!hiddenView && <button disabled={checking || !data?.pagination.totalItems || resource.loading} onClick={recheckAll}>{checking ? 'Checking MES…' : 'Recheck All'}</button>}
+        <button disabled={checking} onClick={onRefresh}>Refresh</button>
+        <button className="planning-close" disabled={checking} onClick={onClose}>Close</button>
+      </div>
+    </div>
+    <div className="failure-view-tools">
+      <button type="button" className="failure-view-action" disabled={checking} onClick={() => {
+        setHiddenView(!hiddenView)
+        setSummary(null)
+        setCheckError('')
+        setPage(1)
+      }}>{hiddenView ? 'Back to failures' : 'Show hidden'}</button>
+      <small>{hiddenView ? 'Hidden failures' : 'Visible failures'} &middot; Hide and Restore apply to everyone.</small>
+    </div>
+    {progress && <div className="database-loading" role="status">{progress}</div>}
+    {checkError && <div className="database-error" role="alert">{checkError}</div>}
+    {summary && <div className="database-loading" role="status">
+      {summary.total} total · {summary.confirmed} confirmed · {summary.queued} queued · {summary.held} require review · {summary.skipped} skipped
+      {summary.errors.map(message => <div className="mes-api-error" key={message}>{message}</div>)}
+      {summary.reasons.length > 0 && <details><summary>Review reasons by work order</summary>
+        {summary.reasons.map(reason => <div key={reason}>{reason}</div>)}
+      </details>}
+    </div>}
     {resource.error ? <div className="database-error">{resource.error}</div> : !data ? <div className="database-loading">Loading MES delivery failures...</div> : <>
-      <div className="jobs-table mes-failures-table"><table><thead><tr><th>UPDATED</th><th>WORK ORDER</th><th>SERIAL / PART</th><th>PROCESS</th><th>RESULT</th><th>STATUS</th><th>ATTEMPTS</th><th>DETAIL</th></tr></thead><tbody>{data.items.length === 0 ? <tr><td className="mes-empty" colSpan="8">No MES delivery failures require attention.</td></tr> : data.items.map(item => <tr key={item.resultId}><td>{formatDateTime(item.updatedAt)}</td><td><strong>{item.workOrder}</strong></td><td><strong>{item.serialNumber}</strong><small>{item.partNo}</small></td><td>{processLabel(item.process)}</td><td>{item.result}</td><td><span className={`mes-failure-state ${item.state.toLowerCase()}`}>{failureStateLabel(item.state)}</span></td><td>{item.attempts}</td><td className="job-detail">{item.detail || '—'}</td></tr>)}</tbody></table></div>
+      <MesDeliveryTable data={data} hiddenView={hiddenView} onToggle={toggleItem} disabled={checking || resource.loading}/>
       <JobsPagination value={data.pagination || emptyPage} setPage={setPage} setPageSize={value => { setPage(1); setPageSize(value) }}/>
     </>}
   </section>

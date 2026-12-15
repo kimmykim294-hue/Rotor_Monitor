@@ -108,7 +108,7 @@ public static class ProductionResultEndpoints
                     responses[index] = new BatchProductionResultItemResponse(
                         index, accepted.EventId, accepted.Accepted, accepted.Duplicate,
                         accepted.AttemptNo, accepted.ReceivedAt, StatusCodes.Status202Accepted,
-                        false, null, accepted.Code, accepted.WorkOrder, accepted.PartNo, accepted.PassQty, accepted.TargetQty);
+                        false, null, accepted.Code, accepted.WorkOrder, accepted.PartNo, accepted.PassQty, accepted.TargetQty, accepted.Warnings);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {

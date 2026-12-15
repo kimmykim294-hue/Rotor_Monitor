@@ -18,6 +18,20 @@ using RotorMonitor.Api.Services;
 
 if (args.Contains("--check-mes-responses"))
 {
+    var baselines = new (int F, int R, int Unknown, int Total, int ExtraF, int ExtraR)[]
+    {
+        (0,0,0,0,0,0), (0,0,2000,2000,1000,1000), (0,0,459,459,230,229),
+        (0,0,459,2000,1000,1000), (0,0,1637,0,819,818), (1200,800,0,2000,0,0),
+        (1200,100,700,2000,0,700), (100,1200,700,2000,700,0), (500,200,300,1000,0,300)
+    };
+    foreach (var b in baselines)
+        if (RotorPartRules.EstimateSharedBaseline(b.F,b.R,b.Unknown,b.Total) != (b.ExtraF,b.ExtraR))
+            throw new Exception($"Incorrect shared Twin baseline for {b}.");
+    if (RotorPartRules.HasSharedQuota(3100,3100,RotorPartKind.Front,1550,1000) ||
+        !RotorPartRules.HasSharedQuota(3100,3100,RotorPartKind.Rear,1550,1000) ||
+        RotorPartRules.HasSharedQuota(3100,3100,RotorPartKind.Rear,1550,1550))
+        throw new Exception("Shared Twin quota boundary failed.");
+    Console.WriteLine("PASS: Shared Twin baseline and reservation limits.");
     (string Name, RotorPartKind Expected)[] parts =
     [
         ("ROTOR ASSY GFM0612VW-00JP5 (F)", RotorPartKind.Front),
@@ -88,6 +102,41 @@ ProductionResultService Ingestion(RotorMonitorDbContext context) => new(context,
     new PerformanceMetrics(),NullLogger<ProductionResultService>.Instance);
 PlanningPreparationService Planning(RotorMonitorDbContext context) => new(context,null!,clock,
     Options.Create(new PlanningOptions()),NullLogger<PlanningPreparationService>.Instance);
+if (args.Contains("--check-angle-trends"))
+{
+    await using var context = Context();
+    await using var transaction = await context.Database.BeginTransactionAsync();
+    await context.Database.ExecuteSqlRawAsync("""
+        CREATE TEMP TABLE machines ("Id" bigint, "MachineId" text);
+        CREATE TEMP TABLE production_result_events ("Id" bigint, "MachineRefId" bigint,
+            "ProcessType" smallint, "Disposition" smallint, "ResultAt" timestamptz);
+        CREATE TEMP TABLE balance_result_details ("ProductionResultEventId" bigint,
+            "Ang" numeric, "P1_Phase" numeric, "P2_Phase" numeric, "ST_Phase" numeric, "Gav" numeric);
+        INSERT INTO pg_temp.machines VALUES (1,'ANGLE');
+        INSERT INTO pg_temp.production_result_events
+            SELECT i,1,1,1,timestamptz '2026-01-01 01:00+00' FROM generate_series(1,3) i;
+        INSERT INTO pg_temp.balance_result_details VALUES
+            (1,359,90,350,-10,359),(2,1,270,10,0,1),(3,null,null,null,null,null);
+        """);
+    var service = new DashboardQueryService(context, null!, clock, Options.Create(new TimeOptions()));
+    foreach (var bucket in new[] { "hour", "day" })
+    foreach (var (parameter, expected) in new (string, decimal?)[]
+        { ("Ang", 0), ("P1_Phase", null), ("P2_Phase", 0), ("ST_Phase", 355), ("Gav", 180) })
+    {
+        var start = DateTimeOffset.Parse("2026-01-01T00:00:00Z");
+        var trend = await service.GetParameterTrendAsync("ANGLE", new ParameterTrendParameters
+        {
+            Parameter = parameter, Bucket = bucket, From = start, To = start.AddHours(2),
+            ProcessType = ProductionProcesses.ActiveBalance
+        }, CancellationToken.None);
+        var point = JsonSerializer.SerializeToElement(trend).GetProperty("items").EnumerateArray().Single();
+        if (point.GetProperty("Average").Deserialize<decimal?>() != expected || point.GetProperty("Samples").GetInt32() != 2)
+            throw new Exception($"Incorrect {parameter} {bucket} trend: {point}");
+    }
+    await transaction.RollbackAsync();
+    Console.WriteLine("PASS: hourly and daily angle trends and Gav.");
+    return;
+}
 if (args.Contains("--check-mes-flow"))
 {
     await MesFlowCheck.RunAsync(settings, Ingestion);
@@ -115,8 +164,7 @@ if (args.Contains("--inspect-test-send"))
             result.BalanceDetails.P1Mass, result.BalanceDetails.P1Phase,
             result.BalanceDetails.P2Mass, result.BalanceDetails.P2Phase,
             result.BalanceDetails.StMass, result.BalanceDetails.StPhase,
-            result.BalanceDetails.Vib1, result.BalanceDetails.VibP1,
-            result.BalanceDetails.Vib2, result.BalanceDetails.VibP2, result.BalanceDetails.RpmRef
+            result.BalanceDetails.RpmRef
         }, destination
     }));
     return;
@@ -216,6 +264,25 @@ if (args.Contains("--check-twin-quota"))
         var wins = await Task.WhenAll(contenders);
         if (wins.Count(x => x) != 1) throw new Exception("Expected exactly one reservation for the odd piece.");
         Console.WriteLine("PASS: concurrent F/R requests reserve the last WO piece exactly once.");
+        if (isolatedRetention)
+        {
+            var shared = wo + "_estimated";
+            var quota = new RotorQuotaService(db);
+            await quota.InitializeAsync(new(shared, "", "", [], []), 3100, 3100, 3100,
+                "integration-test", default, ["old-barcode"], 3098);
+            async Task ExpectBlocked(string barcode, RotorPartKind side)
+            {
+                try { await quota.ReserveAsync(shared, barcode, side, default); }
+                catch (ModelProfileException ex) when (ex.StatusCode == 409) { return; }
+                throw new Exception($"Unexpected reservation for {barcode}.");
+            }
+            await ExpectBlocked("old-barcode", RotorPartKind.Front);
+            await quota.ReserveAsync(shared, "last-f", RotorPartKind.Front, default);
+            await ExpectBlocked("extra-f", RotorPartKind.Front);
+            await quota.ReserveAsync(shared, "last-r", RotorPartKind.Rear, default);
+            await ExpectBlocked("extra-r", RotorPartKind.Rear);
+            Console.WriteLine("PASS: estimated baseline protects old barcodes and leaves one piece per side.");
+        }
     }
     finally
     {

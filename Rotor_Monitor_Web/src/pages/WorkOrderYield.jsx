@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { rotorApi, formatDateTime, formatOpCycleTime } from '../api/rotorApi.js'
 import { Icon } from '../components/Dashboard.jsx'
 import { systems } from '../data/dashboardData.js'
@@ -63,7 +63,81 @@ function MachineBreakdown({ result, workOrder, processType }) {
   </section>
 }
 
-function YieldSummary({ title, result }) {
+function WeightYield({ result }) {
+  if (!result.totalTest) return <span>&mdash;</span>
+  const rate = 100 * result.passQty / result.totalTest
+  return <div className="weight-share">
+    <span aria-hidden="true"><i style={{ width: rate + '%' }}/></span>
+    {percent.format(rate)}%
+  </div>
+}
+
+function GroupYieldDialog({ workOrder, processType, title, groupBy, close }) {
+  const byAngle = groupBy === 'ang'
+  const label = byAngle ? 'Ang' : 'Gav'
+  const groupName = byAngle ? 'angle' : 'weight group'
+  const dialog = useRef(null)
+  const { data, loading, error, reload } = useApiResource(
+    async options => {
+      const response = await rotorApi.weightDistribution(workOrder, processType, groupBy, options)
+      if (response.processType !== processType || (response.groupBy ?? 'gav') !== groupBy)
+        throw new Error(label + ' groups unavailable for this process.')
+      return response
+    }, [workOrder, processType, groupBy])
+  const groupCount = data?.groupCount ?? data?.weightGroupCount
+  useEffect(() => {
+    const element = dialog.current
+    element.showModal()
+    return () => element.close()
+  }, [])
+
+  return <dialog ref={dialog} className="weight-dialog" aria-labelledby="weight-title" onCancel={close}>
+    <header>
+      <div><small>{title} &middot; WO {workOrder}</small>
+        <h2 id="weight-title">Yield by {byAngle ? 'Angle' : 'Weight Group'}</h2>
+      </div>
+      <button type="button" onClick={reload} disabled={loading}><Icon name="refresh" size={16}/>Refresh</button>
+      <button type="button" aria-label="Close" onClick={close}>&times;</button>
+    </header>
+    {loading && <p role="status">Loading {label} groups...</p>}
+    {error && <p role="alert">{error}</p>}
+    {data?.state === 'ARCHIVED_SERIAL_HISTORY' && <p>Serial history has been archived. {label} groups are unavailable.</p>}
+    {data?.state === 'NO_DATA' && <p>No {title} results for this work order.</p>}
+    {data?.state === 'AVAILABLE' && <>
+      <div className="weight-caption">
+        <strong>{groupCount
+          ? formatQty(groupCount) + ' ' + groupName + (groupCount === 1 ? '' : 's')
+          : 'No ' + label + ' recorded'}</strong>
+        <span>Latest result per serial</span>
+      </div>
+      <div className="weight-scroll">
+        <table>
+          <thead><tr><th>{label}</th><th>Total Test</th><th>PASS</th><th>Material Fail</th><th>Test Fail</th><th>Yield</th></tr></thead>
+          <tbody>{data.groups.map(row => <tr key={row[groupBy] ?? 'missing'}>
+            <th scope="row"><span className={row[groupBy] == null ? 'weight-missing' : 'weight-code'}>
+              {row[groupBy] == null ? 'No ' + label : row[groupBy] + (byAngle ? '\u00b0' : '')}
+            </span></th>
+            <td data-label="Total Test">{formatQty(row.totalTest)}</td>
+            <td data-label="PASS">{formatQty(row.passQty)}</td>
+            <td data-label="Material Fail">{formatQty(row.failQty)}</td>
+            <td data-label="Test Fail">{formatQty(row.testFailQty)}</td>
+            <td><WeightYield result={row}/></td>
+          </tr>)}</tbody>
+          <tfoot><tr><th scope="row">Total</th>
+            <td data-label="Total Test">{formatQty(data.totalTest)}</td>
+            <td data-label="PASS">{formatQty(data.passQty)}</td>
+            <td data-label="Material Fail">{formatQty(data.failQty)}</td>
+            <td data-label="Test Fail">{formatQty(data.testFailQty)}</td>
+            <td><WeightYield result={data}/></td>
+          </tr></tfoot>
+        </table>
+      </div>
+    </>}
+  </dialog>
+}
+
+function YieldSummary({ processType, title, result, workOrder }) {
+  const [groupBy, setGroupBy] = useState(null)
   const [selectedPart, setSelectedPart] = useState(null)
   const available = result?.state === 'AVAILABLE'
   const yieldShare = available ? Math.min(Math.max(result.yieldPercent ?? 0, 0), 100) : 0
@@ -93,8 +167,16 @@ function YieldSummary({ title, result }) {
       <dl className="wo-yield-summary-metrics">{metrics.map(([label, count, kind]) => <div key={label}>
         <dt>{kind && <i className={`wo-yield-dot ${kind}`} aria-hidden="true"/>}{label}</dt>
         <dd>{formatQty(count)}{label !== 'Machines' && count != null && <small> pcs</small>}</dd>
-      </div>)}</dl>
+      </div>)}
+        {available && ['gav', 'ang'].map(field => <div className="weight-action" key={field}>
+          <dt>{field === 'ang' ? 'Angle Groups (Ang)' : 'Weight Groups (Gav)'}</dt>
+          <dd><button type="button" aria-haspopup="dialog" aria-label={title + (field === 'ang' ? ' yield by angle' : ' yield by weight group')} onClick={() => setGroupBy(field)}>
+            View yield <span aria-hidden="true">&rsaquo;</span>
+          </button></dd>
+        </div>)}
+      </dl>
     </div>
+    {groupBy && <GroupYieldDialog groupBy={groupBy} processType={processType} title={title} workOrder={workOrder} close={() => setGroupBy(null)}/>}
     <div className="wo-yield-times">
       <div><Icon name="clock" size={17}/><span>Started<strong>{formatDateTime(result?.startedAt)}</strong></span></div>
       <div><Icon name="clock" size={17}/><span>Latest output<strong>{formatDateTime(result?.latestOutputAt)}</strong></span></div>
@@ -284,7 +366,7 @@ export default function WorkOrderYield() {
         <span>Material Yield = (Σ Part Target − Σ Material Fail) ÷ Σ Part Target × 100</span>
       </div>
       <div className="wo-yield-summary-grid">
-        {processes.map(({ type, title }) => <YieldSummary key={type} title={title}
+        {processes.map(({ type, title }) => <YieldSummary key={type} processType={type} title={title}
           workOrder={data.workOrder} onSynced={reload}
           result={data.processes.find(process => process.processType === type)}/>)}
       </div>

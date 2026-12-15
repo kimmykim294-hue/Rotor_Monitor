@@ -10,11 +10,9 @@ public sealed class BalanceResultDetail
     public decimal? P2Phase { get; set; }
     public decimal? StMass { get; set; }
     public decimal? StPhase { get; set; }
-    public decimal? Vib1 { get; set; }
-    public decimal? VibP1 { get; set; }
-    public decimal? Vib2 { get; set; }
-    public decimal? VibP2 { get; set; }
     public decimal? RpmRef { get; set; }
     public decimal? RpmMax { get; set; }
     public decimal? RpmMin { get; set; }
+    public decimal? Gav { get; set; }
+    public decimal? Ang { get; set; }
 }

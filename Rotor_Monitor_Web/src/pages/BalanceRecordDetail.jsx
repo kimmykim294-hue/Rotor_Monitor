@@ -9,10 +9,7 @@ const Metric = ({ label, value, unit }) => <article className="balance-metric">
 </article>
 
 const measurementGroups = [
-  ['Vibration', [
-    ['Vibration 1', 'Vib1', ''], ['Vibration P1', 'Vib_p1', ''],
-    ['Vibration 2', 'Vib2', ''], ['Vibration P2', 'Vib_p2', ''],
-  ]],
+  ['Weight & Balancing Angle', [['Workpiece Weight (Gav)', 'Gav', ''], ['Balancing Angle (Ang)', 'Ang', '\u00b0']]],
   ['Speed Range', [
     ['RPM Reference', 'RPM_Ref', 'RPM'], ['RPM Maximum', 'RPM_Max', 'RPM'],
     ['RPM Minimum', 'RPM_Min', 'RPM'],
@@ -79,12 +76,29 @@ function BalanceRecordDetail({ eventId, system, goBack }) {
       ['Shift', record.production.shift], ['M/C ID', record.machine.machineId],
     ].map(([label, value, badge]) => <dl key={label} className={label === 'Part Name' ? 'summary-part-name' : label === 'Group / Station / Line' ? 'summary-location' : undefined}><dt>{label}{badge}</dt><dd>{value}</dd>{label === 'SN' && <small>Attempt {record.production.attemptNo}</small>}</dl>)}</section>
 
-    {isBalance&&<><div className="balance-section-title balance-section-featured"><div><span>01</span><h2>Balance Planes</h2></div><p>Mass and phase plotted by angular position · shared mass scale {numberText(maximumMass)}</p></div>
+    <div className="balance-section-title balance-section-featured"><div><span>01</span><h2>Balance Planes</h2></div><p>Mass and phase plotted by angular position · shared mass scale {numberText(maximumMass)}</p></div>
     <section className="balance-plane-grid">{planes.map(plane => <BalancePlane key={plane.code} {...plane} maximum={maximumMass}/>)}</section>
-    <div className="balance-section-title balance-secondary-title"><div><span>02</span><h2>Vibration & Speed</h2></div><p>Supporting machine measurements from the same cycle</p></div>
-    <section className="measurement-groups balance-supporting-groups">{measurementGroups.map(([group, fields]) => <div className="measurement-group" key={group}><h3>{group}</h3><div className="balance-metrics">{fields.map(([label, key, unit]) => <Metric key={key} label={label} value={measurement[key]} unit={unit}/>)}</div></div>)}</section></>}
+    <div className="balance-section-title balance-secondary-title"><div><span>02</span><h2>Measurements</h2></div></div>
+    <section className="measurement-groups" aria-label="Measurements">
+      {measurementGroups.map(([group, fields]) => (
+        <div className="measurement-group" key={group}>
+          <h3>{group}</h3>
+          <dl>
+            {fields.map(([label, key, unit]) => (
+              <div key={key}>
+                <dt>{label}</dt>
+                <dd>{measurement[key] == null
+                  ? <span className="measurement-missing">No data</span>
+                  : <>{measurement[key]}{unit && <small>{unit}</small>}</>}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      ))}
+    </section>
 
-    <div className="balance-section-title"><div><span>{isBalance ? '03' : '01'}</span><h2>Cycle & Machine Parameters</h2></div><p>Operating values captured during this production cycle</p></div>
+    <div className="balance-section-title"><div><span>03</span><h2>Cycle & Machine Parameters</h2></div><p>Operating values captured during this production cycle</p></div>
     <section className="balance-parameters"><Metric label="Cycle Time" value={record.balanceResult.cycleTimeSeconds} unit="sec"/></section>
     {isNonPass && <section className="failure-details" aria-label="Non-pass details">
       <article><span>Failure Code</span><strong>{failure.code || 'No code supplied'}</strong></article>

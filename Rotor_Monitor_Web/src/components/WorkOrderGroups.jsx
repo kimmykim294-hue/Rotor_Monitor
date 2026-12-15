@@ -8,8 +8,15 @@ export function WorkOrderGroups({ workOrder, machineStates, statusNow, openMachi
     {!workOrder?.historyReady && <p className="wo-group-note" role="status">Preparing historical group totals… Quantities may be incomplete.</p>}
     {groups.map((group, groupIndex) => {
       const machines = Array.isArray(group.machines) ? group.machines.filter(Boolean) : []
+      const destinations = group.mesGroups?.join(' / ')
       return <details className="wo-production-group" key={`${group.groupName || 'unknown'}-${groupIndex}`}>
-      <summary><span>{group.groupName || 'Group not provided'}<small>{machines.length} machines</small></span>
+      <summary>
+        <span className="wo-group-name">{destinations || group.groupName || 'No confirmed MES group'}
+          <small>
+            {destinations && <span className="wo-sent">MES sent</span>}
+            {machines.length} {machines.length === 1 ? 'machine' : 'machines'}
+          </small>
+        </span>
         <span className="wo-group-quantity">{machines.reduce((sum,machine)=>sum+Number(machine.passQty || 0),0).toLocaleString()}<small>Local PASS · pcs</small></span>
       </summary>
       <div className="wo-group-machines">{machines.map(machine => {

@@ -348,6 +348,7 @@ public sealed class ModelProfileService(
         if (!allowed.Contains(station)) throw new ModelProfileException("Station is no longer available.", 409);
         var part = await db.ProductionResultEvents.AsNoTracking().Include(x => x.WorkOrderRecord)
             .SingleAsync(x => x.Id == resultId, token);
+        part.PartName = await RotorPartLookup.EffectiveAsync(db, part, token);
         var kind = RotorPartRules.Classify(part.PartName);
         var twin = part.ProcessType == ProductionProcesses.ActiveBalance && kind is (RotorPartKind.Front or RotorPartKind.Rear);
         await using var tx = await db.Database.BeginTransactionAsync(token);
@@ -395,8 +396,8 @@ public sealed class ModelProfileService(
     {
         var available = await LineStationsAsync(id, token);
         var part = await db.ProductionResultEvents.AsNoTracking().Where(x => x.Id == id)
-            .Select(x => new { x.PartName, x.PartNo, x.LineName, x.ProcessType, x.WorkOrderRecord!.Model }).SingleAsync(token);
-        var side = RotorPartRules.Classify(part.PartName);
+            .Include(x => x.WorkOrderRecord).SingleAsync(token);
+        var side = RotorPartRules.Classify(await RotorPartLookup.EffectiveAsync(db, part, token));
         if (part.ProcessType == ProductionProcesses.ActiveBalance && side is (RotorPartKind.Front or RotorPartKind.Rear))
         {
             var split = available.Any(x => x.Group is "ROTOR_BALANCE_F" or "ROTOR_BALANCE_R");
@@ -404,7 +405,7 @@ public sealed class ModelProfileService(
             if (split) available = available.Where(x => x.Group == group).ToArray();
         }
         if (configuring) return available;
-        var routes = await db.ModelProfileRoutes.AsNoTracking().Where(x => x.ModelProfile!.ModelName == part.Model &&
+        var routes = await db.ModelProfileRoutes.AsNoTracking().Where(x => x.ModelProfile!.ModelName == part.WorkOrderRecord!.Model &&
             x.ModelProfile.ProcessType == part.ProcessType && x.ModelProfile.Status == "CONFIRMED" &&
             x.IsActive && x.LineName == part.LineName && x.PartNoCondition == part.PartNo && x.StationName != null)
             .Select(x => new MesTrialStation(x.LineName!, x.SectionName!,
@@ -490,13 +491,12 @@ public sealed class ModelProfileService(
             PartPlan(input.FrontPartNo, RotorPartKind.Front), PartPlan(input.RearPartNo, RotorPartKind.Rear), actor, token);
     }
 
-    public async Task<object> ReadRotorHistoryAsync(string workOrder, CancellationToken token)
+    internal async Task<RotorMonitor.Api.Contracts.MesTestDataRow[]> ReadTestHistoryAsync(
+        string workOrder, DateTimeOffset start, CancellationToken token)
     {
-        var wo = await db.WorkOrders.AsNoTracking().SingleOrDefaultAsync(x => x.WorkOrderNumber == workOrder, token)
-            ?? throw new ModelProfileException("WO was not found.", 404);
         var session = await sessions.GetLatestActiveAsync(token)
-            ?? throw new ModelProfileException("Connect to MES to read delivery history.", 409);
-        var start = wo.FirstResultAt ?? wo.CreatedAt;
+            ?? throw new ModelProfileException("Connect to MES to read delivery history.", 503);
+
         string PlantTime(DateTimeOffset at) => at.ToOffset(TimeSpan.FromHours(7)).ToString("yyyy-MM-dd HH:mm:ss",
             System.Globalization.CultureInfo.InvariantCulture);
         using var request = new HttpRequestMessage(HttpMethod.Post, "mes/get-test-data")
@@ -505,24 +505,100 @@ public sealed class ModelProfileService(
                 from = PlantTime(start.AddDays(-1)), to = PlantTime(timeProvider.GetUtcNow()), session = session.LoginResponse })
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.AccessToken);
-        using var response = await clients.CreateClient("MesData").SendAsync(request, token);
-        if (!response.IsSuccessStatusCode) throw new ModelProfileException($"MES history returned HTTP {(int)response.StatusCode}.", 502);
-        var envelope = await response.Content.ReadFromJsonAsync<RotorMonitor.Api.Contracts.MesTestDataEnvelope>(cancellationToken: token);
-        if (envelope?.Success != true || envelope.Data == null) throw new ModelProfileException("MES history could not be verified.", 502);
+        const string endpoint = "MES /mes/get-test-data";
+        try
+        {
+            using var response = await clients.CreateClient("MesData").SendAsync(request, token);
+            var status = $"{endpoint} HTTP {(int)response.StatusCode}";
+            JsonDocument document;
+            try { document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(token), cancellationToken: token); }
+            catch (JsonException) { throw new ModelProfileException($"{status}: empty or invalid JSON response.", 502); }
+            using var json = document;
+            var root = json.RootElement;
+            if (!response.IsSuccessStatusCode || root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("success", out var success) || success.ValueKind != JsonValueKind.True ||
+                !root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
+                throw new ModelProfileException($"{status}: {HistoryError(root)}", 502);
+            RotorMonitor.Api.Contracts.MesTestDataRow[] rows;
+            try { rows = data.Deserialize<RotorMonitor.Api.Contracts.MesTestDataRow[]>()!; }
+            catch (JsonException) { throw new ModelProfileException($"{status}: invalid history row format.", 502); }
+            if (rows.Any(row => row == null || string.IsNullOrWhiteSpace(row.WorkOrder)))
+                throw new ModelProfileException($"{status}: history contains a missing MO_NUMBER.", 502);
+            return rows.Where(row => string.Equals(row.WorkOrder?.Trim(), workOrder, StringComparison.OrdinalIgnoreCase)).ToArray();
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            throw new ModelProfileException($"{endpoint} timed out.", 504);
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new ModelProfileException($"{endpoint}: {ex.HttpRequestError}.", 502);
+        }
+    }
+
+    private static string HistoryError(JsonElement root)
+    {
+        // Do not expose raw responses, headers, session data or stack traces.
+        if (root.ValueKind == JsonValueKind.Object)
+            foreach (var key in new[] { "error", "message", "description", "detail", "title" })
+            {
+                if (!root.TryGetProperty(key, out var field)) continue;
+                if (field.ValueKind == JsonValueKind.Object) return HistoryError(field);
+                if (field.ValueKind != JsonValueKind.String) continue;
+                var message = field.GetString()?.Trim();
+                if (string.IsNullOrWhiteSpace(message)) continue;
+                if (System.Text.RegularExpressions.Regex.IsMatch(message,
+                    @"(?i)bearer|password|secret|cookie|session|token|authorization|api[_-]?key|eyJ|[A-Za-z0-9_+=/-]{40,}|[<>\r\n]"))
+                    return "Sensitive error details withheld.";
+                return message[..Math.Min(message.Length, 240)];
+            }
+        return "History request failed or response data is missing.";
+    }
+
+    private sealed record RotorCatalogPart(string? PartNo, string? PartName);
+
+    public sealed record RotorHistory(string? frontPart, string? rearPart, HashSet<string> front,
+        HashSet<string> rear, HashSet<string> unresolved, Dictionary<string,string> reasons)
+    {
+        public string? Blocker()
+        {
+            var conflicts = unresolved.Where(code => reasons[code] == "conflicting F/R evidence").ToArray();
+            return conflicts.Length == 0 ? null :
+                $"Shared Twin history contains conflicting F/R evidence. MES /mes/get-test-data: {conflicts.Length} conflicts. " +
+                string.Join("; ", conflicts.Take(5));
+        }
+    }
+
+    public async Task<RotorHistory> ReadRotorHistoryAsync(string workOrder, CancellationToken token)
+    {
+        var wo = await db.WorkOrders.AsNoTracking().SingleOrDefaultAsync(x => x.WorkOrderNumber == workOrder, token)
+            ?? throw new ModelProfileException("WO was not found.", 404);
+        var rows = await ReadTestHistoryAsync(workOrder, wo.FirstResultAt ?? wo.CreatedAt, token);
+        return await AnalyzeRotorHistoryAsync(wo, rows, token);
+    }
+
+    internal async Task<RotorHistory> AnalyzeRotorHistoryAsync(WorkOrder wo,
+        RotorMonitor.Api.Contracts.MesTestDataRow[] rows, CancellationToken token)
+    {
         var results = await db.ProductionResultEvents.AsNoTracking().Where(x => x.WorkOrderRefId == wo.Id &&
             x.ProcessType == ProductionProcesses.ActiveBalance).Select(x => new { x.SerialNumber, x.PartName, x.PartNo }).Distinct().ToListAsync(token);
+        // A part number can identify an older barcode when its local result was purged.
+        var catalog = await RotorPartLookup.LoadAsync(db, wo.Id, token);
+        string? Resolve(string? number, string? fallback) =>
+            catalog.TryGetValue(number?.Trim() ?? "", out var name) ? name : fallback;
+        var byPart = results.Select(x => new RotorCatalogPart(x.PartNo, Resolve(x.PartNo, x.PartName)))
+            .Concat(catalog.Select(x => new RotorCatalogPart(x.Key, x.Value))).Where(x => !string.IsNullOrWhiteSpace(x.PartNo))
+            .ToLookup(x => x.PartNo!.Trim(), x => RotorPartRules.Classify(x.PartName), StringComparer.OrdinalIgnoreCase);
         var byBarcode = results.ToLookup(x => x.SerialNumber.Trim(), StringComparer.OrdinalIgnoreCase);
         var front = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var rear = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var unresolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var planGroups = await db.Database.SqlQuery<string>($"""
-            SELECT DISTINCT r.group_name AS "Value" FROM mes_wo_route r JOIN mes_wo_plan p ON p.id=r.plan_id
-            WHERE p.work_order_id={wo.Id} AND p.process={ProductionProcessValueConverter.ToCode(ProductionProcesses.ActiveBalance)}
-            """).ToListAsync(token);
-        var balanceGroups = planGroups.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        balanceGroups.UnionWith(["ROTOR_BALANCE", "ROTOR_BALANCE_F", "ROTOR_BALANCE_R"]);
-        foreach (var row in envelope.Data.Where(x => string.Equals(x.WorkOrder?.Trim(), workOrder, StringComparison.OrdinalIgnoreCase) &&
-                     balanceGroups.Contains(x.GroupName?.Trim() ?? "")))
+        var balanceGroups = await ActiveGroupsAsync(ProductionProcesses.ActiveBalance, token);
+        // Retired balance groups can still consume historical quota. Never use this set for routing.
+        balanceGroups.UnionWith(["ROTOR_BALANCE", "ROTOR_BALANCE_F", "ROTOR_BALANCE_R", "BALANCING"]);
+        var reasons = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        var evidenceByBarcode = new Dictionary<string, HashSet<RotorPartKind>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in rows.Where(x => balanceGroups.Contains(x.GroupName?.Trim() ?? "")))
         {
             var code = row.SerialNumber?.Trim();
             if (string.IsNullOrWhiteSpace(code)) throw new ModelProfileException("Needs review: MES history contains a missing barcode.", 422);
@@ -532,22 +608,36 @@ public sealed class ModelProfileService(
                 "ROTOR_BALANCE_R" => RotorPartKind.Rear,
                 _ => RotorPartKind.Unknown
             };
-            var local = byBarcode[code].Select(x => RotorPartRules.Classify(x.PartName)).Distinct().ToArray();
-            if (side == RotorPartKind.Unknown && local.Length == 1) side = local[0];
+            var local = byBarcode[code].SelectMany(x => byPart[x.PartNo?.Trim() ?? ""]
+                .Append(RotorPartRules.Classify(Resolve(x.PartNo, x.PartName))));
+            var evidence = local.Append(side).Concat(byPart[row.PartNo?.Trim() ?? ""])
+                .Where(x => x is RotorPartKind.Front or RotorPartKind.Rear).Distinct().ToArray();
+            if (!evidenceByBarcode.TryGetValue(code, out var sides)) evidenceByBarcode[code] = sides = [];
+            sides.UnionWith(evidence);
+        }
+        foreach (var (code, sides) in evidenceByBarcode)
+        {
+            var side = sides.Count == 1 ? sides.Single() : RotorPartKind.Unknown;
             if (side == RotorPartKind.Front) front.Add(code);
             else if (side == RotorPartKind.Rear) rear.Add(code);
-            else unresolved.Add(code);
+            else
+            {
+                unresolved.Add(code);
+                reasons[code] = sides.Count > 1 ? "conflicting F/R evidence" :
+                    byBarcode.Contains(code) ? "local part and MES part cannot identify F/R" :
+                    "no local barcode match or usable MES part";
+            }
         }
         unresolved.UnionWith(front.Intersect(rear, StringComparer.OrdinalIgnoreCase).ToArray());
         front.ExceptWith(unresolved);
         rear.ExceptWith(unresolved);
         string? Part(RotorPartKind side)
         {
-            var parts = results.Where(x => RotorPartRules.Classify(x.PartName) == side).Select(x => x.PartNo)
+            var parts = results.Where(x => RotorPartRules.Classify(Resolve(x.PartNo, x.PartName)) == side).Select(x => x.PartNo)
                 .Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToArray();
             return parts.Length == 1 ? parts[0] : null;
         }
-        return new { frontPart = Part(RotorPartKind.Front), rearPart = Part(RotorPartKind.Rear), front, rear, unresolved };
+        return new(Part(RotorPartKind.Front), Part(RotorPartKind.Rear), front, rear, unresolved, reasons);
     }
 
     public sealed record DeliveryResponse(int? Status, string Body, bool CanRetry);
@@ -677,7 +767,7 @@ public sealed class ModelProfileService(
         var session = await sessions.GetLatestActiveAsync(token)
             ?? throw new ModelProfileException("MES login is required to send a result.", 409);
         var wo = result.WorkOrderRecord!;
-        var kind = RotorPartRules.Classify(result.PartName);
+        var kind = RotorPartRules.Classify(await RotorPartLookup.EffectiveAsync(db, result, token));
         var sharedTwin = (kind is RotorPartKind.Front or RotorPartKind.Rear) &&
             result.ProcessType == ProductionProcesses.ActiveBalance &&
             stations.Any(x => x.Group is not ("ROTOR_BALANCE_F" or "ROTOR_BALANCE_R"));
@@ -694,7 +784,7 @@ public sealed class ModelProfileService(
         }).ToArray();
         var balance = result.BalanceDetails;
         var testData = balance is null ? "" : FormattableString.Invariant(
-            $"P1_Mass:{balance.P1Mass};P1_Phase:{balance.P1Phase};P2_Mass:{balance.P2Mass};P2_Phase:{balance.P2Phase};ST_Mass:{balance.StMass};ST_Phase:{balance.StPhase};Vib1:{balance.Vib1};Vib_p1:{balance.VibP1};Vib2:{balance.Vib2};Vib_p2:{balance.VibP2};RPM:{balance.RpmRef};CycleTime:{result.CycleTimeSeconds}");
+            $"P1_Mass:{balance.P1Mass};P1_Phase:{balance.P1Phase};P2_Mass:{balance.P2Mass};P2_Phase:{balance.P2Phase};ST_Mass:{balance.StMass};ST_Phase:{balance.StPhase};RPM:{balance.RpmRef};CycleTime:{result.CycleTimeSeconds}");
         var endpoint = configuration["MesArchive:TrialSendUrl"]
             ?? "http://10.204.212.22:5207/api/mes/tdc/typed/no-route";
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
@@ -856,7 +946,7 @@ public sealed class ModelProfileService(
         route.SectionName = station.Section;
         route.StationName = station.Station;
         route.PartNoCondition = result.PartNo;
-        route.PartNameCondition = result.PartName;
+        route.PartNameCondition = await RotorPartLookup.EffectiveAsync(db, result, token);
         profile.Status = "CONFIRMED";
         profile.ConfirmedAt = now;
         profile.ConfirmedBy = "MES_HISTORY";

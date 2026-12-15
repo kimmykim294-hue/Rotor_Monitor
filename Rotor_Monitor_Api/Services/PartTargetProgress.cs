@@ -101,12 +101,13 @@ internal static class PartTargetProgress
             SELECT part_target_at_accept AS "TargetQty",part_pass_at_accept AS "PassQty"
             FROM production_result_events WHERE "Id"={entry.Id} AND part_pass_at_accept IS NOT NULL
             """).SingleOrDefaultAsync(token);
-        if (saved == null) return new(entry.EventId, true, true, entry.AttemptNo, entry.ReceivedAt);
+        var warnings = await RotorPartLookup.WarningsAsync(db, entry, token);
+        if (saved == null) return new(entry.EventId, true, true, entry.AttemptNo, entry.ReceivedAt, Warnings: warnings);
         var wo = await db.WorkOrders.Where(x => x.Id == entry.WorkOrderRefId)
             .Select(x => x.WorkOrderNumber).SingleAsync(token);
         return new(entry.EventId, true, true, entry.AttemptNo, entry.ReceivedAt,
             saved.TargetQty is int target && saved.PassQty >= target ? "PART_TARGET_REACHED" : "ACCEPTED",
-            wo, Normalize(entry.PartNo!), saved.PassQty, saved.TargetQty);
+            wo, Normalize(entry.PartNo!), saved.PassQty, saved.TargetQty, warnings);
     }
 
     private sealed record Receipt(int? TargetQty, int PassQty);

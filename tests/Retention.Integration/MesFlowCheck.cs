@@ -60,6 +60,30 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
         if (scenarioWo != null && path == "/mes/tdc/get-line-info")
             return Reply(HttpStatusCode.OK, JsonSerializer.Serialize(scenarioGroups.Select(group => new
                 { LINE_NAME = "STF_08", SECTION_NAME = "ROTOR", GROUP_NAME = group, STATION_NAME = group }).ToArray()));
+        if (scenarioWo == "HISTORY-ERROR" && path == "/mes/get-test-data")
+            return Reply(HttpStatusCode.BadGateway, """{"error":"History server unavailable","token":"DO_NOT_DISPLAY"}""");
+        if (scenarioWo == "HISTORY-TIMEOUT" && path == "/mes/get-test-data")
+            throw new TaskCanceledException();
+        if (scenarioWo == "HISTORY-ONLY" && path == "/mes/get-test-data")
+            return Reply(HttpStatusCode.OK, """
+                {"success":true,"data":[
+                {"MO_NUMBER":"HISTORY-ONLY","SERIAL_NUMBER":"HISTORY-ONLY-0","GROUP_NAME":"ROTOR1","LINE_NAME":"STF_08","STATION_NAME":"ROTOR1","RESULT":"PASS"},
+                {"MO_NUMBER":"HISTORY-ONLY","SERIAL_NUMBER":"HISTORY-ONLY-1","GROUP_NAME":"ROTOR1","LINE_NAME":"STF_08","STATION_NAME":"ROTOR1","RESULT":"FAIL"},
+                {"MO_NUMBER":"HISTORY-ONLY","SERIAL_NUMBER":"HISTORY-ONLY-2","GROUP_NAME":"OTHER","LINE_NAME":"STF_08","STATION_NAME":"OTHER","RESULT":"PASS"}]}
+                """);
+        if (scenarioWo == "BARCODE-CHECK" && path == "/mes/get-test-data")
+            return Reply(HttpStatusCode.OK, """
+                {"success":true,"data":[{"MO_NUMBER":"BARCODE-CHECK","SERIAL_NUMBER":"BARCODE-CHECK-0",
+                "GROUP_NAME":"ROTOR1","LINE_NAME":"STF_08","STATION_NAME":"ROTOR1","RESULT":"PASS"}]}
+                """);
+        if (scenarioWo == "TWIN-HISTORY" && path == "/mes/get-test-data")
+            return Reply(HttpStatusCode.OK, """
+                {"success":true,"data":[{"MO_NUMBER":"TWIN-HISTORY","SERIAL_NUMBER":"OLDER-F",
+                "GROUP_NAME":"ROTOR_BALANCE","PART_NO":"PART-F"},
+                {"MO_NUMBER":"TWIN-HISTORY","SERIAL_NUMBER":"OLDER-F","GROUP_NAME":"ROTOR_BALANCE"},
+                {"MO_NUMBER":"TWIN-HISTORY","SERIAL_NUMBER":"UNMATCHED","GROUP_NAME":"ROTOR_BALANCE"},
+                {"MO_NUMBER":"TWIN-HISTORY","SERIAL_NUMBER":"IGNORE","GROUP_NAME":"MAIN_ROTOR_FEED"}]}
+                """);
         if (scenarioWo != null && path == "/mes/get-test-data")
             return Reply(HttpStatusCode.OK, """{"success":true,"data":[]}""");
         if (path == "/workorder/workorders/recommend/3816968500M")
@@ -93,6 +117,8 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
         sends.Add($"{fields[0]}/{fields[5]}/{fields[6]}/{fields[8]}");
         if (scenarioWo != null)
         {
+            if (scenarioWo.StartsWith("TWIN-") && !scenarioGroups.Contains(fields[5]))
+                return Reply(HttpStatusCode.BadRequest, """{"error":"Group unavailable on this line"}""");
             if (timeoutOnSend) throw new TaskCanceledException("Simulated MES timeout");
             if (moUnavailable) return Reply(HttpStatusCode.BadRequest, """{"error":"FAIL:MO IS NOT INLINE OR CLOSED"}""");
             if (fields[5] != silentGroup) scenarioRecorded.Add(fields[5]);
@@ -267,7 +293,8 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
             before = fake.sends.Count;
             await Next(); await Next();
             if (!(await OrderStates("TWIN-SPLIT")).All(x => x == "SENT") ||
-                !fake.sends[before].Contains("/ROTOR_BALANCE_F/") || !fake.sends[before + 1].Contains("/ROTOR_BALANCE_R/"))
+                !fake.sends.Skip(before).Any(x => x.Contains("-F-0/ROTOR_BALANCE_F/")) ||
+                !fake.sends.Skip(before).Any(x => x.Contains("-R-0/ROTOR_BALANCE_R/")))
                 throw new Exception("Twin split routes must replace a saved shared route using the part side.");
             Console.WriteLine("PASS: old shared Twin profile automatically replaced by separate F/R destinations.");
 
@@ -276,7 +303,7 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
             before = fake.sends.Count;
             for (var index = 0; index < 5; index++) await Next();
             var shared = await OrderStates("TWIN-SHARED");
-            if (shared.Count(x => x == "SENT") != 4 || shared.Count(x => x == "NEEDS_REVIEW") != 1 || fake.sends.Count != before + 4)
+            if (shared.Count(x => x == "SENT") != 4 || shared.Count(x => x == "NEEDS_REVIEW") != 1 || fake.sends.Skip(before).Count(x => x.Contains("/ROTOR_BALANCE/")) != 4)
             {
                 var quota = await db.Database.SqlQuery<string>($"""
                     SELECT side||':'||state||':'||barcode AS "Value" FROM rotor_quota_piece WHERE wo={"TWIN-SHARED"} ORDER BY side,barcode
@@ -320,6 +347,24 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
             await Next();
             if (!(await OrderStates("MISSING-RETRY")).SequenceEqual(["SENT"]) || fake.sends.Count != before + 1)
                 throw new Exception("History recovery must preserve a single send.");
+
+            await Scenario("UNCONFIRMED", 2, 2, ["ROTOR1", "ROTOR2"], 1, "ROTOR1");
+            before = fake.sends.Count;
+            await Next();
+            await Next(true);
+            await Next(true);
+            if (!(await OrderStates("UNCONFIRMED")).SequenceEqual(["UNVERIFIED"]) || fake.sends.Count != before + 1)
+                throw new Exception("Repeated empty yield reads must stop without sending an acknowledged piece again.");
+            Console.WriteLine("PASS: bounded verification preserves the reservation without another send.");
+
+            await Scenario("BARCODE-CHECK", 2, 2, ["ROTOR1"], 1, "ROTOR1");
+            before = fake.sends.Count;
+            await Next();
+            await Next(true);
+            await Next(true);
+            if (!(await OrderStates("BARCODE-CHECK")).SequenceEqual(["SENT"]) || fake.sends.Count != before + 1)
+                throw new Exception("Matching test history must confirm the piece without resending.");
+            Console.WriteLine("PASS: exact MES barcode history resolves delayed yield.");
 
             const string retryWo = "RECOMMENDATION-RETRY";
             await Scenario(retryWo, 2, 2, ["ROTOR1"], 2);
@@ -434,6 +479,34 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
                 throw new Exception("Part target lookup, concurrency, duplicate receipt or independent part failed.");
             Console.WriteLine("PASS: pending first result, token-only planQty lookup once, concurrent last piece, duplicate receipt and independent parts.");
 
+            await Scenario("TWIN-HISTORY", 4, 4, ["ROTOR_BALANCE"], 0);
+            await Side("TWIN-HISTORY", "F", 1);
+            await db.Database.ExecuteSqlRawAsync("""
+                INSERT INTO part_catalogs(part_no,part_name,source,updated_at)
+                VALUES ('PART-F','ROTOR ASSY MODEL (F)','WO_DETAIL',now())
+                ON CONFLICT(part_no) DO UPDATE SET part_name=EXCLUDED.part_name,source='WO_DETAIL';
+                INSERT INTO work_order_part_targets(work_order_id,part_no,plan_qty,first_result_at,resolved_at,lookup_status)
+                SELECT "Id",'PART-F',4,now(),now(),2 FROM work_orders WHERE "WorkOrderNumber"='TWIN-HISTORY'
+                ON CONFLICT(work_order_id,part_no) DO UPDATE SET lookup_status=2, plan_qty=4,resolved_at=now();
+                """);
+            var mismatch = pass with { EventId = Guid.NewGuid(), Production = pass.Production with
+                { WorkOrder = "TWIN-HISTORY", SerialNumber = "OLDER-F", PartNo = "PART-F", PartName = "ROTOR ASSY MODEL (R)" } };
+            var receipt = await ingest.AcceptAsync(mismatch, default);
+            var replay = await ingest.AcceptAsync(mismatch, default);
+            if (!receipt.Accepted || receipt.Warnings is not [{ Code: "PART_NAME_MISMATCH", MesPartName: "ROTOR ASSY MODEL (F)" }] ||
+                !replay.Duplicate || replay.Warnings is not [{ Code: "PART_NAME_MISMATCH" }] ||
+                (await db.ProductionResultEvents.AsNoTracking().SingleAsync(x => x.EventId == mismatch.EventId)).PartName != mismatch.Production.PartName)
+                throw new Exception("Expected part warning, idempotent replay and original machine evidence.");
+            Console.WriteLine("PASS: part mismatch warning, original machine evidence and duplicate response.");
+            var rotorHistory = JsonSerializer.SerializeToElement(await profiles.ReadRotorHistoryAsync("TWIN-HISTORY", default));
+            if (rotorHistory.GetProperty("front").GetArrayLength() != 1 ||
+                rotorHistory.GetProperty("front")[0].GetString() != "OLDER-F" ||
+                rotorHistory.GetProperty("unresolved").GetArrayLength() != 1 ||
+                rotorHistory.GetProperty("unresolved")[0].GetString() != "UNMATCHED")
+                throw new Exception("Shared history must use verified part evidence and preserve ambiguous rows.");
+            Console.WriteLine("PASS: shared history by part and unresolved barcode preservation.");
+
+
             var migrator = Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions
                 .GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>(db);
             await migrator.MigrateAsync("20261205110000_AddWorkOrderPartTargets");
@@ -499,6 +572,145 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
                 throw new Exception("Editing a disabled profile must not reactivate it.");
             Console.WriteLine("PASS: catalog rename preserves issued WO routes and inactive profile edits remain inactive.");
 
+            await Scenario("RECHECK", 20, 20, ["ROTOR1"], 12);
+            await db.Database.ExecuteSqlRawAsync("""
+                UPDATE mes_delivery SET state=mes_delivery_state_code('NEEDS_REVIEW') WHERE wo='RECHECK';
+                UPDATE mes_delivery SET state=mes_delivery_state_code('UNVERIFIED') WHERE wo='BARCODE-CHECK';
+                UPDATE mes_wo_attempt SET state=mes_attempt_state_code('REJECTED')
+                WHERE result_id IN (SELECT result_id FROM mes_delivery WHERE wo='BARCODE-CHECK');
+                WITH extra AS (
+                    INSERT INTO mes_wo_route(plan_id,group_name,section,station,ordinal,rejected)
+                    SELECT r.plan_id,'ROTOR2','ROTOR','ROTOR2',10,true FROM mes_wo_route r
+                    JOIN mes_wo_attempt a ON a.route_id=r.id JOIN mes_delivery d ON d.result_id=a.result_id
+                    WHERE d.wo='BARCODE-CHECK' RETURNING id
+                )
+                INSERT INTO mes_wo_attempt(result_id,route_id,state,http_status)
+                SELECT d.result_id,extra.id,mes_attempt_state_code('REJECTED'),200
+                FROM mes_delivery d CROSS JOIN extra WHERE d.wo='BARCODE-CHECK';
+                """);
+            fake.scenarioWo = "BARCODE-CHECK";
+            before = fake.sends.Count;
+            var checker = new MesDeliveryRecheckService(db, profiles);
+            var pendingOrders = await MesDeliveryRecheckService.PendingOrdersAsync(db, default);
+            if (pendingOrders.Count(order => order == "RECHECK") != 1)
+                throw new Exception("Recheck must list each pending WO once across all pages.");
+            var failures = await db.Database.SqlQueryRaw<long>("SELECT result_id AS \"Value\" FROM mes_delivery WHERE wo='RECHECK'").ToArrayAsync();
+            async Task Toggle(long id, bool hidden)
+            {
+                var stamp = await db.Database.SqlQuery<DateTimeOffset>($"SELECT updated_at AS \"Value\" FROM mes_delivery WHERE result_id={id}").SingleAsync();
+                if (!await MesDeliveryRecheckService.SetHiddenAsync(db, id, stamp, hidden, hidden ? "alice" : "bob", default))
+                    throw new Exception("Failed to change shared MES visibility.");
+            }
+            foreach (var id in failures) await Toggle(id, true);
+            if ((await MesDeliveryRecheckService.PendingOrdersAsync(db, default)).Contains("RECHECK") ||
+                (await checker.RunAsync(default, "RECHECK")).Total != 0)
+                throw new Exception("Hidden orders must be excluded before reading MES history.");
+            foreach (var id in failures.Skip(1)) await Toggle(id, false);
+            var visibleOnly = await checker.RunAsync(default, "RECHECK");
+            if (visibleOnly.Total != 11 || visibleOnly.Queued != 11 ||
+                (await OrderStates("RECHECK")).Count(x => x == "NEEDS_REVIEW") != 1)
+                throw new Exception("A hidden item must remain untouched while siblings are checked.");
+            await Toggle(failures[0], false);
+            Console.WriteLine("PASS: shared Hide and Restore across users and partial WO recheck.");
+            var singleOrder = await checker.RunAsync(default, "RECHECK");
+            if (singleOrder.Total != 1 || singleOrder.Queued != 1 ||
+                !(await OrderStates("BARCODE-CHECK")).SequenceEqual(["UNVERIFIED"]))
+                throw new Exception("A scoped recheck must only process the selected WO.");
+            var summary = await checker.RunAsync(default);
+            if (summary.Confirmed != 1 || !(await OrderStates("BARCODE-CHECK")).SequenceEqual(["SENT"]) ||
+                (await OrderStates("RECHECK")).Count(x => x == "QUEUED") != 12 ||
+                !(await OrderStates("TIMEOUT")).Contains("UNVERIFIED") || fake.sends.Count != before)
+                throw new Exception($"Recheck must reconcile all pages and preserve uncertain attempts: {summary}");
+            var repeated = await checker.RunAsync(default);
+            if (repeated.Confirmed != 0 || repeated.Queued != 0 || fake.sends.Count != before)
+                throw new Exception("A repeated recheck must not duplicate deliveries.");
+            Console.WriteLine("PASS: recheck across pages, barcode confirmation, timeout protection and idempotency.");
+
+            await ingest.AcceptAsync(pass with { EventId = Guid.NewGuid(), Production = pass.Production with
+                { WorkOrder = "BARCODE-CHECK", SerialNumber = "BARCODE-CHECK-PEER" } }, default);
+            await db.Database.ExecuteSqlRawAsync("""
+                UPDATE mes_delivery SET state=mes_delivery_state_code('SENT'),
+                    destination=jsonb_build_object('Group','ROTOR1','Station','ROTOR1','Line','STF_08')
+                    WHERE result_id IN (SELECT result_id FROM mes_delivery_read WHERE barcode='BARCODE-CHECK-PEER');
+                UPDATE mes_delivery SET state=mes_delivery_state_code('NEEDS_REVIEW')
+                    WHERE result_id IN (SELECT result_id FROM mes_delivery_read WHERE barcode='BARCODE-CHECK-0');
+                UPDATE mes_wo_route r SET station='ROTOR105',verified=false,rejected=true
+                    FROM mes_wo_attempt a JOIN mes_delivery_read d ON d.result_id=a.result_id
+                    WHERE a.route_id=r.id AND d.barcode='BARCODE-CHECK-0' AND r.group_name='ROTOR1';
+                UPDATE mes_wo_attempt SET state=mes_attempt_state_code('REJECTED')
+                    WHERE result_id IN (SELECT result_id FROM mes_delivery_read WHERE barcode='BARCODE-CHECK-0');
+                """);
+            fake.scenarioWo = "BARCODE-CHECK";
+            if ((await checker.RunAsync(default, "BARCODE-CHECK")).Confirmed != 1 || fake.sends.Count != before)
+                throw new Exception("Corroborated MES group station must resolve an acknowledged legacy send.");
+
+            await Scenario("HISTORY-ONLY", 5, 5, ["ROTOR1"], 3);
+            await db.Database.ExecuteSqlRawAsync("""
+                UPDATE mes_delivery SET state=mes_delivery_state_code('QUEUED'),
+                    destination=jsonb_build_object('Group','ROTOR2','Station','ROTOR2','Line','STF_08','Section','ROTOR'),
+                    detail='Destination prepared. The first send for this WO/group will be checked against MES history.'
+                    WHERE wo='HISTORY-ONLY';
+                UPDATE mes_delivery SET state=mes_delivery_state_code('SENDING'), detail=NULL WHERE wo='HISTORY-ONLY';
+                UPDATE mes_delivery SET state=mes_delivery_state_code('NEEDS_REVIEW'),
+                    detail='No eligible destination remains in the saved delivery plan.' WHERE wo='HISTORY-ONLY';
+                """);
+            fake.scenarioWo = "HISTORY-ERROR";
+            var apiError = (await checker.RunAsync(default, "HISTORY-ONLY")).Errors.Single();
+            if (!apiError.Contains("HTTP 502") || !apiError.Contains("History server unavailable") || apiError.Contains("DO_NOT_DISPLAY"))
+                throw new Exception("Expected safe history API status and message.");
+            fake.scenarioWo = "HISTORY-TIMEOUT";
+            if ((await checker.RunAsync(default, "HISTORY-ONLY")).Skipped != 3)
+                throw new Exception("Timeout should preserve all records.");
+            await db.Database.ExecuteSqlRawAsync("UPDATE mes_delivery SET next_retry_at=now() WHERE wo='HISTORY-ONLY' AND next_retry_at IS NOT NULL");
+            fake.scenarioWo = "HISTORY-ONLY";
+            await checker.RetryDueAsync(default);
+            if (!(await OrderStates("HISTORY-ONLY")).SequenceEqual(["SENT","NEEDS_REVIEW","NEEDS_REVIEW"]) ||
+                fake.sends.Count != before)
+                throw new Exception("Only matching MES evidence should reconcile without sending.");
+            Console.WriteLine("PASS: history-only confirmation after timeout.");
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE mes_delivery SET state=mes_delivery_state_code('NEEDS_REVIEW'),next_retry_at=NULL,
+                    detail='Shared Twin history contains barcodes with an unknown F/R side. Verify the starting history before sending.'
+                WHERE result_id=(SELECT "Id" FROM production_result_events WHERE "EventId"={mismatch.EventId})
+                """);
+            await checker.ScheduleTwinChecksAsync(default);
+            fake.scenarioWo = "TWIN-HISTORY";
+            await checker.RetryDueAsync(default);
+            if (await checker.ScheduleTwinChecksAsync(default) != 0 || fake.sends.Count != before)
+                throw new Exception("Twin recheck must not repeatedly queue or send a barcode.");
+            await db.Database.ExecuteSqlRawAsync("""
+                UPDATE mes_delivery SET state=mes_delivery_state_code('NEEDS_REVIEW'),destination=NULL,
+                    detail='Shared Twin history contains barcodes with an unknown F/R side.'
+                WHERE result_id IN (SELECT result_id FROM mes_delivery_read WHERE barcode='TWIN-HISTORY-F-0')
+                """);
+            await db.Database.ExecuteSqlRawAsync("""
+                UPDATE mes_delivery SET state=mes_delivery_state_code('QUEUED'), detail='History checked. Waiting for hourly delivery.'
+                    WHERE result_id IN (SELECT result_id FROM mes_delivery_read WHERE barcode='TWIN-HISTORY-F-0');
+                UPDATE mes_delivery SET state=mes_delivery_state_code('SENDING'), detail=NULL
+                    WHERE result_id IN (SELECT result_id FROM mes_delivery_read WHERE barcode='TWIN-HISTORY-F-0');
+                UPDATE mes_delivery SET state=mes_delivery_state_code('UNVERIFIED'),
+                    detail='Delivery was interrupted. Check the recorded attempt before retrying.'
+                    WHERE result_id IN (SELECT result_id FROM mes_delivery_read WHERE barcode='TWIN-HISTORY-F-0');
+                """);
+            if (await checker.ScheduleTwinChecksAsync(default) != 1)
+                throw new Exception("Recover only interrupted Twin preparation without send intent.");
+            var blocked = await checker.RunAsync(default, "TWIN-HISTORY");
+            if (blocked.Queued != 0 || !blocked.Reasons.Any(x => x.Contains("UNMATCHED")) || fake.sends.Count != before)
+                throw new Exception("Shared Twin recheck must report the blocker and not requeue or resend.");
+            fake.scenarioWo = "HISTORY-ERROR";
+            var unavailable = await checker.RunAsync(default, "TWIN-HISTORY");
+            if (!unavailable.Errors.Any(x => x.Contains("HTTP 502")))
+                throw new Exception("The API failure must be visible during a Twin recheck.");
+            await db.Database.ExecuteSqlRawAsync("""
+                UPDATE mes_delivery SET next_retry_at=now() WHERE wo='TWIN-HISTORY' AND next_retry_at IS NOT NULL
+                """);
+            fake.scenarioWo = "HISTORY-RECOVERED";
+            await checker.RetryDueAsync(default);
+            if (!await db.Database.SqlQueryRaw<bool>("""
+                SELECT EXISTS(SELECT FROM mes_delivery_read WHERE barcode='TWIN-HISTORY-F-0' AND state='QUEUED') AS "Value"
+                """).SingleAsync() || fake.sends.Count != before)
+                throw new Exception("When the blocker clears, automatic recheck should queue without posting.");
+            Console.WriteLine("PASS: shared Twin preflight, safe API errors and automatic recovery.");
             const string sourceNumber = "REFERENCE-SOURCE";
             var referenceProfile = new ModelProfile { ModelName = "REFERENCE-PROFILE", SourceWorkOrder = sourceNumber };
             db.ModelProfiles.Add(referenceProfile);

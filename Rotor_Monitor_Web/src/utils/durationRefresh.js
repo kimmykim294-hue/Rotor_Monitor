@@ -29,6 +29,7 @@ export function startDurationRefresh({load, onData, onError, document, timers = 
   }
  }
  const visibility = () => {
+  if (document.visibilityState === 'visible' && controller) return
   clear()
   if (document.visibilityState !== 'visible') { ++round; controller?.abort(); controller = null }
   else run()

@@ -26,7 +26,7 @@ public sealed class DashboardQueryService(
     private static readonly HashSet<string> TrendParameters = new(StringComparer.OrdinalIgnoreCase)
     {
         "P1_mass", "P1_Phase", "P2_mass", "P2_Phase", "ST_mass", "ST_Phase",
-        "Vib1", "Vib_p1", "Vib2", "Vib_p2", "RPM_Ref", "RPM_Max", "RPM_Min"
+        "RPM_Ref", "RPM_Max", "RPM_Min", "Gav", "Ang"
     };
     private readonly TimeSpan _plantOffset = TimeZoneInfo
         .FindSystemTimeZoneById(timeOptions.Value.PlantTimeZoneId).BaseUtcOffset;
@@ -108,17 +108,18 @@ public sealed class DashboardQueryService(
             "P2_Phase" => source.Select(x => new ParameterTrendSample { ResultAt = x.ResultAt, Value = x.BalanceDetails!.P2Phase }),
             "ST_mass" => source.Select(x => new ParameterTrendSample { ResultAt = x.ResultAt, Value = x.BalanceDetails!.StMass }),
             "ST_Phase" => source.Select(x => new ParameterTrendSample { ResultAt = x.ResultAt, Value = x.BalanceDetails!.StPhase }),
-            "Vib1" => source.Select(x => new ParameterTrendSample { ResultAt = x.ResultAt, Value = x.BalanceDetails!.Vib1 }),
-            "Vib_p1" => source.Select(x => new ParameterTrendSample { ResultAt = x.ResultAt, Value = x.BalanceDetails!.VibP1 }),
-            "Vib2" => source.Select(x => new ParameterTrendSample { ResultAt = x.ResultAt, Value = x.BalanceDetails!.Vib2 }),
-            "Vib_p2" => source.Select(x => new ParameterTrendSample { ResultAt = x.ResultAt, Value = x.BalanceDetails!.VibP2 }),
             "RPM_Ref" => source.Select(x => new ParameterTrendSample { ResultAt = x.ResultAt, Value = x.BalanceDetails!.RpmRef }),
             "RPM_Max" => source.Select(x => new ParameterTrendSample { ResultAt = x.ResultAt, Value = x.BalanceDetails!.RpmMax }),
-            _ => source.Select(x => new ParameterTrendSample { ResultAt = x.ResultAt, Value = x.BalanceDetails!.RpmMin })
+            "RPM_Min" => source.Select(x => new ParameterTrendSample { ResultAt = x.ResultAt, Value = x.BalanceDetails!.RpmMin }),
+            "Gav" => source.Select(x => new ParameterTrendSample { ResultAt = x.ResultAt, Value = x.BalanceDetails!.Gav }),
+            "Ang" => source.Select(x => new ParameterTrendSample { ResultAt = x.ResultAt, Value = x.BalanceDetails!.Ang }),
+            _ => throw new ArgumentOutOfRangeException(nameof(parameters))
         };
         samples = samples.Where(x => x.Value != null);
         var bucket = parameters.Bucket.Trim().ToLowerInvariant();
-        var items = await samples.GroupBy(x => new
+        var circular = parameter is "Ang" or "P1_Phase" or "P2_Phase" or "ST_Phase";
+        const double radians = Math.PI / 180;
+        var aggregates = await samples.GroupBy(x => new
         {
             Year = x.ResultAt.AddHours(_plantOffset.TotalHours).Year,
             Month = x.ResultAt.AddHours(_plantOffset.TotalHours).Month,
@@ -131,14 +132,30 @@ public sealed class DashboardQueryService(
                 g.Key.Month,
                 g.Key.Day,
                 g.Key.Hour,
-                Average = g.Average(x => x.Value),
+                Average = circular ? null : g.Average(x => x.Value),
+                Sin = circular ? g.Average(x => Math.Sin((double)(x.Value!.Value % 360m) * radians)) : 0d,
+                Cos = circular ? g.Average(x => Math.Cos((double)(x.Value!.Value % 360m) * radians)) : 0d,
                 Minimum = g.Min(x => x.Value),
                 Maximum = g.Max(x => x.Value),
                 Samples = g.Count()
             })
             .OrderBy(x => x.Year).ThenBy(x => x.Month).ThenBy(x => x.Day).ThenBy(x => x.Hour)
             .ToListAsync(cancellationToken);
-        return new { parameter, bucket, period = new { from, to }, items };
+        var items = aggregates.Select(row => new
+        {
+            row.Year, row.Month, row.Day, row.Hour,
+            Average = circular ? CircularMean(row.Sin, row.Cos) : row.Average,
+            row.Minimum, row.Maximum, row.Samples
+        }).ToArray();
+        return new { parameter, bucket, circular, period = new { from, to }, items };
+    }
+
+    private static decimal? CircularMean(double sin, double cos)
+    {
+        // Opposing directions can cancel to within floating-point noise.
+        if (sin * sin + cos * cos < 1e-24) return null;
+        var degrees = Math.Atan2(sin, cos) * 180 / Math.PI;
+        return Math.Round((decimal)degrees + 360m, 6) % 360m;
     }
 
     public async Task<object> GetOverviewAsync(CancellationToken cancellationToken, int days = 1,

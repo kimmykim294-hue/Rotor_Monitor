@@ -108,6 +108,9 @@ public static class WorkOrderEndpoints
         group.MapGet("/work-orders/{workOrder}/yield", GetYieldAsync)
             .RequireRateLimiting("dashboard")
             .WithTags("Work Orders").WithSummary("Get serial-based yield by production process");
+        group.MapGet("/work-orders/{workOrder}/weight-distribution", GetWeightDistributionAsync)
+            .RequireRateLimiting("dashboard")
+            .WithTags("Work Orders").WithSummary("Yield counts by Gav or Ang for the latest result per serial");
         group.MapGet("/work-orders/{workOrder}/results", GetResultsAsync)
             .WithTags("Work Orders").WithSummary("Get paged result history for a WO");
         return group;
@@ -132,6 +135,75 @@ public static class WorkOrderEndpoints
                    (at = new DateTimeOffset(ticks, TimeSpan.Zero)) != default;
         }
         catch { return false; }
+    }
+
+    private static IQueryable<SerialLatestResult> LatestForYield(
+        RotorMonitorDbContext db, long orderId, string processType, bool singleOperation)
+    {
+        // Attempt numbers are operation-specific. Compare timestamps across
+        // the latest results of each operation, breaking ties by event ID.
+        var latest = db.SerialLatestResults.AsNoTracking()
+            .Where(x => x.WorkOrderRefId == orderId && x.ProcessType == processType);
+        return singleOperation ? latest : latest.Where(x => !latest.Any(other =>
+                other.SerialNumber == x.SerialNumber &&
+                (other.ProductionResultEvent.ResultAt > x.ProductionResultEvent.ResultAt || (other.ProductionResultEvent.ResultAt == x.ProductionResultEvent.ResultAt &&
+                    other.ProductionResultEventId > x.ProductionResultEventId))));
+    }
+
+    private static async Task<IResult> GetWeightDistributionAsync(
+        string workOrder, string? processType, string? groupBy, RotorMonitorDbContext db, CancellationToken token)
+    {
+        var byAngle = string.Equals(groupBy, "ang", StringComparison.OrdinalIgnoreCase);
+        if (groupBy != null && !byAngle && !string.Equals(groupBy, "gav", StringComparison.OrdinalIgnoreCase))
+            return Results.BadRequest(new { error = "groupBy must be gav or ang." });
+        processType = ProductionProcesses.Normalize(processType);
+        if (!ProductionProcesses.All.Contains(processType))
+            return Results.BadRequest(new { error = "Unsupported process." });
+        await using var snapshot = await db.Database.BeginTransactionAsync(
+            System.Data.IsolationLevel.RepeatableRead, token);
+        var orderId = await db.WorkOrders.Where(x => x.WorkOrderNumber == workOrder)
+            .Select(x => (long?)x.Id).SingleOrDefaultAsync(token);
+        if (orderId is null) return Results.NotFound();
+
+        var summaries = await db.WorkOrderProcessSummaries
+            .Where(x => x.WorkOrderRefId == orderId.Value && x.ProcessType == processType &&
+                (x.CurrentPassQty > 0 || x.CurrentFailQty > 0 || x.CurrentTestFailQty > 0))
+            .Select(x => new { x.Status, x.DetailRetentionStartedAt, x.DetailRetentionCompletedAt })
+            .ToListAsync(token);
+        // Never present a partial distribution during batched retention.
+        if (summaries.Any(x => x.Status == "ARCHIVED" || x.DetailRetentionStartedAt != null ||
+            x.DetailRetentionCompletedAt != null))
+            return Results.Ok(new { workOrder, processType, groupBy = byAngle ? "ang" : "gav", state = "ARCHIVED_SERIAL_HISTORY" });
+
+        var latest = LatestForYield(db, orderId.Value, processType, summaries.Count == 1);
+        var rows = from pointer in latest
+                   join result in db.ProductionResultEvents on pointer.ProductionResultEventId equals result.Id
+                   where result.WorkOrderRefId == orderId.Value && result.ProcessType == processType
+                   select new { result.Result, Value = byAngle ? result.BalanceDetails!.Ang : result.BalanceDetails!.Gav };
+        var counts = await rows.GroupBy(x => x.Value)
+            .Select(g => new
+            {
+                Value = g.Key,
+                TotalTest = g.Count(),
+                PassQty = g.Sum(x => x.Result == "PASS" ? 1 : 0),
+                FailQty = g.Sum(x => x.Result == "FAIL" ? 1 : 0),
+                TestFailQty = g.Sum(x => x.Result == "NG" ? 1 : 0)
+            }).ToListAsync(token);
+        var totalTest = counts.Sum(x => x.TotalTest);
+        var groups = counts.OrderBy(x => x.Value == null).ThenBy(x => x.Value)
+            .Select(x => byAngle
+                ? (object)new { ang = x.Value, x.TotalTest, x.PassQty, x.FailQty, x.TestFailQty }
+                : new { gav = x.Value, x.TotalTest, x.PassQty, x.FailQty, x.TestFailQty,
+                    distribution = Math.Round(100m * x.TotalTest / totalTest, 2) })
+            .ToArray();
+        var groupCount = counts.Count(x => x.Value.HasValue);
+        return Results.Ok(new
+        {
+            workOrder, processType, state = totalTest == 0 ? "NO_DATA" : "AVAILABLE",
+            groupBy = byAngle ? "ang" : "gav", groupCount, weightGroupCount = byAngle ? (int?)null : groupCount, totalTest,
+            passQty = counts.Sum(x => x.PassQty), failQty = counts.Sum(x => x.FailQty),
+            testFailQty = counts.Sum(x => x.TestFailQty), groups
+        });
     }
 
     private static async Task<IResult> GetYieldAsync(
@@ -178,14 +250,7 @@ public static class WorkOrderEndpoints
             }
             else
             {
-                // Attempt numbers are operation-specific. Compare timestamps across
-                // the latest results of each operation, breaking ties by event ID.
-                var latest = db.SerialLatestResults.AsNoTracking()
-                    .Where(x => x.WorkOrderRefId == order.Id && x.ProcessType == processType);
-                var selected = operations.Length == 1 ? latest : latest.Where(x => !latest.Any(other =>
-                        other.SerialNumber == x.SerialNumber &&
-                        (other.ProductionResultEvent.ResultAt > x.ProductionResultEvent.ResultAt || (other.ProductionResultEvent.ResultAt == x.ProductionResultEvent.ResultAt &&
-                            other.ProductionResultEventId > x.ProductionResultEventId))));
+                var selected = LatestForYield(db, order.Id, processType, operations.Length == 1);
                 // Join scalar result columns explicitly before grouping. Navigation
                 // aggregates otherwise become repeated correlated SQL subqueries.
                 var resultRows = from pointer in selected

@@ -16,21 +16,26 @@ public sealed class MesDeliveryWorker(IServiceScopeFactory scopes, IOptions<JobC
         static DateTimeOffset HourStart(DateTimeOffset utc) =>
             new(utc.Year, utc.Month, utc.Day, utc.Hour, 0, 0, TimeSpan.Zero);
 
-        // Pick up deliveries already due at the hour when the worker starts or restarts.
-        var nextDelivery = HourStart(DateTimeOffset.UtcNow);
+        var nextTwinCheck = DateTimeOffset.MinValue;
         while (!token.IsCancellationRequested)
         {
             try
             {
                 await monitor.StartedAsync(Job, _instance, token);
-                var boundary = DateTimeOffset.UtcNow.AddSeconds(-30);
-                var processed = await DrainAsync(boundary, true, token);
-                if (DateTimeOffset.UtcNow >= nextDelivery)
+                var now = DateTimeOffset.UtcNow;
+                // Repeat bounded batches until every queue entry due at the hour is drained.
+                var processed = await DrainAsync(now.AddSeconds(-30), true, token);
+                processed += await DrainAsync(HourStart(now), false, token);
+                using var scope = scopes.CreateScope();
+                var recheck = new MesDeliveryRecheckService(
+                    scope.ServiceProvider.GetRequiredService<RotorMonitorDbContext>(),
+                    scope.ServiceProvider.GetRequiredService<ModelProfileService>());
+                if (now >= nextTwinCheck)
                 {
-                    boundary = nextDelivery;
-                    processed += await DrainAsync(boundary, false, token);
-                    nextDelivery = HourStart(DateTimeOffset.UtcNow).AddHours(1);
+                    await recheck.ScheduleTwinChecksAsync(token);
+                    nextTwinCheck = now.AddMinutes(5);
                 }
+                await recheck.RetryDueAsync(token);
                 await monitor.SucceededAsync(Job, _instance, processed, token);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
@@ -77,7 +82,7 @@ public sealed class MesDeliveryWorker(IServiceScopeFactory scopes, IOptions<JobC
                 ((state=mes_delivery_state_code('QUEUED') AND NOT {prepareOnly}) OR
                   (state=mes_delivery_state_code('NEEDS_REVIEW') AND (detail LIKE {missingRecommendation} OR detail LIKE {unusableRecommendation} OR detail={legacyMissingGroup})) OR
                   state IN (mes_delivery_state_code('WAITING_PROFILE'),mes_delivery_state_code('VERIFYING_GROUP'),mes_delivery_state_code('SENT_PENDING_PROFILE'),mes_delivery_state_code('SENDING'),mes_delivery_state_code('GROUP_NOT_FOUND'),mes_delivery_state_code('SEND_FAILED')))
-            ORDER BY received_at,result_id LIMIT 64
+            ORDER BY (state=mes_delivery_state_code('VERIFYING_GROUP')) DESC, received_at,result_id LIMIT 64
             """).ToArrayAsync(token);
         // Session locks survive our short transactions, but are released on process
         // failure. One WO/process serializes both F/R quota and first-group discovery.
@@ -93,7 +98,7 @@ public sealed class MesDeliveryWorker(IServiceScopeFactory scopes, IOptions<JobC
                 {
                     var changed = await db.Database.ExecuteSqlInterpolatedAsync($"""
                         UPDATE mes_delivery SET state=mes_delivery_state_code('SENDING'),detail=NULL,attempts=attempts+1,updated_at=now()
-                        WHERE result_id={candidate.Id} AND updated_at < {boundary} AND
+                        WHERE result_id={candidate.Id} AND state=mes_delivery_state_code({candidate.State}) AND updated_at < {boundary} AND
                             (next_retry_at IS NULL OR next_retry_at <= now()) AND
                             EXISTS(SELECT 1 FROM production_result_events e WHERE e."Id"=mes_delivery.result_id) AND
                             ((state=mes_delivery_state_code('QUEUED') AND NOT {prepareOnly}) OR
@@ -122,13 +127,33 @@ public sealed class MesDeliveryWorker(IServiceScopeFactory scopes, IOptions<JobC
                             SELECT EXISTS(SELECT 1 FROM mes_wo_attempt WHERE result_id={candidate.Id}
                                 AND state IN (mes_attempt_state_code('VERIFYING'),mes_attempt_state_code('ACCEPTED'))) AS "Value"
                             """).SingleAsync(CancellationToken.None);
-                        outcome = new(candidate.State == "SENT_PENDING_PROFILE" ? "SENT_PENDING_PROFILE" : pending ? "VERIFYING_GROUP" : ex.StatusCode >= 500 || ex.Message.Contains("login", StringComparison.OrdinalIgnoreCase)
+                        outcome = new(candidate.State == "SENT_PENDING_PROFILE" ? "SENT_PENDING_PROFILE" : pending ? "VERIFYING_GROUP" : ex.StatusCode >= 500 || ex.StatusCode is 401 or 403 || ex.Message.Contains("login", StringComparison.OrdinalIgnoreCase)
                             ? "WAITING_PROFILE" : "NEEDS_REVIEW", ex.Message);
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested && candidate.State == "QUEUED")
+                    {
+                        // The plan writes its intent before the HTTP request. Restore only unclaimed work.
+                        var restored = await db.Database.ExecuteSqlInterpolatedAsync($"""
+                            UPDATE mes_delivery d SET state=mes_delivery_state_code('QUEUED'),
+                                detail='Worker stopped before sending. Waiting for hourly delivery.',
+                                updated_at=now(),next_retry_at=NULL
+                            WHERE result_id={candidate.Id} AND state=mes_delivery_state_code('SENDING')
+                              AND NOT EXISTS (SELECT FROM mes_wo_attempt a WHERE a.result_id=d.result_id)
+                            """, CancellationToken.None);
+                        if (restored == 1) return false;
+                        outcome = new("UNVERIFIED", "Worker stopped with a recorded delivery attempt. Verify MES history before retrying.");
                     }
                     catch (Exception ex)
                     {
                         logger.LogError(ex, "MES delivery failed for result {ResultId}", candidate.Id);
-                        outcome = new("UNVERIFIED", "Delivery was interrupted. Check the recorded attempt before retrying.");
+                        var reason = ex switch
+                        {
+                            OperationCanceledException => "Request canceled or timed out",
+                            Npgsql.PostgresException sql => $"Database error {sql.SqlState}",
+                            HttpRequestException http => $"HTTP request failed ({http.HttpRequestError})",
+                            _ => ex.GetType().Name
+                        };
+                        outcome = new("UNVERIFIED", $"Delivery interrupted: {reason}. Check MES history before retrying. Result ID {candidate.Id}.");
                     }
                     // Verification/group discovery is a state machine, not a failure retry:
                     // it must advance to the next candidate immediately. Backoff is reserved

@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using RotorMonitor.Api.Data;
 using RotorMonitor.Api.Options;
+using RotorMonitor.Api.Services;
 
 namespace RotorMonitor.Api.Endpoints;
 
@@ -11,8 +12,19 @@ public static class SystemJobEndpoints
     {
         endpoints.MapGet("/system/jobs", GetAsync).WithTags("System")
             .WithSummary("Background-job heartbeat, failures and queue backlog");
+        endpoints.MapGet("/system/mes-delivery-queue", GetMesDeliveryQueueAsync).WithTags("System")
+            .WithSummary("Pending MES deliveries, oldest received first");
         endpoints.MapGet("/system/mes-delivery-failures", GetMesDeliveryFailuresAsync).WithTags("System")
             .WithSummary("Paginated MES deliveries requiring operator attention");
+        endpoints.MapPut("/system/mes-delivery-failures/{resultId:long}/visibility", SetVisibilityAsync)
+            .RequireAuthorization().WithTags("System").WithSummary("Hide or restore one MES failure for all users");
+        endpoints.MapGet("/system/mes-delivery-failures/orders", MesDeliveryRecheckService.PendingOrdersAsync)
+            .RequireAuthorization().WithTags("System");
+        endpoints.MapPost("/system/mes-delivery-failures/recheck", async (RotorMonitorDbContext db,
+            ModelProfileService profiles, string? workOrder, CancellationToken token) =>
+            Results.Ok(await new MesDeliveryRecheckService(db, profiles).RunAsync(token, workOrder)))
+            .WithRequestTimeout("batch")
+            .RequireAuthorization().WithTags("System").WithSummary("Reconcile failed deliveries against MES barcode history");
         endpoints.MapGet("/system/production-data-incomplete", GetIncompleteProductionDataAsync).WithTags("System")
             .WithSummary("Produced work orders with incomplete part or target data");
         endpoints.MapGet("/system/planning-preparation", GetPlanningPreparationAsync).WithTags("System")
@@ -56,19 +68,29 @@ public static class SystemJobEndpoints
         var jobs = allJobs.Skip((workerPage - 1) * workerSize).Take(workerSize).ToArray();
         var queues = await db.Database.SqlQuery<QueueRow>($"""
             SELECT 'MES_DELIVERY'::text AS "QueueName",count(*)::bigint AS "PendingCount",min(received_at) AS "OldestAt"
-            FROM mes_delivery WHERE state IN (1,2,3,4,7)
+            FROM mes_delivery WHERE state=ANY({PendingStates})
             UNION ALL
             SELECT 'MES_DELIVERY_FAILED',count(*)::bigint,min(updated_at)
-            FROM mes_delivery WHERE state IN (5,6,10,11)
+            FROM mes_delivery d WHERE state IN (5,6,10,11)
+                AND NOT EXISTS (SELECT FROM mes_failure_visibility h WHERE h.result_id=d.result_id AND h.restored_at IS NULL)
             UNION ALL
-            SELECT 'PLANNING_ACTIVE',count(*)::bigint,min("DpsStartDate")
-            FROM planning_schedules WHERE "PreparationStatus" IN ('WAITING_TARGET','PARTS_READY','DISCOVERED','PREPARING')
-            UNION ALL
-            SELECT 'PLANNING_RETRY',count(*)::bigint,min("DpsStartDate")
-            FROM planning_schedules WHERE "PreparationStatus"='RETRY_PENDING'
-            UNION ALL
-            SELECT 'PLANNING_ATTENTION',count(*)::bigint,min("DpsStartDate")
-            FROM planning_schedules WHERE "PreparationStatus" IN ('AUTH_REQUIRED','NEEDS_REVIEW','WORK_NOT_OPENED')
+            SELECT queues.name, queues.pending, queues.oldest
+            FROM (
+                SELECT count(*) FILTER (WHERE "PreparationStatus" IN ('WAITING_TARGET','PARTS_READY','DISCOVERED','PREPARING')) AS active_count,
+                    min("DpsStartDate") FILTER (WHERE "PreparationStatus" IN ('WAITING_TARGET','PARTS_READY','DISCOVERED','PREPARING')) AS active_at,
+                    count(*) FILTER (WHERE "PreparationStatus"='RETRY_PENDING') AS retry_count,
+                    min("DpsStartDate") FILTER (WHERE "PreparationStatus"='RETRY_PENDING') AS retry_at,
+                    count(*) FILTER (WHERE "PreparationStatus" IN ('AUTH_REQUIRED','NEEDS_REVIEW','WORK_NOT_OPENED')) AS attention_count,
+                    min("DpsStartDate") FILTER (WHERE "PreparationStatus" IN ('AUTH_REQUIRED','NEEDS_REVIEW','WORK_NOT_OPENED')) AS attention_at
+                FROM planning_schedules
+                WHERE "PreparationStatus" IN ('WAITING_TARGET','PARTS_READY','DISCOVERED','PREPARING',
+                    'RETRY_PENDING','AUTH_REQUIRED','NEEDS_REVIEW','WORK_NOT_OPENED')
+            ) totals
+            CROSS JOIN LATERAL (VALUES
+                ('PLANNING_ACTIVE', active_count, active_at),
+                ('PLANNING_RETRY', retry_count, retry_at),
+                ('PLANNING_ATTENTION', attention_count, attention_at)
+            ) AS queues(name, pending, oldest)
             UNION ALL
             SELECT 'PRODUCTION_DATA_INCOMPLETE',count(*)::bigint,min(w."FirstResultAt")
             FROM work_orders w WHERE w."FirstResultAt" IS NOT NULL
@@ -98,20 +120,63 @@ public static class SystemJobEndpoints
             planningPagination = Page(runPage, runSize, planningTotal, planningTotalPages) });
     }
 
-    private static async Task<IResult> GetMesDeliveryFailuresAsync(RotorMonitorDbContext db,
+    private static readonly short[] PendingStates = [1, 2, 3, 4, 7];
+
+    private static async Task<IResult> GetMesDeliveryQueueAsync(RotorMonitorDbContext db,
         int? page, int? pageSize, CancellationToken token)
+    {
+        var requested = page ?? 1;
+        var size = pageSize ?? 10;
+        if (requested < 1 || size is < 1 or > 100)
+            return Results.BadRequest(new { error = "Page must be at least 1 and page size must be between 1 and 100." });
+        var total = await db.Database.SqlQuery<int>($"""
+            SELECT count(*)::integer AS "Value" FROM mes_delivery WHERE state=ANY({PendingStates})
+            """).SingleAsync(token);
+        var pages = (int)Math.Ceiling(total / (double)size);
+        var current = Math.Min(requested, Math.Max(1, pages));
+        var items = await db.Database.SqlQuery<MesDeliveryRow>($"""
+            SELECT r.result_id AS "ResultId",r.wo AS "WorkOrder",r.process AS "Process",r.barcode AS "SerialNumber",
+                r.part AS "PartNo",r.result AS "Result",r.state AS "State",r.attempts AS "Attempts",
+                r.detail AS "Detail",r.received_at AS "ReceivedAt",r.updated_at AS "UpdatedAt"
+            FROM (SELECT result_id FROM mes_delivery WHERE state=ANY({PendingStates})
+                ORDER BY received_at,result_id OFFSET {(current - 1) * size} LIMIT {size}) pending
+            JOIN mes_delivery_read r USING(result_id)
+            ORDER BY r.received_at,r.result_id
+            """).ToArrayAsync(token);
+        return Results.Ok(new { items, pagination = Page(current,size,total,pages) });
+    }
+
+    public sealed record VisibilityRequest(bool? Hidden, DateTimeOffset UpdatedAt);
+
+    private static async Task<IResult> SetVisibilityAsync(long resultId, VisibilityRequest request,
+        HttpContext context, RotorMonitorDbContext db, CancellationToken token)
+    {
+        if (request.Hidden is not bool hidden || request.UpdatedAt == default || resultId <= 0)
+            return Results.BadRequest(new { error = "A valid failure, updatedAt and hidden flag are required." });
+        var actor = context.User.Identity?.Name ?? context.User.FindFirst("sub")?.Value
+            ?? context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        if (string.IsNullOrWhiteSpace(actor)) return Results.Forbid();
+        return await MesDeliveryRecheckService.SetHiddenAsync(db, resultId, request.UpdatedAt, hidden, actor, token)
+            ? Results.Ok(new { resultId, hidden })
+            : Results.Conflict(new { error = "This delivery changed or is being processed. Refresh and try again." });
+    }
+
+    private static async Task<IResult> GetMesDeliveryFailuresAsync(RotorMonitorDbContext db, int? page, int? pageSize,
+        CancellationToken token, bool hiddenView = false)
     {
         var currentPage = page ?? 1; var size = pageSize ?? 10;
         if (currentPage < 1 || size is < 1 or > 100)
             return Results.BadRequest(new { error = "Page must be at least 1 and page size must be between 1 and 100." });
         var total = await db.Database.SqlQuery<int>($"""
-            SELECT count(*)::integer AS "Value" FROM mes_delivery WHERE state IN (5,6,10,11)
+            SELECT count(*)::integer AS "Value" FROM mes_delivery d WHERE state IN (5,6,10,11)
+              AND EXISTS (SELECT FROM mes_failure_visibility h WHERE h.result_id=d.result_id AND h.restored_at IS NULL) = {hiddenView}
             """).SingleAsync(token);
-        var items = await db.Database.SqlQuery<MesDeliveryFailureRow>($"""
+        var items = await db.Database.SqlQuery<MesDeliveryRow>($"""
             SELECT result_id AS "ResultId",wo AS "WorkOrder",process AS "Process",barcode AS "SerialNumber",
                 part AS "PartNo",result AS "Result",state AS "State",attempts AS "Attempts",
                 detail AS "Detail",received_at AS "ReceivedAt",updated_at AS "UpdatedAt"
-            FROM mes_delivery_read WHERE state IN ('GROUP_NOT_FOUND','SEND_FAILED','NEEDS_REVIEW','UNVERIFIED')
+            FROM mes_delivery_read d WHERE state IN ('GROUP_NOT_FOUND','SEND_FAILED','NEEDS_REVIEW','UNVERIFIED')
+              AND EXISTS (SELECT FROM mes_failure_visibility h WHERE h.result_id=d.result_id AND h.restored_at IS NULL) = {hiddenView}
             ORDER BY updated_at DESC,result_id DESC OFFSET {(currentPage - 1) * size} LIMIT {size}
             """).ToArrayAsync(token);
         var totalPages = total == 0 ? 0 : (int)Math.Ceiling(total / (double)size);
@@ -237,7 +302,7 @@ public static class SystemJobEndpoints
     private sealed record QueueRow(string QueueName, long PendingCount, DateTimeOffset? OldestAt);
     private sealed record PlanningRunRow(string Type, string Status, DateTimeOffset StartedAt,
         DateTimeOffset? CompletedAt, int ScheduleCount, int PreparedCount, string? Error);
-    private sealed record MesDeliveryFailureRow(long ResultId,string WorkOrder,string Process,string SerialNumber,
+    private sealed record MesDeliveryRow(long ResultId,string WorkOrder,string Process,string SerialNumber,
         string PartNo,string Result,string State,int Attempts,string? Detail,DateTimeOffset ReceivedAt,DateTimeOffset UpdatedAt);
     private sealed record IncompleteProductionRow(long WorkOrderId,string WorkOrder,string Model,
         DateTimeOffset FirstResultAt,DateTimeOffset? LastResultAt,bool MissingWoTarget,bool MissingPartNo,

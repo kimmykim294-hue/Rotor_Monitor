@@ -39,15 +39,16 @@ public sealed record MeasurementsPayload(
     [property: JsonPropertyName("P2_Phase")] decimal? P2Phase,
     [property: JsonPropertyName("ST_mass")] decimal? StMass,
     [property: JsonPropertyName("ST_Phase")] decimal? StPhase,
-    [property: JsonPropertyName("Vib1")] decimal? Vib1,
-    [property: JsonPropertyName("Vib_p1")] decimal? VibP1,
-    [property: JsonPropertyName("Vib2")] decimal? Vib2,
-    [property: JsonPropertyName("Vib_p2")] decimal? VibP2,
     [property: JsonPropertyName("RPM_Ref")] decimal? RpmRef,
     [property: JsonPropertyName("RPM_Max")] decimal? RpmMax,
-    [property: JsonPropertyName("RPM_Min")] decimal? RpmMin);
+    [property: JsonPropertyName("RPM_Min")] decimal? RpmMin,
+    [property: JsonPropertyName("Gav")] decimal? Gav = null,
+    [property: JsonPropertyName("Ang")] decimal? Ang = null);
 
 public sealed record FailurePayload(string? Code, string? Message, string? FailedStep);
+
+public sealed record ProductionWarning(string Code, string Message, string PartNo,
+    string MachinePartName, string MesPartName);
 
 public sealed record ProductionResultAcceptedResponse(
     Guid EventId,
@@ -59,7 +60,8 @@ public sealed record ProductionResultAcceptedResponse(
     string? WorkOrder = null,
     string? PartNo = null,
     int? PassQty = null,
-    int? TargetQty = null);
+    int? TargetQty = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProductionWarning[]? Warnings = null);
 
 public sealed record BatchProductionResultRequest(
     [Required, MinLength(1), MaxLength(500)] IReadOnlyList<ProductionResultRequest> Items);
@@ -78,4 +80,5 @@ public sealed record BatchProductionResultItemResponse(
     string? WorkOrder = null,
     string? PartNo = null,
     int? PassQty = null,
-    int? TargetQty = null);
+    int? TargetQty = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProductionWarning[]? Warnings = null);

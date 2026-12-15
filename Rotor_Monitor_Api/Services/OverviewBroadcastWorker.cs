@@ -26,6 +26,7 @@ public sealed class OverviewBroadcastWorker(
             while (await timer.WaitForNextTickAsync(stoppingToken))
             {
                 var active = subscriptions.ActiveScopes().ToArray();
+                var failures = 0;
                 await monitor.StartedAsync(Job, _instance, stoppingToken);
                 await Parallel.ForEachAsync(active,new ParallelOptions {
                     MaxDegreeOfParallelism=2,CancellationToken=stoppingToken
@@ -57,11 +58,16 @@ public sealed class OverviewBroadcastWorker(
                     catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
                     catch (Exception exception)
                     {
+                        Interlocked.Increment(ref failures);
                         // Clients detect missing checks and use their bounded HTTP fallback.
                         logger.LogWarning(exception, "Overview broadcast failed for {ProcessType}, {Days} days",processType, days);
                     }
                 });
-                await monitor.SucceededAsync(Job, _instance, active.Length, stoppingToken);
+                if (failures > 0)
+                    await monitor.FailedAsync(Job, _instance,
+                        new InvalidOperationException($"Overview broadcast failed for {failures} of {active.Length} scopes."), stoppingToken);
+                else
+                    await monitor.SucceededAsync(Job, _instance, active.Length, stoppingToken);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }

@@ -21,16 +21,14 @@ function isTokenExpired() {
 export function useDashboardRealtime(enabled = true, processType = null) {
   const processRef=useRef(processType)
   useEffect(()=>{processRef.current=processType},[processType])
-  const [revision, setRevision] = useState(0)
+  const [changes, setChanges] = useState(null)
   const [transport, setTransport] = useState(null)
   const [machineRevisions, setMachineRevisions] = useState({})
-  const [workOrderRevisions, setWorkOrderRevisions] = useState({})
   const [machineStates, setMachineStates] = useState({})
   const [connected, setConnected] = useState(false)
   const refreshTimer = useRef(null)
   const stateTimer = useRef(null)
   const pendingMachines = useRef(new Set())
-  const pendingWorkOrders = useRef(new Set())
   const pendingStates = useRef({})
   const knownStatuses = useRef({})
   const knownHeartbeats = useRef({})
@@ -50,20 +48,30 @@ export function useDashboardRealtime(enabled = true, processType = null) {
       })
       .configureLogging(signalR.LogLevel.Warning)
       .build()
+    const serials = new Set()
+    let issueChanged = false
+    let directoryChanged = false
+    let unknownSerial = false
     const resultChanged = (payload, force = false) => {
       if(!force && processRef.current && payload?.processType && payload.processType!==processRef.current)return
+      if (force || !payload?.machineId) directoryChanged = true
       if (payload?.machineId) pendingMachines.current.add(payload.machineId)
-      if (payload?.workOrder) pendingWorkOrders.current.add(payload.workOrder)
+      if (!force && payload?.machineId) {
+        if (payload.serialNumber) serials.add(payload.serialNumber)
+        else unknownSerial = true
+        if (payload.disposition && payload.disposition !== 'PRODUCTION') issueChanged = true
+      }
       if (refreshTimer.current !== null) return
       refreshTimer.current = window.setTimeout(() => {
         refreshTimer.current = null
         const machines = [...pendingMachines.current]
-        const workOrders = [...pendingWorkOrders.current]
         pendingMachines.current.clear()
-        pendingWorkOrders.current.clear()
-        setRevision(value => value + 1)
+        setChanges({ machines, serials: new Set(serials), issueChanged, directoryChanged, unknownSerial })
+        serials.clear()
+        issueChanged = false
+        directoryChanged = false
+        unknownSerial = false
         if (machines.length) setMachineRevisions(current => Object.fromEntries([...Object.entries(current), ...machines.map(id => [id, (current[id] || 0) + 1])]))
-        if (workOrders.length) setWorkOrderRevisions(current => Object.fromEntries([...Object.entries(current), ...workOrders.map(id => [id, (current[id] || 0) + 1])]))
       }, 1000)
     }
     const stateChanged = payload => {
@@ -129,5 +137,5 @@ export function useDashboardRealtime(enabled = true, processType = null) {
     }
   }, [enabled])
 
-  return { revision, transport, machineRevisions, workOrderRevisions, machineStates, connected }
+  return { changes, transport, machineRevisions, machineStates, connected }
 }

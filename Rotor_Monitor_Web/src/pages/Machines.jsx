@@ -4,7 +4,6 @@ import { Icon, PageTitle } from '../components/Dashboard.jsx'
 import { formatOpCycleTime, rotorApi, toMachineCard } from '../api/rotorApi.js'
 import { useMachineDirectory } from '../hooks/useMachineDirectory.js'
 import { WorkOrderGroups } from '../components/WorkOrderGroups.jsx'
-import PartDeliveries from '../components/PartDeliveries.jsx'
 import { effectiveMachineStatus, summarizeAlarmReason } from '../utils/machineStatus.js'
 import { utcPeriod } from '../utils/productionPeriod.js'
 
@@ -12,7 +11,7 @@ const PAGE_SIZE = 10
 const MACHINE_PAGE_SIZES = [9, 12, 24, 48, 100]
 const statuses = ['Online', 'Offline', 'Idle', 'Maintenance', 'CALCULATE', 'Alarm', 'Moved']
 
-export default function Machines({ system, systemKey, machineStates = {}, statusNow, productionRevision = 0, openMachine }) {
+export default function Machines({ system, systemKey, machineStates = {}, statusNow, changes, openMachine }) {
   const [machineMenu, setMachineMenu] = useState(null)
   const [deleteError, setDeleteError] = useState('')
   const [deleteNotice, setDeleteNotice] = useState('')
@@ -61,10 +60,12 @@ export default function Machines({ system, systemKey, machineStates = {}, status
 
   const directory = useMachineDirectory(
     options => view === 'machines'
-      ? rotorApi.machines({ page, pageSize: machinePageSize, search, status: filter === 'All' ? null : filter.toUpperCase(), processType: system.processType, summary:true, includeOpCycleTime: systemKey === 'balance', ...utcPeriod(1) }, options)
+      ? rotorApi.machines({ page, pageSize: machinePageSize, search, status: filter === 'All' ? null : filter.toUpperCase(), processType: system.processType, summary:true, includeOpCycleTime: true, ...utcPeriod(1) }, options)
       : rotorApi.dashboardWorkOrders({ page, pageSize: PAGE_SIZE, search, processType: system.processType }, options),
     [systemKey, view, page, machinePageSize, search, filter],
-    `${productionRevision}:${deleteRevision}`,
+    deleteRevision,
+    changes,
+    view === 'machines',
   )
   const resource = view === 'machines' ? directory : { data: null }
   const workOrderResource = view === 'work-orders' ? directory : { data: null }
@@ -136,7 +137,7 @@ export default function Machines({ system, systemKey, machineStates = {}, status
           return <article role="button" tabIndex={0} onContextMenu={event => openMachineMenu(event, machine)} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openMachine(machine.id) } }} className={`compact-machine ${machine.status.toLowerCase()}`} key={machine.id} onClick={() => openMachine(machine.id)}>
             {machine.status === 'Moved' && <small>Current process: {machine.currentProcessType === 'ACTIVE_BALANCE' ? 'Balance' : 'Insert'}</small>}
             <div className="compact-head"><span className="machine-symbol"><i/></span><span className="compact-name"><span className="compact-title-line"><b>{machine.name}</b>{machine.location?.trim() && <span className="compact-location" title={machine.location}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg><span>{machine.location}</span></span>}</span><small><span>{machine.deviceName?.trim() || machine.id}</span>{machine.machineVersion?.trim() && <em title={`Machine version ${machine.machineVersion}`}>v{machine.machineVersion}</em>}</small></span><span className="compact-status"><i/>{machine.status}</span></div>
-            <div className="compact-values"><span><small>{systemKey === 'balance' ? 'Avg. OP Cycle Time · Current WO' : 'Speed'}</small><strong>{systemKey === 'balance' ? formatOpCycleTime(machine.averageOpCycleTimeSeconds) : machine.speed.toLocaleString()} {systemKey !== 'balance' && <em>pcs/min</em>}</strong></span><span><small>Output today</small><strong>{machine.output.toLocaleString()} <em>pcs</em></strong></span></div>
+            <div className="compact-values"><span><small>Avg. OP Cycle Time · Current WO</small><strong>{formatOpCycleTime(machine.averageOpCycleTimeSeconds)}</strong></span><span><small>Output today</small><strong>{machine.output.toLocaleString()} <em>pcs</em></strong></span></div>
             {['Alarm', 'Maintenance', 'CALCULATE'].includes(machine.status) && machine.statusMessage && <div className={`machine-error-message ${machine.status === 'Maintenance' ? 'maintenance-message' : machine.status === 'CALCULATE' ? 'calculate-message' : ''}`} title={machine.statusMessage}><Icon name="bell" size={13}/><span>{summarizeAlarmReason(machine.statusMessage)}</span></div>}
             <div className="machine-card-job">
               {job ? <><div className="machine-job-product"><span><small>Work Order</small><b title={job.workOrder}>{job.workOrder}</b></span><span><small>Model</small><b title={job.model || undefined}>{job.model || '—'}</b></span><span><small>Rotor No</small><b title={job.partNo || undefined}>{job.partNo || '—'}</b></span><span><small>Rotor Name</small><b title={job.partName || undefined}>{job.partName || '—'}</b></span></div>
@@ -152,17 +153,37 @@ export default function Machines({ system, systemKey, machineStates = {}, status
       {view === 'work-orders' && <div className="work-order-groups">
         {(Array.isArray(activeResponse?.items) ? activeResponse.items : []).filter(Boolean).map(group => {
           const historyMachineCount = new Set((group.groups || []).flatMap(item => (item.machines || []).map(machine => machine.machineId))).size
+          const actual = group.actualQty == null ? null : Number(group.actualQty)
+          const target = Number(group.targetQty || 0)
+          const percent = target > 0 && actual != null ? 100 * actual / target : null
           return <article className="work-order-group" key={group.workOrder}>
-          <header><div><small>WORK ORDER</small><h3>{group.workOrder}</h3><p>{group.model || 'Model not available'}</p></div><div className="wo-machine-total"><strong>{historyMachineCount.toLocaleString()}</strong><span>machines with history</span></div></header>
-          <div className="wo-status-summary"><em>{(group.actualQty == null ? '—' : Number(group.actualQty).toLocaleString())} / {Number(group.targetQty || 0).toLocaleString()} pcs</em></div>
-          <div className="wo-status-summary"><small>Local PASS / WO target</small></div>
-          <PartDeliveryDetails workOrder={group.workOrder} processType={system.processType}/>
-          <WorkOrderGroups processType={system.processType} workOrder={group} machineStates={machineStates} statusNow={statusNow} openMachine={openMachine}/>
+            <header>
+              <div>
+                <small>WORK ORDER</small>
+                <h3>{group.workOrder}</h3>
+                <p>{group.model || 'Model not available'}</p>
+              </div>
+              <div className="wo-machine-total">
+                <strong><Icon name="machine" size={19}/>{historyMachineCount}</strong>
+                <span>{historyMachineCount === 1 ? 'machine' : 'machines'} with history</span>
+              </div>
+            </header>
+            <div className="wo-progress">
+              <div className="wo-progress-values">
+                <span>Local PASS <strong>{actual?.toLocaleString() ?? '\u2014'}</strong></span>
+                <span>/ {target.toLocaleString()} pcs target</span>
+                <b>{percent == null ? '\u2014' : percent.toLocaleString('en-US', { maximumFractionDigits: 2 }) + '%'}</b>
+              </div>
+              <div className="wo-progress-track" aria-hidden="true">
+                <div style={{ width: Math.min(100, percent ?? 0) + '%' }}/>
+              </div>
+            </div>
+            <WorkOrderGroups processType={system.processType} workOrder={group} machineStates={machineStates} statusNow={statusNow} openMachine={openMachine}/>
         </article>})}
       </div>}
       {!(activeResponse?.items?.length) && !activeResource.loading && <div className="fleet-empty"><Icon name="search"/><strong>No {view === 'machines' ? 'machines' : 'active work orders'} found</strong><span>Try another search{view === 'machines' ? ' or status filter' : ''}.</span></div>}
-      {activeResponse && ((view === 'machines' && systemKey === 'balance') || (activeResponse.totalPages || 1) > 1) && <div className="history-pagination machine-pagination">
-        {view === 'machines' && systemKey === 'balance' && <label className="machine-page-size">Machines per page
+      {activeResponse && ((view === 'machines') || (activeResponse.totalPages || 1) > 1) && <div className="history-pagination machine-pagination">
+        {view === 'machines' && <label className="machine-page-size">Machines per page
           <select value={machinePageSize} disabled={activeResource.loading} onChange={event => {
             const size = Number(event.target.value)
             if (!MACHINE_PAGE_SIZES.includes(size)) return
@@ -176,9 +197,4 @@ export default function Machines({ system, systemKey, machineStates = {}, status
       </div>}
     </section>
   </>
-}
-function PartDeliveryDetails({ workOrder,processType }) {
-  const [open,setOpen] = useState(false)
-  return <details onToggle={e=>setOpen(e.currentTarget.open)}><summary>Part production</summary>
-    {open && <PartDeliveries workOrder={workOrder} processType={processType}/>}</details>
 }

@@ -14,10 +14,15 @@ export function navigate(path, { replace = false } = {}) {
   const current = window.history.state || {}
   window.history.replaceState({ ...current, rotorScroll: { x: window.scrollX || 0, y: window.scrollY || 0 } }, '', window.location.pathname + window.location.search)
   window.history[replace ? 'replaceState' : 'pushState'](
-    { ...(replace ? window.history.state : {}), rotorFrom: window.location.pathname + window.location.search }, '', path,
+    replace ? current : { rotorFrom: window.location.pathname + window.location.search }, '', path,
   )
   window.dispatchEvent(new Event(changed))
   window.scrollTo(0, 0)
+}
+export function goBackOr(fallback) {
+  const previous = window.history.state?.rotorFrom
+  if (typeof previous === 'string' && parseRoute(previous)) window.history.back()
+  else navigate(fallback, { replace: true })
 }
 export function useRoute() {
   return useSyncExternalStore(subscribe, () => window.location.pathname + window.location.search)

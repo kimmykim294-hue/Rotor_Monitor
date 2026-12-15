@@ -49,13 +49,11 @@ Content-Type: application/json
       "P2_Phase": 245.8,
       "ST_mass": 0.21,
       "ST_Phase": 92.4,
-      "Vib1": 0.18,
-      "Vib_p1": 0.11,
-      "Vib2": 0.20,
-      "Vib_p2": 0.12,
       "RPM_Ref": 4820,
       "RPM_Max": 4900,
-      "RPM_Min": 4750
+      "RPM_Min": 4750,
+      "Gav": 1.25,
+      "Ang": 92.4
     }
   }
 }

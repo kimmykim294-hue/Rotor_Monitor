@@ -37,6 +37,7 @@ public sealed class MesTestDataEnvelope
 
 public sealed class MesTestDataRow
 {
+    [JsonPropertyName("PART_NO")] public string? PartNo { get; init; }
     [JsonPropertyName("SERIAL_NUMBER")] public string? SerialNumber { get; init; }
     [JsonPropertyName("GROUP_NAME")] public string? GroupName { get; init; }
     [JsonPropertyName("STATION_NAME")] public string? StationName { get; init; }

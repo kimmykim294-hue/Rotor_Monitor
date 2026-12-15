@@ -265,13 +265,11 @@ public static class MachineEndpoints
             x.BalanceDetails.P2Phase,
             x.BalanceDetails.StMass,
             x.BalanceDetails.StPhase,
-            x.BalanceDetails.Vib1,
-            x.BalanceDetails.VibP1,
-            x.BalanceDetails.Vib2,
-            x.BalanceDetails.VibP2,
             x.BalanceDetails.RpmRef,
             x.BalanceDetails.RpmMax,
-            x.BalanceDetails.RpmMin
+            x.BalanceDetails.RpmMin,
+            x.BalanceDetails.Gav,
+            x.BalanceDetails.Ang
         });
         var safeMachine = FileNamePart(machineId);
         var safeWorkOrder = FileNamePart(selectedWorkOrder);
@@ -281,8 +279,8 @@ public static class MachineEndpoints
                 FileAccess.ReadWrite, FileShare.None, 81920,
                 FileOptions.Asynchronous | FileOptions.DeleteOnClose);
             var headers = new[] { "TIME", "OPERATOR ID", "SERIAL NUMBER", "WORK ORDER", "MODEL", "SHIFT",
-                "CYCLE TIME", "OP Cycle Time (sec)", "RESULT", "P1 Mass", "P1 Phase", "P2 Mass", "P2 Phase", "ST Mass", "ST Phase",
-                "Vibration 1", "Vibration P1", "Vibration 2", "Vibration P2", "RPM Reference", "RPM Maximum", "RPM Minimum" };
+                "Test Cycle time", "OP Cycle Time (sec)", "RESULT", "P1 Mass", "P1 Phase", "P2 Mass", "P2 Phase", "ST Mass", "ST Phase",
+                "RPM Reference", "RPM Maximum", "RPM Minimum", "Gav", "Ang" };
             using (var document = SpreadsheetDocument.Create(workbook,
                 SpreadsheetDocumentType.Workbook, autoSave: true))
             {
@@ -342,7 +340,7 @@ public static class MachineEndpoints
                                 row.OperatorId, row.SerialNumber, row.WorkOrder, row.Model, row.Shift, row.CycleTimeSeconds,
                                 cycleTimes.GetValueOrDefault(row.Id), result,
                                 row.P1Mass, row.P1Phase, row.P2Mass, row.P2Phase, row.StMass, row.StPhase,
-                                row.Vib1, row.VibP1, row.Vib2, row.VibP2, row.RpmRef, row.RpmMax, row.RpmMin
+                                row.RpmRef, row.RpmMax, row.RpmMin, row.Gav, row.Ang
                             };
                             sheetWriter.WriteStartElement(new Row { RowIndex = rowNumber });
                             foreach (var value in values)

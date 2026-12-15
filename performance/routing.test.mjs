@@ -19,10 +19,27 @@ test('same-page WO Yield links update the route',async()=>{
  assert.equal(h.window.history.state.rotorFrom,'/magnet/wo-yield?workOrder=A')
  h.navigate('/magnet/wo-yield?workOrder=B');assert.equal(h.changes,1)
 })
-test('both processes support all applicable pages, including retention and issues',async()=>{
- const h=await harness()
- for(const process of ['balance','magnet'])for(const page of ['overview','machines','wo-yield','trace','issues','retention']){
-  const route=h.parseRoute(`/${process}/${page}?workOrder=WO1`)
-  assert.equal(route.systemKey,process);assert.equal(route.page,page)
- }
+test('overview, machines, trace and issues retain their process', async () => {
+  const { parseRoute } = await harness()
+  for (const process of ['balance', 'magnet']) {
+    for (const page of ['overview', 'machines', 'trace', 'issues']) {
+      const route = parseRoute(`/${process}/${page}`)
+      assert.equal(route.systemKey, process)
+      assert.equal(route.page, page)
+    }
+  }
+})
+
+test('WO Yield and Retention use All Production for menu and legacy links', async () => {
+  const { parseRoute, navigate, useRoute } = await harness()
+  for (const prefix of ['', '/balance', '/magnet']) {
+    for (const page of ['wo-yield', 'retention']) {
+      const path = `${prefix}/${page}?workOrder=36226017896`
+      navigate(path)
+      assert.equal(useRoute(), path)
+      const route = parseRoute(useRoute())
+      assert.equal(route.page, page)
+      assert.equal(route.systemKey, null)
+    }
+  }
 })

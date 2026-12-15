@@ -28,7 +28,8 @@ public sealed class ProductionResultService(
     TimeProvider timeProvider,
     PerformanceMetrics performanceMetrics,
     ILogger<ProductionResultService> logger,
-    WorkOrderCompletionNotifier? completionNotifier = null)
+    WorkOrderCompletionNotifier? completionNotifier = null,
+    ProductionBroadcastWorker? broadcasts = null)
 {
     private static readonly HashSet<string> ValidResults = ["PASS", "FAIL", "NG"];
     private readonly int _retentionDays = retentionOptions.Value.CompletedWorkOrderDays;
@@ -208,7 +209,11 @@ public sealed class ProductionResultService(
                 PartName = request.Production.PartName,
                 Shift = shiftResolver.Resolve(request.ResultAt)
             };
-            if (processType == ProductionProcesses.ActiveBalance && request.BalanceResult.Measurements is { } measurements)
+            var warnings = await RotorPartLookup.WarningsAsync(db, entity, cancellationToken);
+            if (warnings is [var warning])
+                logger.LogWarning("{Code} on WO {WO}, event {EventId}, serial {Serial}, part {PartNo}: machine {MachineName}, MES {MesName}",
+                    warning.Code, workOrderNo, entity.EventId, serialNumber, warning.PartNo, warning.MachinePartName, warning.MesPartName);
+            if (request.BalanceResult.Measurements is { } measurements)
             {
                 entity.BalanceDetails = new BalanceResultDetail
                 {
@@ -218,13 +223,11 @@ public sealed class ProductionResultService(
                     P2Phase = measurements.P2Phase,
                     StMass = measurements.StMass,
                     StPhase = measurements.StPhase,
-                    Vib1 = measurements.Vib1,
-                    VibP1 = measurements.VibP1,
-                    Vib2 = measurements.Vib2,
-                    VibP2 = measurements.VibP2,
                     RpmRef = measurements.RpmRef,
                     RpmMax = measurements.RpmMax,
-                    RpmMin = measurements.RpmMin
+                    RpmMin = measurements.RpmMin,
+                    Gav = measurements.Gav,
+                    Ang = measurements.Ang
                 };
             }
             db.ProductionResultEvents.Add(entity);
@@ -253,7 +256,7 @@ public sealed class ProductionResultService(
                 await transaction.CommitAsync(cancellationToken);
                 try
                 {
-                    await dashboardHub.Clients.Group(DashboardHub.ProductionEventsGroup).SendAsync("ProductionResultReceived", new
+                    await PublishResultAsync(new
                     {
                         request.EventId,
                         processType,
@@ -268,13 +271,13 @@ public sealed class ProductionResultService(
                         passDelta = 0,
                         failDelta = 0,
                         outputDelta = 0
-                    }, CancellationToken.None);
+                    });
                 }
                 catch (Exception exception)
                 {
                     logger.LogWarning(exception, "Production issue notification failed for {EventId}.", request.EventId);
                 }
-                return new(request.EventId, true, false, attemptNo, receivedAt);
+                return new(request.EventId, true, false, attemptNo, receivedAt, Warnings: warnings);
             }
             await hourlySummaryService.RecordAttemptAsync(
                 entity.ResultAt, machineId, workOrderNo, processType, result,
@@ -435,10 +438,15 @@ public sealed class ProductionResultService(
                         .SetProperty(x => x.PurgeAfter, receivedAt.AddDays(_retentionDays))
                         .SetProperty(x => x.UpdatedAt, receivedAt), cancellationToken);
             await ConsumePlanningScheduleAsync(workOrder, receivedAt, cancellationToken);
+            int? actualQty = processCompleted && completionNotifier is not null
+                ? await db.WorkOrderProcessSummaries.AsNoTracking()
+                    .Where(x => x.WorkOrderRefId == workOrder.Id && x.ProcessType == processType)
+                    .Select(x => x.CurrentPassQty).SingleAsync(cancellationToken)
+                : null;
             await transaction.CommitAsync(cancellationToken);
             try
             {
-                await dashboardHub.Clients.Group(DashboardHub.ProductionEventsGroup).SendAsync("ProductionResultReceived", new
+                await PublishResultAsync(new
                 {
                     request.EventId,
                     processType,
@@ -457,7 +465,7 @@ public sealed class ProductionResultService(
                     failDelta = result == "FAIL" ? 1 : 0,
                     testFailDelta = result == "NG" ? 1 : 0,
                     outputDelta
-                }, CancellationToken.None);
+                });
             }
             catch (Exception exception)
             {
@@ -465,16 +473,10 @@ public sealed class ProductionResultService(
                     "Production result {EventId} was saved but realtime notification failed.",
                     request.EventId);
             }
-            if (processCompleted)
-            {
-                var actualQty = await db.WorkOrderProcessSummaries.AsNoTracking()
-                    .Where(x => x.WorkOrderRefId == workOrder.Id && x.ProcessType == processType)
-                    .Select(x => x.CurrentPassQty).SingleAsync(CancellationToken.None);
-                if (completionNotifier is not null)
-                    await completionNotifier.NotifyAsync(workOrderNo, processType, actualQty, receivedAt);
-            }
+            if (actualQty.HasValue && completionNotifier is not null)
+                await completionNotifier.NotifyAsync(workOrderNo, processType, actualQty.Value, receivedAt);
             return new(request.EventId, true, false, attemptNo, receivedAt,
-                reached ? "PART_TARGET_REACHED" : "ACCEPTED", workOrderNo, part, partPass, partTarget);
+                reached ? "PART_TARGET_REACHED" : "ACCEPTED", workOrderNo, part, partPass, partTarget, warnings);
         }
         catch (DbUpdateException exception) when (IsUniqueViolation(exception))
         {
@@ -486,6 +488,16 @@ public sealed class ProductionResultService(
                 return await PartTargetProgress.DuplicateAsync(db, existing, cancellationToken);
             throw;
         }
+    }
+
+    private Task PublishResultAsync(object payload)
+    {
+        if (broadcasts is null)
+            return dashboardHub.Clients.Group(DashboardHub.ProductionEventsGroup)
+                .SendAsync("ProductionResultReceived", payload);
+
+        broadcasts.Publish("ProductionResultReceived", payload);
+        return Task.CompletedTask;
     }
 
     private async Task EnsureMachinePlanningFallbackAsync(WorkOrder workOrder, string? lineCode,

@@ -2,8 +2,9 @@
 
 The Machines / Work Orders tab uses only groups found in accepted production
 results for that WO and the selected process (Balance or Insert). Group names are
-trimmed and uppercased. MES-only groups are excluded. The WO quantity is the sum
-of each distinct recorded group's MES `pass_QTY`, even if the sum exceeds target.
+trimmed and uppercased. MES-only groups are excluded. Each group shows the sum
+of its machines' Local PASS quantities. The WO header sums the groups for the
+selected process and displays the result alongside the WO target.
 
 Machine quantities count each serial once per WO/process/group using its latest
 accepted event (server ingestion order). Retesting moves the contribution to the
@@ -12,12 +13,11 @@ different group. These are local quantities, not allocations of the MES total.
 Machines that previously worked on a WO remain under their historical groups.
 The header's status counts refer to currently assigned machines.
 
-Missing group names appear as "Group not provided". Missing MES values show
-Pending, never zero or a local substitute. Until all recorded groups have a MES
-quantity and initial backfill completes, the WO total is null; the UI displays
-the known MES subtotal separately. Failed sync retains last successful quantities
-and timestamps with an error message. Conflicting duplicate MES rows for the same
-WO/group are rejected rather than selecting an arbitrary route.
+Group headings show distinct MES destinations with SENT status for the same WO,
+process and local group. Multiple destinations share one local total. Without a
+confirmed destination the heading uses the local group or "No confirmed MES group". The dashboard keeps showing
+local counts while MES delivery is pending or unavailable. During the initial
+history backfill, the dashboard warns that quantities may be incomplete.
 
 ## Deployment
 

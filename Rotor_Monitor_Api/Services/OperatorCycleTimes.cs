@@ -14,6 +14,9 @@ internal static class OperatorCycleTimes
         bool summarize, CancellationToken ct, string? workOrder = null) =>
         ReadAsync(db, [machineId], [workOrder], resultIds, processType, from, to, summarize, ct);
 
+    public static Task<List<Measurement>> ReadResultsAsync(RotorMonitorDbContext db, long[] resultIds, CancellationToken ct) =>
+        ReadAsync(db, [], [], resultIds, null, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, false, ct);
+
     public static Task<List<Measurement>> ReadWorkOrdersAsync(RotorMonitorDbContext db,
         IReadOnlyDictionary<string, string> assignments, string processType, CancellationToken ct)
     {
@@ -46,7 +49,7 @@ internal static class OperatorCycleTimes
                     AND r."ResultAt" >= {from} AND r."ResultAt" <= {to}
                     AND (a.work_order IS NULL OR r."WorkOrderRefId" = w."Id")
             ), gaps AS (
-                SELECT r."Id", r."MachineRefId", r."ProcessType", r."ResultAt", p."ResultAt" AS previous_at
+                SELECT r."Id", r."MachineRefId", r."ProcessType", r."ReceivedAt", r."ResultAt", p."ResultAt" AS previous_at
                 FROM candidates r
                 CROSS JOIN LATERAL (
                     SELECT h."Id", h."ResultAt", h."WorkOrderRefId", h."PartNo", h."ProcessType", h."SerialNumber"
@@ -73,31 +76,20 @@ internal static class OperatorCycleTimes
                     )
             ), measured AS (
                 SELECT g."Id", g."MachineRefId", EXTRACT(EPOCH FROM g."ResultAt" - g.previous_at) AS elapsed,
-                    CASE WHEN status.is_covered
-                         THEN NULLIF(status.online_seconds, 0)
-                    END AS active
-                FROM gaps g
-                CROSS JOIN LATERAL (
-                    SELECT coverage @> tstzrange(g.previous_at, g."ResultAt", '[)') AS is_covered,
-                        COALESCE((SELECT SUM(EXTRACT(EPOCH FROM upper(span) - lower(span)))
-                                  FROM unnest(online_spans) AS span), 0) AS online_seconds
-                    FROM (
-                        SELECT range_agg(clipped) AS coverage,
-                            range_agg(clipped) FILTER (WHERE s."Status" = {online}) AS online_spans
-                        FROM machine_status_spans s
-                        CROSS JOIN LATERAL (
-                            SELECT tstzrange(GREATEST(s."StartAt", g.previous_at), LEAST(s."EndAt", g."ResultAt"), '[)') AS clipped
-                        ) bounds
+                    -- Receipt determines eligibility. Production timestamps determine the cycle length.
+                    EXISTS (
+                        SELECT 1 FROM machine_status_spans s
                         WHERE s."MachineRefId" = g."MachineRefId" AND s."ProcessType" = g."ProcessType"
-                            AND s."StartAt" < g."ResultAt" AND s."EndAt" > g.previous_at
-                    ) spans
-                ) status
+                            AND s."Status" = {online}
+                            AND s."StartAt" <= g."ReceivedAt" AND g."ReceivedAt" < s."EndAt"
+                    ) AS received_online
+                FROM gaps g
             )
             SELECT CASE WHEN {summarize} THEN NULL ELSE "Id" END AS "Id",
                 "MachineRefId",
                 AVG(elapsed)::float8 AS "ElapsedSeconds",
-                AVG(active)::float8 AS "ActiveSeconds",
-                COUNT(*)::int AS "EligibleSamples", COUNT(active)::int AS "MeasuredSamples"
+                (AVG(elapsed) FILTER (WHERE received_online))::float8 AS "ActiveSeconds",
+                COUNT(*)::int AS "EligibleSamples", (COUNT(*) FILTER (WHERE received_online))::int AS "MeasuredSamples"
             FROM measured
             GROUP BY 1, 2
             """).ToListAsync(ct);

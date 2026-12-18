@@ -96,7 +96,7 @@ public sealed class PlanningPreparationWorker(IServiceScopeFactory scopes, IOpti
         var candidates = await db.PlanningSchedules.AsNoTracking()
             .Where(x => x.SourceType == "PLANNING" &&
                         (x.PreparationStatus == "READY" || x.PreparationStatus == "OVERDUE_WAITING" ||
-                         x.PreparationStatus == "EXPIRED_UNUSED") &&
+                         x.PreparationStatus == "CLOSED" || x.PreparationStatus == "EXPIRED_UNUSED") &&
                         x.DpsStartDate <= cutoff)
             .OrderBy(x => x.DpsStartDate).ThenBy(x => x.Id)
             .Select(x => new { x.Id, x.SourceScheduleId, x.WorkOrderNumber, x.WorkOrderRefId,
@@ -118,7 +118,7 @@ public sealed class PlanningPreparationWorker(IServiceScopeFactory scopes, IOpti
 
             var deleted = await db.PlanningSchedules.Where(x => x.Id == candidate.Id &&
                     (x.PreparationStatus == "READY" || x.PreparationStatus == "OVERDUE_WAITING" ||
-                     x.PreparationStatus == "EXPIRED_UNUSED"))
+                     x.PreparationStatus == "CLOSED" || x.PreparationStatus == "EXPIRED_UNUSED"))
                 .ExecuteDeleteAsync(token);
             if (deleted == 0)
             {

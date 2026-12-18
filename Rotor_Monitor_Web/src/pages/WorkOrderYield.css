@@ -43,7 +43,8 @@
 .wo-yield-modal-section-label{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:0 .1rem}.wo-yield-modal-section-label>span{color:#17634e;font-size:.66rem;font-weight:800;letter-spacing:.1em}.wo-yield-modal-section-label>small{color:#81948d;font-size:.62rem}.wo-yield-progress-section{padding:0 1.35rem 1rem}.wo-yield-progress-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem;margin-top:.55rem}.wo-yield-progress-card{padding:.75rem .8rem;border:1px solid #dce8e3;border-radius:11px;background:#fff}.wo-yield-progress-card>div:first-child{display:flex;align-items:center;justify-content:space-between;gap:.65rem}.wo-yield-progress-card>div:first-child>span{display:flex;align-items:center;gap:.4rem;color:#47675c;font-size:.67rem;font-weight:700}.wo-yield-progress-card>div:first-child>span i{width:.48rem;height:.48rem;border-radius:50%;background:#14735a;box-shadow:0 0 0 3px #e0f0ea}.wo-yield-progress-card.mes>div:first-child>span i{background:#2b6390;box-shadow:0 0 0 3px #e2edf6}.wo-yield-progress-card>div:first-child>strong{color:#17362d;font-size:.86rem}.wo-yield-progress-card>div:first-child>strong small{color:#7a8f87;font-size:.58rem;font-weight:500}.wo-yield-progress-track{height:.5rem;margin:.6rem 0 .5rem;border-radius:999px;background:#e5ede9;overflow:hidden}.wo-yield-progress-track>i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#14735a,#2aac83)}.wo-yield-progress-card.mes .wo-yield-progress-track>i{background:linear-gradient(90deg,#285f91,#4b91c7)}.wo-yield-progress-card>p{display:flex;align-items:baseline;gap:.38rem;margin:0}.wo-yield-progress-card>p strong{color:#17634e;font-size:1rem}.wo-yield-progress-card.mes>p strong{color:#285f91}.wo-yield-progress-card>p span{color:#7a8f87;font-size:.6rem}.wo-yield-progress-groups{display:flex;align-items:center;gap:.4rem;margin-top:.55rem;padding-top:.5rem;border-top:1px solid #e6eeea}.wo-yield-progress-groups>small{color:#70877f;font-size:.52rem;font-weight:750;white-space:nowrap}.wo-yield-progress-groups>span{display:flex;flex-wrap:wrap;gap:.25rem}.wo-yield-progress-groups b{padding:.15rem .35rem;border-radius:999px;color:#285f91;background:#e7f1f8;font-size:.55rem}.wo-yield-progress-groups em{color:#81948d;font-size:.58rem;font-style:normal}
 @media(max-width:600px){.wo-yield-progress-grid{grid-template-columns:1fr}.wo-yield-modal-section-label{align-items:flex-start;flex-direction:column;gap:.1rem}}
 
-.wo-yield-summary-metrics > div:nth-child(5) { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; }
+.wo-yield-summary-metrics > div.over-target { background:#fff3df; color:#995000; }
+.wo-yield-summary-metrics > div.over-target :is(dt,dd,small) { color:inherit; }
 .wo-yield-summary-metrics > .weight-action {
   position: relative;
   background: #e5f5ee;
@@ -168,3 +169,21 @@
   .weight-scroll tfoot :is(th,td) { position: static; background: transparent; }
   .weight-scroll tfoot { background: #e5f4ed; }
 }
+
+.wo-yield-machine-heading,.wo-export-actions{flex-wrap:wrap}
+.wo-export-actions{display:flex;align-items:center;justify-content:flex-end;gap:.8rem}
+.wo-export-actions button{display:inline-flex;align-items:center;gap:.45rem;padding:.6rem .9rem;border:1px solid #bed5cc;border-radius:7px;background:white;color:#25453c;font-weight:700;cursor:pointer}
+.wo-export-actions .wo-export-button{background:var(--yield-accent,#14735a);color:white;border-color:transparent}
+.wo-export-actions button:hover{filter:brightness(.93)}
+.wo-export-actions button:disabled{opacity:.55;cursor:default}
+.wo-export{margin:auto;width:min(28rem,92vw);padding:1.4rem;border:0;border-radius:14px;color:#173936;box-shadow:0 16px 60px #102f2833}
+.wo-export::backdrop{background:#102f2866}
+.wo-export h3{margin:0}
+.wo-export p{margin:.65rem 0 1rem;color:#506962;line-height:1.5}
+.wo-export p[role=alert]{color:#aa3829}
+.wo-export-list{max-height:38vh;overflow:auto}
+.wo-export label{display:flex;align-items:center;gap:.65rem;padding:.8rem .6rem;border-bottom:1px solid #dfeae5;cursor:pointer;overflow-wrap:anywhere}
+.wo-export>label,.wo-export label:hover{background:#eff6f2}
+.wo-export label span{margin-left:auto;color:#516c65;font-size:.875rem}
+.wo-export input{width:1rem;height:1rem;accent-color:var(--yield-accent,#14735a)}
+.wo-export .wo-export-actions{margin-top:1.3rem}

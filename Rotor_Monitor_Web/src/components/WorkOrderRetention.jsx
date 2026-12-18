@@ -9,7 +9,7 @@ function retentionState(item, now) {
   if (item.status === 'ACTIVE') return { kind: 'active', label: 'Active', note: 'Production in progress' }
   if (item.status === 'ARCHIVED' && item.detailRetentionStartedAt && !item.detailRetentionCompletedAt) return { kind: 'waiting', label: 'Archiving', note: 'Removing detailed results in batches' }
   if (item.status === 'ARCHIVED') return { kind: 'done', label: 'Completed', note: 'Summary available' }
-  if (!item.purgeAfter) return { kind: 'waiting', label: 'Waiting', note: 'Date not scheduled' }
+  if (!item.purgeAfter) return { kind: 'waiting', label: 'Waiting', note: 'Waiting for MES confirmation' }
   if (Date.parse(item.purgeAfter) <= Date.parse(now)) return { kind: 'due', label: 'Due now', note: 'Awaiting next retention run' }
   return { kind: 'waiting', label: 'Scheduled', note: 'Waiting for retention' }
 }

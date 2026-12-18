@@ -12,7 +12,7 @@ public sealed class ResultQueryParameters
     public string? Result { get; init; }
     public string? SerialNumber { get; init; }
     public string? WorkOrder { get; init; }
-    public string? MachineId { get; init; }
+    public string? MacAddress { get; init; }
     public string? ProcessType { get; init; }
     public string? Shift { get; init; }
     public string? Search { get; init; }

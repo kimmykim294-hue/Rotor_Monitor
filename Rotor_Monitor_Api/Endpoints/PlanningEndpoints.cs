@@ -41,7 +41,7 @@ public static class PlanningEndpoints
         var rows = await query.OrderBy(x => x.DpsStartDate).ThenBy(x => x.SourceScheduleId).Take(1000)
             .Select(x => new
             {
-                x.Id, x.WorkOrderRefId, x.SourceScheduleId, x.ScheduleNo, x.LineCode, x.DpsStartDate, x.MesStartDate,
+                x.Id, x.Flag, x.WorkOrderRefId, x.SourceScheduleId, x.ScheduleNo, x.LineCode, x.DpsStartDate, x.MesStartDate,
                 workOrder = x.WorkOrderNumber, x.Model,
                 targetQty = x.WorkOrderRefId == null ? x.TargetQtySnapshot : x.WorkOrderRecord!.TargetQty, x.PreparationStatus,
                 x.PartTargetsReady, x.ModelProfileFound, x.ProfileRouteReady,
@@ -103,7 +103,7 @@ public static class PlanningEndpoints
         var items = rows.Select(x => new
         {
             x.Id, x.SourceScheduleId, x.ScheduleNo, x.LineCode, x.DpsStartDate, x.MesStartDate,
-            x.workOrder, x.Model, x.targetQty, x.PreparationStatus, x.PartTargetsReady,
+            scheduleFlag = x.Flag?.ToString(), x.workOrder, x.Model, x.targetQty, x.PreparationStatus, x.PartTargetsReady,
             x.ModelProfileFound, x.ProfileRouteReady, x.ReadyForProduction, x.ReadyForMesDelivery,
             x.LastError, x.PreparedAt, x.LastSyncedAt,
             partCount = x.WorkOrderRefId.HasValue ? partCounts.GetValueOrDefault(x.WorkOrderRefId.Value) : 0,
@@ -169,12 +169,7 @@ public static class PlanningEndpoints
         // planning_sync_runs.slot_key is varchar(40). A timestamp plus the full
         // 32-character GUID was 47 characters and failed before the API call.
         var slot = $"{now:yyyyMMddHHmmss}-{Guid.NewGuid():N}"[..31];
-        // An explicit synchronization refreshes the complete supported planning
-        // horizon. The selected 3/7/14-day window controls only what the user
-        // views; coupling it to ingestion can leave a row with its legacy MES
-        // target date until that DPS date enters the smaller selected window.
-        const int synchronizationHorizonDays = 14;
-        var completed = await service.RunAsync("MANUAL", slot, now, now.AddDays(synchronizationHorizonDays), token);
+        var completed = await service.RunAsync("MANUAL", slot, now, now.AddDays(range), token);
         return completed ? Results.Ok(new { completed = true }) : Results.Conflict(new
             { completed = false, error = "Planning sync did not complete. Check planning status and login token." });
     }

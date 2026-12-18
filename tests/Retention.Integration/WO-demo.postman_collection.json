@@ -1,0 +1,113 @@
+{
+  "info": {
+    "name": "WO extension demo (local only, no MES)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Check both orders",
+      "request": {
+        "method": "GET",
+        "url": "http://127.0.0.1:5109/demo"
+      }
+    },
+    {
+      "name": "BAL",
+      "item": [
+        {
+          "name": "Extend by 2 (repeat for 409)",
+          "request": {
+            "method": "POST",
+            "url": "http://127.0.0.1:5109/work-orders/production-extension",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"macAddress\": \"02AA00000001\",\n  \"workOrder\": \"SIM-EXT-BAL-01\",\n  \"processType\": \"ACTIVE_BALANCE\",\n  \"partNo\": \"SIM-BAL-PART\",\n  \"additionalQty\": 2\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Submit one new PASS",
+          "request": {
+            "method": "POST",
+            "url": "http://127.0.0.1:5109/production-results",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventId\": \"{{$guid}}\",\n  \"resultAt\": \"{{$isoTimestamp}}\",\n  \"machine\": {\n    \"machineName\": \"SIM-EXT-BAL-01\",\n    \"lineName\": \"TEST\",\n    \"operatorId\": \"TEST\",\n    \"macAddress\": \"02AA00000001\"\n  },\n  \"production\": {\n    \"workOrder\": \"SIM-EXT-BAL-01\",\n    \"serialNumber\": \"BAL-{{$guid}}\",\n    \"partNo\": \"SIM-BAL-PART\",\n    \"partName\": \"ROTOR ASSY SIM-EXT\"\n  },\n  \"balanceResult\": {\n    \"result\": \"PASS\",\n    \"cycleTimeSeconds\": 10\n  },\n  \"processType\": \"ACTIVE_BALANCE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "INS",
+      "item": [
+        {
+          "name": "Extend by 2 (repeat for 409)",
+          "request": {
+            "method": "POST",
+            "url": "http://127.0.0.1:5109/work-orders/production-extension",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"macAddress\": \"02AA00000002\",\n  \"workOrder\": \"SIM-EXT-INS-01\",\n  \"processType\": \"AUTO_INSERT_MAGNET_RUBBER\",\n  \"partNo\": \"SIM-INS-PART\",\n  \"additionalQty\": 2\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Submit one new PASS",
+          "request": {
+            "method": "POST",
+            "url": "http://127.0.0.1:5109/production-results",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventId\": \"{{$guid}}\",\n  \"resultAt\": \"{{$isoTimestamp}}\",\n  \"machine\": {\n    \"machineName\": \"SIM-EXT-INS-01\",\n    \"lineName\": \"TEST\",\n    \"operatorId\": \"TEST\",\n    \"macAddress\": \"02AA00000002\"\n  },\n  \"production\": {\n    \"workOrder\": \"SIM-EXT-INS-01\",\n    \"serialNumber\": \"INS-{{$guid}}\",\n    \"partNo\": \"SIM-INS-PART\",\n    \"partName\": \"ROTOR ASSY SIM-EXT\"\n  },\n  \"balanceResult\": {\n    \"result\": \"PASS\",\n    \"cycleTimeSeconds\": 10\n  },\n  \"processType\": \"AUTO_INSERT_MAGNET_RUBBER\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

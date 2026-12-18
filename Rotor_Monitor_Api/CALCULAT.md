@@ -10,7 +10,7 @@ The canonical spelling is CALCULATE. Legacy CALCULAT input and stored states are
 treated as the same status, so upgrading the spelling does not add a request.
 
 Send `status: "CALCULATE"` to the existing `POST /machines/heartbeat` endpoint,
-with machineId, macAddress and optional message fields. The API assigns the UTC
+with required macAddress and optional machineName and message fields. The API assigns the UTC
 timestamp when the request arrives; clients do not send occurredAt. The message is
 displayed as the request reason. No new permissions or manual UI action.
 

@@ -1,0 +1,25 @@
+{
+    "item":  [
+                 {
+                     "name":  "Final PASS 2 of 2",
+                     "request":  {
+                                     "body":  {
+                                                  "raw":  "{\r\n    \"eventId\":  \"{{$guid}}\",\r\n    \"production\":  {\r\n                       \"serialNumber\":  \"SIM-EXT-BAL-02-2\",\r\n                       \"partNo\":  \"SIM-BAL-PART\",\r\n                       \"partName\":  \"ROTOR ASSY SIM-EXT\",\r\n                       \"workOrder\":  \"SIM-EXT-BAL-02\"\r\n                   },\r\n    \"processType\":  \"ACTIVE_BALANCE\",\r\n    \"machine\":  {\r\n                    \"operatorId\":  \"TEST\",\r\n                    \"machineName\":  \"SIM-EXT-BAL-02\",\r\n                    \"macAddress\":  \"02AA00000003\",\r\n                    \"lineName\":  \"TEST\"\r\n                },\r\n    \"resultAt\":  \"{{$isoTimestamp}}\",\r\n    \"balanceResult\":  {\r\n                          \"result\":  \"PASS\",\r\n                          \"cycleTimeSeconds\":  21.5\r\n                      }\r\n}",
+                                                  "mode":  "raw"
+                                              },
+                                     "method":  "POST",
+                                     "url":  "http://127.0.0.1:5098/production-results",
+                                     "header":  [
+                                                    {
+                                                        "key":  "Content-Type",
+                                                        "value":  "application/json"
+                                                    }
+                                                ]
+                                 }
+                 }
+             ],
+    "info":  {
+                 "name":  "Balance 02 - final PASS",
+                 "schema":  "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+             }
+}

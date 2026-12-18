@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import RankingHistory from './RankingHistory.jsx'
 import { rotorApi } from '../api/rotorApi.js'
 import { useApiResource } from '../hooks/useApiResource.js'
 import { utcPeriod } from '../utils/productionPeriod.js'
@@ -61,6 +62,8 @@ function OperatorDetailModal({ operatorId, filters, onClose }) {
 }
 
 export default function OperatorRanking({ processType, selectedPeriod, periodLabel, partialHistory = false }) {
+  const historyDialog = useRef(null)
+  const [showHistory, setShowHistory] = useState(false)
   const [period, setPeriod] = useState('day')
   const [selectedOperator, setSelectedOperator] = useState(null)
   const days = periods.find(item => item[0] === period)?.[2] ?? 1
@@ -79,7 +82,13 @@ export default function OperatorRanking({ processType, selectedPeriod, periodLab
   const openOperator = item => setSelectedOperator({ id: item.operatorId, filters })
   const leaderOutput = Math.max(1, ...ranked.map(item => Number(item.totals.output)))
   return <section className="mop-card mop-ranking mop-ranking-dashboard">
-    <div className="mop-card-head"><div><small>OPERATOR LEADERBOARD</small><h3>Highest production output</h3><p>Latest accepted PASS output combined across all machines.</p></div></div>
+    <div className="mop-card-head" style={{flexWrap:'wrap'}}><div><small>OPERATOR LEADERBOARD</small><h3>Highest production output</h3><p>Latest accepted PASS output combined across all machines.</p></div>
+      <button type="button" className="ranking-preview-button" onClick={() => { setShowHistory(true); historyDialog.current.showModal() }}>Ranking History</button>
+    </div>
+    <dialog className="ranking-preview" ref={historyDialog} onClose={() => setShowHistory(false)} aria-label="Ranking History">
+      <form method="dialog"><button aria-label="Close history">×</button></form>
+      {showHistory && <RankingHistory key={processType} processType={processType}/>}
+    </dialog>
     {selectedPeriod ? <div className="mop-ranking-controls"><p>{periodLabel}{partialHistory ? ' · Archived operator details are unavailable; ranking may be incomplete.' : ''}</p></div>
       : <div className="mop-ranking-controls"><div className="mop-period" role="group" aria-label="Ranking period">{periods.map(([value, label]) => <button key={value} aria-pressed={period === value} onClick={() => setPeriod(value)}>{label}</button>)}</div></div>}
     {resource.loading && !resource.data ? <div className="mop-ranking-state">Loading operator ranking…</div> : resource.error && !resource.data ? <div className="mop-ranking-state is-error">{resource.error}</div> : ranked.length === 0 ? <div className="mop-ranking-state">No operator production in this period.</div> : <><OperatorPodium items={ranked.filter(item => item.rank <= 3)} onSelect={openOperator}/>

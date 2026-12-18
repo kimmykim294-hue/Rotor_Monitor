@@ -38,7 +38,7 @@ public sealed class RotorQuotaService(RotorMonitorDbContext db)
         await tx.CommitAsync(token);
     }
 
-    public async Task ReserveAsync(string wo, string barcode, RotorPartKind kind, CancellationToken token)
+    public async Task ReserveAsync(string wo, string barcode, RotorPartKind kind, CancellationToken token, string? extensionPart = null)
     {
         await using var tx = await db.Database.BeginTransactionAsync(token);
         var plan = (await db.Database.SqlQuery<QuotaPlan>($"""
@@ -55,7 +55,13 @@ public sealed class RotorQuotaService(RotorMonitorDbContext db)
         // U rows protect original barcodes. Their quantity is already in the estimates.
         var front = plan.EstimatedFront + (counts.SingleOrDefault(x => x.Side == "F")?.Quantity ?? 0);
         var rear = plan.EstimatedRear + (counts.SingleOrDefault(x => x.Side == "R")?.Quantity ?? 0);
-        if (!RotorPartRules.HasSharedQuota(plan.Total, isFront ? plan.Front : plan.Rear, kind, front, rear))
+        var extra = extensionPart == null ? 0 : await db.Database.SqlQuery<int>($"""
+            SELECT additional_qty AS "Value" FROM work_order_part_progress p JOIN work_orders w ON w."Id"=p.work_order_id
+            WHERE w."WorkOrderNumber"={wo} AND p.process=1 AND p.part_no={PartTargetProgress.Normalize(extensionPart)}
+            """).SingleOrDefaultAsync(token);
+        var sideLimit = Math.Min(isFront ? plan.Front : plan.Rear,(plan.Total+1L)/2);
+        var extended = extra>0 && front+rear < (long)plan.Total+extra && (isFront ? front : rear)<sideLimit+extra;
+        if (!extended && !RotorPartRules.HasSharedQuota(plan.Total, isFront ? plan.Front : plan.Rear, kind, front, rear))
             throw new ModelProfileException($"Shared Twin quota reached. F {front}, R {rear}, WO target {plan.Total}. " +
                 $"Estimated portion: F {plan.EstimatedFront}, R {plan.EstimatedRear}.", 409);
         var side = isFront ? "F" : "R";

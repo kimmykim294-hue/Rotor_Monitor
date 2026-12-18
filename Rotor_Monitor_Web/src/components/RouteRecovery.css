@@ -1,0 +1,20 @@
+.route-recovery{margin:auto;width:min(680px,94vw);max-height:90dvh;overflow:auto;box-sizing:border-box;border:1px solid #d1e2dc;border-radius:18px;padding:clamp(16px,4vw,30px);color:#183e38;background:#fff;box-shadow:0 20px 80px #0f302d33;font:14px/1.5 system-ui;overflow-wrap:anywhere}
+.route-recovery::backdrop{background:#122f2b80}
+.recovery-head{position:relative;padding:0 42px 14px 0;border-bottom:1px solid #d5e4de}
+.recovery-head small{color:#187566;font-weight:700;letter-spacing:1px}
+.recovery-head h2,.route-recovery h3{margin:5px 0 10px;line-height:1.3}
+.recovery-head button{position:absolute;right:0;top:0;font-size:20px}
+.route-recovery dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:14px}
+.route-recovery dt,.route-recovery label{color:#546c68;font-size:12px}
+.route-recovery dd{margin:2px 0 0;font-weight:600}
+.route-recovery select{display:block;border:1px solid #a9c5bf;color:inherit;width:100%;border-radius:7px;background:#f9fcfa;margin-top:6px;padding:12px;font-size:14px}
+.recovery-note,.recovery-ok,.route-recovery [role=alert]{border-radius:9px;padding:13px 16px;background:#fff6e2;color:#814c0d}
+.recovery-ok{background:#e7f8ef;color:#136046}
+.route-recovery [role=alert]{background:#fff0ed;color:#9e3020}
+.recovery-current{padding:12px 14px;border-radius:8px;background:#eff6f3;margin:10px 0;color:#285246}
+.recovery-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:10px;padding-top:18px;border-top:1px solid #d5e4de;margin-top:18px}
+.route-recovery button,.mes-failures-table button.route-fix{padding:9px 13px;border:1px solid #c3dad3;border-radius:8px;background:white;color:#17493e;cursor:pointer;font-weight:600}
+.route-recovery button.route-fix,.mes-failures-table button.route-fix{background:#117968;color:white;border-color:#117968}
+.mes-failures-table button.route-fix{display:block;white-space:nowrap;margin-bottom:5px;padding:6px 10px}
+.route-recovery button:disabled,.mes-failures-table button.route-fix:disabled{opacity:.55;cursor:default}
+.route-recovery button:enabled:hover,.mes-failures-table button.route-fix:enabled:hover{filter:brightness(.93)}

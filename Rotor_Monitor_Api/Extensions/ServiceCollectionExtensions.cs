@@ -34,6 +34,7 @@ public static class ServiceCollectionExtensions
         services.AddSignalR();
         services.AddSingleton<RotorMonitor.Api.Realtime.OverviewSubscriptions>();
         services.AddHostedService<OverviewBroadcastWorker>();
+        services.AddHostedService<MesFailureBroadcastWorker>();
         services.AddSingleton<ProductionBroadcastWorker>();
         services.AddHostedService(provider => provider.GetRequiredService<ProductionBroadcastWorker>());
         var publicKeyPath = configuration["Authentication:PublicKeyPath"] ?? "Keys/public.key";
@@ -186,6 +187,8 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ProductionHourlySummaryService>();
         services.AddScoped<OperatorHourlySummaryService>();
         services.AddScoped<OperatorPerformanceService>();
+        services.AddScoped<MonthlyRankingService>();
+        services.AddHostedService<MonthlyRankingWorker>();
         services.AddScoped<ProductionIssueService>();
         services.AddScoped<RetentionMaintenanceService>();
         services.AddScoped<DatabaseDiagnosticsService>();

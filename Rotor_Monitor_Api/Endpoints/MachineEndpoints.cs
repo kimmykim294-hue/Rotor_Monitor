@@ -95,6 +95,8 @@ public static class MachineEndpoints
             .WithTags("Machines");
         group.MapGet("/machines/{machineId}/results", GetResultsAsync)
             .WithTags("Machines").WithSummary("Get paged result history for a machine");
+        group.MapGet("/work-orders/results/export-parts", GetExportPartsAsync).WithTags("Machines");
+        group.MapPost("/work-orders/results/export", ExportWorkOrderAsync).WithTags("Machines");
         group.MapGet("/machines/{machineId}/results/export", ExportResults)
             .WithTags("Machines").WithSummary("Export all result details for a machine and work order");
         group.MapGet("/machines/{machineId}/production-history", GetProductionHistoryAsync)
@@ -218,18 +220,50 @@ public static class MachineEndpoints
     private static async Task<IResult> GetResultsAsync(
         string machineId,
         [AsParameters] ResultQueryParameters parameters,
+        HttpRequest request,
         ResultQueryService service,
         CancellationToken cancellationToken)
     {
-        var error = ResultQueryService.Validate(parameters);
+        var error = ResultQueryService.Validate(parameters, request.Query);
         return error is null
             ? Results.Ok(await service.GetByMachineAsync(machineId, parameters, cancellationToken))
             : Results.BadRequest(new { error });
     }
 
+    public sealed record WorkOrderExport(string WorkOrder, string ProcessType, string[] Parts);
+
+    private static IQueryable<ProductionResultEvent> ProductionRows(RotorMonitorDbContext db, string workOrder) =>
+        db.ProductionResultEvents.AsNoTracking().Where(x => x.Disposition == "PRODUCTION" &&
+            x.WorkOrderRecord!.WorkOrderNumber == workOrder);
+
+    private static async Task<IResult> GetExportPartsAsync(string workOrder, string processType,
+        RotorMonitorDbContext db, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(workOrder) || string.IsNullOrWhiteSpace(processType) ||
+            !ProductionProcesses.All.Contains(ProductionProcesses.Normalize(processType)))
+            return Results.BadRequest(new { error = "Invalid work order or process." });
+        var process = ProductionProcesses.Normalize(processType);
+        var parts = await ProductionRows(db, workOrder.Trim()).Where(x => x.ProcessType == process)
+            .GroupBy(x => (x.PartNo ?? "").Trim())
+            .Select(g => new { partNo = g.Key, count = g.Count() })
+            .OrderBy(x => x.partNo).ToListAsync(ct);
+        return Results.Ok(parts);
+    }
+
+    private static IResult ExportWorkOrderAsync(WorkOrderExport request, RotorMonitorDbContext db, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(request.ProcessType) || request.Parts is not { Length: > 0 })
+            return Results.BadRequest(new { error = "Select a process and at least one part." });
+        return WriteResults(null, request.WorkOrder, request.ProcessType, request.Parts, db, ct);
+    }
+
     private static IResult ExportResults(
         string machineId, string? workOrder, string? processType,
-        RotorMonitorDbContext db, CancellationToken cancellationToken)
+        RotorMonitorDbContext db, CancellationToken cancellationToken) =>
+        WriteResults(machineId, workOrder, processType, null, db, cancellationToken);
+
+    private static IResult WriteResults(string? machineId, string? workOrder, string? processType,
+        string[]? parts, RotorMonitorDbContext db, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(workOrder))
             return Results.BadRequest(new { error = "workOrder is required." });
@@ -238,10 +272,9 @@ public static class MachineEndpoints
             return Results.BadRequest(new { error = "Unsupported processType." });
 
         var selectedWorkOrder = workOrder.Trim();
-        var query = db.ProductionResultEvents.AsNoTracking()
-            .Where(x => x.Disposition == "PRODUCTION" &&
-                x.Machine!.MachineId == machineId &&
-                x.WorkOrderRecord!.WorkOrderNumber == selectedWorkOrder);
+        var query = ProductionRows(db, selectedWorkOrder);
+        if (machineId != null) query = query.Where(x => x.Machine!.MachineId == machineId);
+        if (parts != null) query = query.Where(x => parts.Contains((x.PartNo ?? "").Trim()));
         if (processType is not null)
         {
             var normalizedProcess = ProductionProcesses.Normalize(processType);
@@ -254,6 +287,9 @@ public static class MachineEndpoints
             x.ResultAt,
             x.OperatorId,
             x.SerialNumber,
+            x.PartNo,
+            x.Machine!.MachineId,
+            x.Machine.MachineName,
             WorkOrder = x.WorkOrderRecord!.WorkOrderNumber,
             x.WorkOrderRecord.Model,
             x.Shift,
@@ -269,18 +305,19 @@ public static class MachineEndpoints
             x.BalanceDetails.RpmMax,
             x.BalanceDetails.RpmMin,
             x.BalanceDetails.Gav,
-            x.BalanceDetails.Ang
+            x.BalanceDetails.Ang, x.ExtensionNo
         });
-        var safeMachine = FileNamePart(machineId);
+        var safeMachine = FileNamePart(machineId ?? $"All_{processType}");
         var safeWorkOrder = FileNamePart(selectedWorkOrder);
         return Results.Stream(async stream =>
         {
             await using var workbook = new FileStream(Path.GetTempFileName(), FileMode.Create,
                 FileAccess.ReadWrite, FileShare.None, 81920,
                 FileOptions.Asynchronous | FileOptions.DeleteOnClose);
-            var headers = new[] { "TIME", "OPERATOR ID", "SERIAL NUMBER", "WORK ORDER", "MODEL", "SHIFT",
+            var headers = new[] { "TIME", "OPERATOR ID", "SERIAL NUMBER", "PART NO", "WORK ORDER", "MODEL", "SHIFT",
                 "Test Cycle time", "OP Cycle Time (sec)", "RESULT", "P1 Mass", "P1 Phase", "P2 Mass", "P2 Phase", "ST Mass", "ST Phase",
-                "RPM Reference", "RPM Maximum", "RPM Minimum", "Gav", "Ang" };
+                "RPM Reference", "RPM Maximum", "RPM Minimum", "Cavity", "Ang", "Production Type", "Extension No", "MES Status" };
+            if (machineId == null) headers = [.. headers, "MACHINE", "MACHINE ID"];
             using (var document = SpreadsheetDocument.Create(workbook,
                 SpreadsheetDocumentType.Workbook, autoSave: true))
             {
@@ -326,9 +363,9 @@ public static class MachineEndpoints
                         var batch = await remaining.OrderBy(x => x.ResultAt).ThenBy(x => x.Id)
                             .Take(batchSize).ToListAsync(cancellationToken);
                         if (batch.Count == 0) break;
-                        var measurements = await OperatorCycleTimes.ReadAsync(db, machineId,
-                            batch.Select(x => x.Id).ToArray(), null,
-                            DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, false, cancellationToken);
+                        var ids = batch.Select(x => x.Id).ToArray();
+                        var measurements = await OperatorCycleTimes.ReadResultsAsync(db, ids, cancellationToken);
+                        var deliveries = await ResultQueryService.ReadDeliveryStatusesAsync(db, ids, cancellationToken);
                         var cycleTimes = measurements.ToDictionary(x => x.Id!.Value, x => x.ActiveSeconds);
                         foreach (var row in batch)
                         {
@@ -337,16 +374,23 @@ public static class MachineEndpoints
                             var values = new object?[]
                             {
                                 row.ResultAt.ToOffset(TimeSpan.FromHours(7)).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
-                                row.OperatorId, row.SerialNumber, row.WorkOrder, row.Model, row.Shift, row.CycleTimeSeconds,
+                                row.OperatorId, row.SerialNumber, row.PartNo, row.WorkOrder, row.Model, row.Shift, row.CycleTimeSeconds,
                                 cycleTimes.GetValueOrDefault(row.Id), result,
                                 row.P1Mass, row.P1Phase, row.P2Mass, row.P2Phase, row.StMass, row.StPhase,
-                                row.RpmRef, row.RpmMax, row.RpmMin, row.Gav, row.Ang
+                                row.RpmRef, row.RpmMax, row.RpmMin, row.Gav, row.Ang,
+                                row.ExtensionNo.HasValue ? "OVERPRODUCTION" : "NORMAL", row.ExtensionNo,
+                                deliveries.GetValueOrDefault(row.Id)?.State
                             };
                             sheetWriter.WriteStartElement(new Row { RowIndex = rowNumber });
                             foreach (var value in values)
                                 sheetWriter.WriteElement(value is decimal or double or float or int or long
                                     ? CreateNumberCell(value)
                                     : CreateTextCell(value?.ToString() ?? ""));
+                            if (machineId == null)
+                            {
+                                sheetWriter.WriteElement(CreateTextCell(row.MachineName ?? row.MachineId));
+                                sheetWriter.WriteElement(CreateTextCell(row.MachineId));
+                            }
                             sheetWriter.WriteEndElement();
                             rowNumber++;
                         }
@@ -356,7 +400,8 @@ public static class MachineEndpoints
                     }
                     await snapshot.CommitAsync(cancellationToken);
                     sheetWriter.WriteEndElement();
-                    sheetWriter.WriteElement(new AutoFilter { Reference = $"A1:V{Math.Max(1, rowNumber - 1)}" });
+                    var lastColumn = (char)('A' + headers.Length - 1);
+                    sheetWriter.WriteElement(new AutoFilter { Reference = $"A1:{lastColumn}{Math.Max(1, rowNumber - 1)}" });
                     sheetWriter.WriteEndElement();
                 }
                 workbookPart.Workbook.Save();

@@ -23,7 +23,10 @@ globalThis.processTestApi = {
       workOrder: null,
     }, productionOutput: { items: [] } }
   },
-  machineResults: (id, filters) => { calls.push(['results', filters.processType]); return { items: [] } },
+  machineResults: (id, filters) => { calls.push(['results', filters.processType]); return { items: [{
+    eventId: 'test', serialNumber: 'SN1', resultAt: '2026-12-16T01:00:00Z', result: 'PASS',
+    mesDeliveryId: 1, mesStatus: filters.processType === 'ACTIVE_BALANCE' ? 'SENT' : 'WAITING_MES_UNLOCK',
+  }] } },
   machineParameterTrend: (id, { parameter, bucket, processType }) => {
     calls.push(['trend', id, parameter, bucket, processType])
     const average = parameter === 'Gav' ? 1.25 : 92.4
@@ -49,6 +52,12 @@ const server = await createServer({
   } }],
 })
 try {
+  const { RecentLogs } = await server.ssrLoadModule('/src/components/Dashboard.jsx')
+  const activity = renderToStaticMarkup(React.createElement(RecentLogs, {
+    rows: [{ eventId: 'test', serial: 'SN', output: 'PASS', mesStatus: 'WAITING_MES_UNLOCK', mesDeliveryId: 1 }],
+  }))
+  assert.ok(activity.includes('OUTPUT</th><th>PRODUCTION TYPE</th><th>MES STATUS</th>'))
+  assert.ok(activity.includes('Waiting MES Unlock'))
   const { default: MachineDetail } = await server.ssrLoadModule('/src/pages/MachineDetail.jsx')
   const { default: RecordDetail } = await server.ssrLoadModule('/src/pages/BalanceRecordDetail.jsx')
   const { systems } = await server.ssrLoadModule('/src/data/dashboardData.js')
@@ -59,6 +68,8 @@ try {
     }))
     assert.match(html, /aria-label="Machine process"/)
     assert.match(html, /Current process: Insert/)
+    assert.ok(html.includes('OUTPUT</th><th>PRODUCTION TYPE</th><th>MES STATUS</th>'))
+    assert.ok(html.includes(systemKey === 'balance' ? 'mes-delivery-badge--sent' : 'mes-delivery-badge--waiting_mes_unlock'))
     assert.match(html, /Today/); assert.match(html, /Last 7 days/); assert.match(html, /Last 30 days/)
     assert.ok(!html.includes('type="date"'), 'No new date input')
     assert.match(html, systemKey === 'balance' ? /BAL-WO/ : /INS-WO/)
@@ -83,7 +94,7 @@ try {
     assert.match(recordHtml, /Balance Planes/)
     assert.match(recordHtml, /Speed Range/)
     if (systemKey === 'magnet') {
-      assert.ok(recordHtml.includes('Workpiece Weight (Gav)</dt><dd>3</dd>'))
+      assert.ok(recordHtml.includes('Workpiece Weight (Cavity)</dt><dd>3</dd>'))
       assert.match(recordHtml, /127\.25/)
       assert.match(recordHtml, /2456/)
     }
@@ -104,7 +115,7 @@ try {
       delete globalThis.groupFixture
       assert.ok(html.includes(groupBy === 'ang' ? '>0\u00b0<' : '>0<'))
       assert.ok(html.includes(groupBy === 'ang' ? '>12.5\u00b0<' : '>12.5<'))
-      assert.ok(html.includes(groupBy === 'ang' ? 'No Ang' : 'No Gav'))
+      assert.ok(html.includes(groupBy === 'ang' ? 'No Ang' : 'No Cavity'))
       assert.match(html, /50%.*<tfoot>.*75%/)
     }
     const path = '/' + systemKey + '/machine/001122334455'
@@ -123,7 +134,7 @@ try {
         assert.deepEqual(calls.filter(([type]) => type === 'trend'), [
           ['trend', '001122334455', parameter, days === 1 ? 'hour' : 'day', systems[systemKey].processType],
         ])
-        const label = parameter === 'Gav' ? 'Workpiece Weight (Gav)' : 'Balancing Angle (Ang)'
+        const label = parameter === 'Gav' ? 'Workpiece Weight (Cavity)' : 'Balancing Angle (Ang)'
         assert.ok(html.includes(`aria-label="${label} trend"`))
         assert.ok(html.includes(days === 1 ? '08:00' : '15/12'))
         assert.ok(html.includes('Average ' + (parameter === 'Gav' ? 1.25 : 92.4).toLocaleString()))

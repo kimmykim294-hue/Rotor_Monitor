@@ -24,3 +24,19 @@ td button.mes-delivery-badge--excluded_ng { color: #53626a; background: #eef1f3;
 .mes-delivery-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 td button.mes-delivery-badge:hover { filter: brightness(.96); }
 td button.mes-delivery-badge:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+
+.wo-mes-lock {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  padding: 12px 16px;
+  background: #fff6e4;
+  color: #814607;
+  border-bottom: 1px solid #efdab3;
+  font-size: .82rem;
+  overflow-wrap: anywhere;
+}
+.wo-mes-lock details { flex-basis: 100%; }
+.wo-mes-lock summary { cursor: pointer; }
+.wo-mes-lock p { margin: 6px 0; }

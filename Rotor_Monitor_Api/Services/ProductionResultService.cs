@@ -32,6 +32,7 @@ public sealed class ProductionResultService(
     ProductionBroadcastWorker? broadcasts = null)
 {
     private static readonly HashSet<string> ValidResults = ["PASS", "FAIL", "NG"];
+    private sealed record Allowance(int? Target,int? Extension);
     private readonly int _retentionDays = retentionOptions.Value.CompletedWorkOrderDays;
     private readonly int _planningReceiptDays = Math.Max(1, planningOptions.Value.ReceiptRetentionDays);
 
@@ -152,16 +153,21 @@ public sealed class ProductionResultService(
                 issueCategory = "ARCHIVED_LATE_RESULT";
             var part = string.IsNullOrWhiteSpace(request.Production.PartNo) ? null : PartTargetProgress.Normalize(request.Production.PartNo);
             int? partTarget = null;
+            int? extensionNo = null;
             if (issueCategory is null && part != null)
             {
                 await db.Database.ExecuteSqlInterpolatedAsync($"""
                     INSERT INTO work_order_part_targets(work_order_id,part_no,first_result_at)
                     VALUES ({workOrder.Id},{part},{receivedAt}) ON CONFLICT DO NOTHING
                     """, cancellationToken);
-                partTarget = await db.Database.SqlQuery<int?>($"""
-                    SELECT plan_qty AS "Value" FROM work_order_part_targets
-                    WHERE work_order_id={workOrder.Id} AND part_no={part}
+                var allowance = await db.Database.SqlQuery<Allowance>($"""
+                    SELECT t.plan_qty + coalesce(p.additional_qty,0) AS "Target",nullif(p.extension_count,0) AS "Extension"
+                    FROM work_order_part_targets t LEFT JOIN work_order_part_progress p ON p.work_order_id=t.work_order_id
+                        AND p.part_no=t.part_no AND p.process={ProductionProcessValueConverter.ToCode(processType)}
+                    WHERE t.work_order_id={workOrder.Id} AND t.part_no={part}
                     """).SingleAsync(cancellationToken);
+                partTarget = allowance.Target;
+                extensionNo = allowance.Extension;
             }
             var latest = await db.SerialLatestResults.Include(x => x.ProductionResultEvent)
                 .ThenInclude(x => x.Machine).SingleOrDefaultAsync(
@@ -186,6 +192,7 @@ public sealed class ProductionResultService(
             var entity = new ProductionResultEvent
             {
                 EventId = request.EventId,
+                ExtensionNo = extensionNo,
                 SchemaVersion = request.SchemaVersion,
                 ProcessType = processType,
                 ResultAt = request.ResultAt,
@@ -372,8 +379,9 @@ public sealed class ProductionResultService(
                 }
             }
 
-            await UpsertProcessSummaryAsync(db, workOrder.Id, processType, result, request.ResultAt,
+            var summaryChanged = await UpsertProcessSummaryAsync(db, workOrder.Id, processType, result, request.ResultAt,
                 receivedAt, currentPassDelta, currentFailDelta, currentTestFailDelta, cancellationToken);
+            if (summaryChanged == 0) throw new WorkOrderProcessFullException(workOrderNo, processType);
             await db.Database.ExecuteSqlInterpolatedAsync($"""
                 UPDATE work_orders SET "FirstResultAt"=LEAST(COALESCE("FirstResultAt",{request.ResultAt}),{request.ResultAt}),
                     "LastResultAt"=GREATEST(COALESCE("LastResultAt",{request.ResultAt}),{request.ResultAt}),
@@ -528,7 +536,7 @@ public sealed class ProductionResultService(
                 "SourceScheduleId"=EXCLUDED."SourceScheduleId","ScheduleNo"=EXCLUDED."ScheduleNo",
                 "SourceType"=EXCLUDED."SourceType","WorkOrderRefId"=EXCLUDED."WorkOrderRefId",
                 "Model"=EXCLUDED."Model","TargetQtySnapshot"=EXCLUDED."TargetQtySnapshot",
-                "LineCode"=EXCLUDED."LineCode","RouteCode"=NULL,
+                "LineCode"=EXCLUDED."LineCode","RouteCode"=NULL,"Flag"=NULL,
                 "DpsStartDate"=EXCLUDED."DpsStartDate","MesStartDate"=EXCLUDED."MesStartDate",
                 "SourceUpdatedAt"=EXCLUDED."SourceUpdatedAt","LastSyncedAt"=EXCLUDED."LastSyncedAt",
                 "PreparationStatus"='DISCOVERED',"PartTargetsReady"=false,"ModelProfileFound"=false,
@@ -593,6 +601,7 @@ public sealed class ProductionResultService(
                 "FirstResultAt"=LEAST(COALESCE(work_order_process_summaries."FirstResultAt",{resultAt}),{resultAt}),
                 "LastResultAt"=GREATEST(COALESCE(work_order_process_summaries."LastResultAt",{resultAt}),{resultAt}),
                 "UpdatedAt"=GREATEST(work_order_process_summaries."UpdatedAt",{updatedAt})
+            WHERE work_order_process_summaries."Status"=1
             """, token);
     }
 }

@@ -66,6 +66,18 @@ public sealed class RetentionMaintenanceService(
             {
                 var now = clock.GetUtcNow();
                 var due = now.AddDays(-policy.Value.CompletedWorkOrderDays);
+                // Reconcile concurrent production completion and the last MES confirmation
+                // if neither transaction saw the other's commit.
+                await db.Database.ExecuteSqlRawAsync("""
+                    WITH ready AS MATERIALIZED (
+                        SELECT "Id",mes_retention_start("WorkOrderRefId","ProcessType","CompletedAt")
+                            + mes_retention_delay AS due
+                        FROM work_order_process_summaries
+                        WHERE "Status"=2 AND "PurgeAfter" IS NULL AND mes_retention_delay IS NOT NULL
+                    )
+                    UPDATE work_order_process_summaries s SET "PurgeAfter"=r.due FROM ready r
+                    WHERE r."Id"=s."Id" AND r.due IS NOT NULL AND s."PurgeAfter" IS NULL AND s."Status"=2
+                    """, ct);
                 var scopes = await WithoutLiveProduction(db.WorkOrderProcessSummaries.AsNoTracking())
                     .Where(x => (x.Status == "COMPLETED" && x.CompletedAt <= due && x.PurgeAfter <= now &&
                             (x.LastResultAt == null || x.LastResultAt <= due)) ||
@@ -223,6 +235,16 @@ public sealed class RetentionMaintenanceService(
         var summary = await db.WorkOrderProcessSummaries.SingleOrDefaultAsync(x => x.Id == summaryId, ct);
         if (summary == null || summary.DetailRetentionCompletedAt != null) return new(false, true);
         var now = clock.GetUtcNow();
+        var process = ProductionProcessValueConverter.ToCode(summary.ProcessType);
+        var workOrder = await db.WorkOrders.Where(w => w.Id == key.Value).Select(w => w.WorkOrderNumber).SingleAsync(ct);
+        var deliveryKey = $"mes-delivery:{workOrder}:{summary.ProcessType}";
+        if (!await db.Database.SqlQuery<bool>($"SELECT pg_try_advisory_xact_lock(hashtextextended({deliveryKey},0)) AS \"Value\"").SingleAsync(ct))
+            return new(false, false, "MES delivery in progress.");
+        var confirmed = await db.Database.SqlQuery<DateTimeOffset?>($"""
+            SELECT mes_retention_start({key.Value},{process},{summary.CompletedAt}) AS "Value"
+            """).SingleAsync(ct);
+        if (confirmed == null || confirmed > now.AddDays(-policy.Value.CompletedWorkOrderDays))
+            return new(false, false, "Waiting for confirmed MES delivery and its retention period.");
         if (summary.Status == "COMPLETED")
         {
             var due = now.AddDays(-policy.Value.CompletedWorkOrderDays);

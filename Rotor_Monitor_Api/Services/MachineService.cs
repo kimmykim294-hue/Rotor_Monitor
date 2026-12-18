@@ -20,8 +20,8 @@ public sealed class MachineService(
 
     public static string? Validate(HeartbeatRequest request)
     {
-        if (string.IsNullOrWhiteSpace(request.MachineId))
-            return "machineId is required.";
+        if (request.MachineName?.Length > 150)
+            return "machineName must not exceed 150 characters.";
         if (MachineRegistrationService.NormalizeMacAddress(request.MacAddress) is null)
             return "macAddress must be a valid 12-digit MAC address.";
         if (!MachineStatus.TryNormalize(request.Status, out _))
@@ -53,9 +53,9 @@ public sealed class MachineService(
         var lastProcessHeartbeat = await db.Machines.AsNoTracking().Where(x => x.MachineId == machineId)
             .Select(x => x.LastProcessHeartbeatAt).SingleOrDefaultAsync(cancellationToken);
         if (lastProcessHeartbeat >= now)
-            return new { accepted = true, ignoredAsStale = true, machineId };
+            return new { accepted = true, ignoredAsStale = true, macAddress = machineId };
         var registeredMachine = await machineRegistrationService.RegisterFromHeartbeatAsync(
-            request.MachineId, request.MacAddress, request.DeviceName, request.MachineVersion, processType,
+            request.MachineName, request.MacAddress, request.DeviceName, request.MachineVersion, processType,
             now, cancellationToken);
 
         // Serialize heartbeat transitions with production ingestion. Persist the count and
@@ -158,7 +158,7 @@ public sealed class MachineService(
             {
                 accepted = true,
                 ignoredAsStale = true,
-                machineId,
+                macAddress = machineId,
                 status = current.Status,
                 message = current.StatusMessage,
                 lastHeartbeatAt = current.LastHeartbeatAt
@@ -186,7 +186,7 @@ public sealed class MachineService(
                 "Heartbeat for {MachineId} was saved but realtime notification failed.",
                 machineId);
         }
-        return new { accepted = true, ignoredAsStale = false, machineId, status, message = statusMessage };
+        return new { accepted = true, ignoredAsStale = false, macAddress = machineId, status, message = statusMessage };
     }
 
     private async Task CompleteCurrentWorkOrderAsync(string machineId, DateTimeOffset occurredAt,

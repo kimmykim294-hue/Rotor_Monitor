@@ -1,9 +1,12 @@
 namespace RotorMonitor.Api.Domain;
 
+public enum ScheduleFlag : short { Unknown, Unproduced, InProduction, Closed }
+
 public sealed class PlanningSchedule
 {
     public long Id { get; set; }
     public long SourceScheduleId { get; set; }
+    public ScheduleFlag? Flag { get; set; }
     public string ScheduleNo { get; set; } = "";
     public string SourceType { get; set; } = "PLANNING";
     public long? WorkOrderRefId { get; set; }

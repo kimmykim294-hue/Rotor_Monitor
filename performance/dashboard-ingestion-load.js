@@ -55,13 +55,12 @@ export function ingest() {
     eventId,
     resultAt: at,
     machine: {
-      machineId: `LOAD-M${String(machineNumber).padStart(3, '0')}`,
       machineName: `Load machine ${machineNumber}`,
       groupName: 'LOAD',
       lineName: `LINE-${(machineNumber - 1) % 10 + 1}`,
       stationName: `STATION-${machineNumber}`,
       operatorId: 'LOAD-OPERATOR',
-      macAddress: null,
+      macAddress: `02FE${machineNumber.toString(16).padStart(8, '0')}`,
     },
     production: {
       workOrder: `LOAD-WO-${String(machineNumber).padStart(3, '0')}`,

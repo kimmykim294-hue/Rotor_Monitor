@@ -12,7 +12,7 @@ public sealed class MesDeliveryRecheckService(RotorMonitorDbContext db, ModelPro
         public bool SharedTwin => Detail?.StartsWith("Shared Twin history contains", StringComparison.Ordinal) == true;
     }
     private sealed record Attempt(long Id, long RouteId, string GroupName, string Station, string Section,
-        string Line, string State, int? Status, string? Response);
+        string Line, string State, int? Status, string? Response, int? BeforeQuantity);
     private sealed record KnownRoute(string Part, string Line, string GroupName, string Station);
     public sealed record Summary(int Total, int Confirmed, int Queued, int Held, int Skipped, string[] Errors, string[] Reasons);
 
@@ -149,6 +149,7 @@ public sealed class MesDeliveryRecheckService(RotorMonitorDbContext db, ModelPro
         foreach (var order in failures.Where(x => !protectedIds.Contains(x.Id)).GroupBy(x => x.Wo))
         {
             RotorMonitor.Api.Contracts.MesTestDataRow[] rows;
+            System.Text.Json.JsonElement yieldData;
             string? twinBlocker = null;
             var checkTwin = order.Any(x => x.SharedTwin) && !await db.Database.SqlQuery<bool>($"""
                 SELECT EXISTS(SELECT FROM rotor_quota WHERE wo={order.Key}) AS "Value"
@@ -157,6 +158,8 @@ public sealed class MesDeliveryRecheckService(RotorMonitorDbContext db, ModelPro
                 .SingleOrDefaultAsync(x => x.WorkOrderNumber == order.Key, token) : null;
             try
             {
+                yieldData = System.Text.Json.JsonSerializer.SerializeToElement(
+                    await profiles.DiscoverAsync(order.Key, null, token, allowEmpty: true));
                 var start = order.Min(x => x.Received);
                 if (wo != null && (wo.FirstResultAt ?? wo.CreatedAt) < start) start = wo.FirstResultAt ?? wo.CreatedAt;
                 rows = await profiles.ReadTestHistoryAsync(order.Key, start, token);
@@ -266,7 +269,7 @@ public sealed class MesDeliveryRecheckService(RotorMonitorDbContext db, ModelPro
                     var attempts = await db.Database.SqlQuery<Attempt>($"""
                         SELECT a.id AS "Id",r.id AS "RouteId",r.group_name AS "GroupName",r.station AS "Station",
                                r.section AS "Section",p.line AS "Line",mes_attempt_state_name(a.state) AS "State",
-                               a.http_status AS "Status",a.response AS "Response"
+                               a.http_status AS "Status",a.response AS "Response",a.before_quantity AS "BeforeQuantity"
                         FROM mes_wo_attempt a JOIN mes_wo_route r ON r.id=a.route_id
                         JOIN mes_wo_plan p ON p.id=r.plan_id WHERE a.result_id={item.Id}
                         """).ToListAsync(token);
@@ -346,6 +349,13 @@ public sealed class MesDeliveryRecheckService(RotorMonitorDbContext db, ModelPro
                     if (supported.Length == 1 && matches.Length > 1 &&
                         matches.Count(x => Same(x.GroupName, supported[0].GroupName)) == 1)
                         matches = supported;
+                    // Barcode reconciliation identifies a piece, never a valid WO group on its own.
+                    bool HasYield(string? group, int? before) =>
+                        yieldData.TryGetProperty("totals", out var totals) &&
+                        Same(yieldData.GetProperty("modelName").GetString(), piece.Model) &&
+                        totals.EnumerateObject().Any(g => Same(group, g.Name) &&
+                            g.Value.GetProperty(item.Result == "FAIL" ? "fail" : "pass") is { ValueKind: System.Text.Json.JsonValueKind.Number } value &&
+                            value.TryGetInt32(out var qty) && qty > Math.Max(0, before ?? 0));
                     var possible = (from row in matches
                         from candidate in attempts
                         where (candidate.State != "REJECTED" || Acknowledged(candidate)) &&
@@ -377,6 +387,7 @@ public sealed class MesDeliveryRecheckService(RotorMonitorDbContext db, ModelPro
                             continue;
                         }
                         var observed = preferred.Length == 1 ? preferred[0].Row : matches[0];
+                        if (!HasYield(observed.GroupName, null)) { Hold("Group absent from MES yield"); continue; }
                         station = new(piece.LineName, preferred.Length == 1 ? preferred[0].SectionName ?? "" : "",
                             observed.GroupName!.Trim(), observed.StationName!.Trim());
                     }
@@ -388,6 +399,7 @@ public sealed class MesDeliveryRecheckService(RotorMonitorDbContext db, ModelPro
                             continue;
                         }
                         var (attempt, observed) = possible[0];
+                        if (!HasYield(attempt.GroupName, attempt.BeforeQuantity)) { Hold("Group not confirmed by MES yield"); continue; }
                         var exactStation = Same(observed.StationName, attempt.Station);
                         station = new(attempt.Line, exactStation ? attempt.Section : "", attempt.GroupName, observed.StationName!.Trim());
                         await db.Database.ExecuteSqlInterpolatedAsync($"""
@@ -397,7 +409,7 @@ public sealed class MesDeliveryRecheckService(RotorMonitorDbContext db, ModelPro
                     }
                     var destination = System.Text.Json.JsonSerializer.Serialize(station);
                     var detail = attempts.Count == 0 ? "Confirmed from MES history without a local send."
-                        : "Confirmed by MES barcode history.";
+                        : "Confirmed by MES yield and barcode history.";
                     await db.Database.ExecuteSqlInterpolatedAsync($"""
                         UPDATE mes_delivery SET state=mes_delivery_state_code('SENT'),destination={destination}::jsonb,
                             detail={detail},updated_at=now(),next_retry_at=NULL WHERE result_id={item.Id};

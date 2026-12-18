@@ -340,7 +340,10 @@ public static class WorkOrderEndpoints
             LatestOutputAt = summaries.Where(x => x.ProcessType == process.ProcessType)
                 .Max(x => x.LastResultAt)
         }).ToArray();
-        return Results.Ok(new { workOrder, order.Model, order.TargetQty, processes = timedProcesses });
+        var extensions = new Dictionary<string,List<ProductionExtensionService.Progress>>();
+        foreach (var process in ProductionProcesses.All)
+            extensions[process] = await ProductionExtensionService.ReadAsync(db, [workOrder], process, cancellationToken);
+        return Results.Ok(new { workOrder, order.Model, order.TargetQty, processes = timedProcesses, extensions });
     }
 
     private static async Task<WorkOrderYieldMachine[]> NameYieldMachinesAsync(
@@ -443,10 +446,11 @@ public static class WorkOrderEndpoints
     private static async Task<IResult> GetResultsAsync(
         string workOrder,
         [AsParameters] ResultQueryParameters parameters,
+        HttpRequest request,
         ResultQueryService service,
         CancellationToken cancellationToken)
     {
-        var error = ResultQueryService.Validate(parameters);
+        var error = ResultQueryService.Validate(parameters, request.Query);
         return error is null
             ? Results.Ok(await service.GetByWorkOrderAsync(workOrder, parameters, cancellationToken))
             : Results.BadRequest(new { error });

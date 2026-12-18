@@ -4,6 +4,7 @@ const Icon=({name,size=20})=><svg className="icon" width={size} height={size} vi
 import { systems } from '../data/dashboardData.js'
 import { useState } from 'react'
 import './MesDeliveryBadge.css'
+import { DeliveryHistory } from './PartDeliveries.jsx'
 
 
 
@@ -29,7 +30,7 @@ function Sidebar({systemKey,changeSystem,page,setPage,machineCount,username,role
    <div className="user"><UserAvatar key={photo} username={username} roles={roles} photo={photo}/><span><strong>{username}</strong><button type="button" className="logout-button" onClick={onLogout}>Sign out</button></span></div>
  </div></aside>
 }
-function Topbar({system,connected,username,roles,photo}){return <header><div className="crumb"><span>Rotor Traceability</span><Icon name="chev" size={13}/><b>{system.name}</b></div><div className="head-actions"><span className={'live '+(connected===false?'disconnected':'')}><i/>{connected===false?'RECONNECTING':connected===null?'API':'LIVE'}</span><span className="date">{new Date().toLocaleString('en-GB',{timeZone:'Asia/Bangkok',dateStyle:'medium',timeStyle:'short'})}</span><UserAvatar key={photo} username={username} roles={roles} photo={photo}/></div></header>}
+function Topbar({system,connected,username,roles,photo,children}){return <header><div className="crumb"><span>Rotor Traceability</span><Icon name="chev" size={13}/><b>{system.name}</b></div><div className="head-actions">{children}<span className={'live '+(connected===false?'disconnected':'')}><i/>{connected===false?'RECONNECTING':connected===null?'API':'LIVE'}</span><span className="date">{new Date().toLocaleString('en-GB',{timeZone:'Asia/Bangkok',dateStyle:'medium',timeStyle:'short'})}</span><UserAvatar key={photo} username={username} roles={roles} photo={photo}/></div></header>}
 
 function PageTitle({system,title,sub,back}){return <div className="page-title"><div>{back&&<button className="back" onClick={back}><Icon name="back" size={18}/></button>}<span><small>{system.name.toUpperCase()}</small><h1>{title}</h1><p>{sub}</p></span></div></div>}
 
@@ -84,12 +85,23 @@ function ProductionComboChart({data,bucket='hour'}){
 function StatusPanel({machines}){let groups=['Online','Idle','Alarm'];return <article className="panel status-panel"><SectionHead title="Machine Status" sub="Current machine state"/><div className="availability"><div className="availability-ring" style={{'--online':`${machines.length?machines.filter(m=>m.status==='Online').length/machines.length*100:0}%`}}><span><strong>{machines.length}</strong><small>MACHINES</small></span></div><div>{groups.map(s=>{let n=machines.filter(m=>m.status===s).length;return n>0&&<p key={s} className={s.toLowerCase()}><i/>{s}<strong>{n}</strong></p>})}</div></div></article>}
 function SectionHead({title,sub,action}){return <div className="section-head"><div><h2>{title}</h2><p>{sub}</p></div>{action&&<button>{action}<Icon name="chev" size={15}/></button>}</div>}
 function MachineCard({machine,open,accent}){let max=machine.speed>100?5000:40;return <button className="machine-card" onClick={open}><div className="mc-top"><div className="machine-art" style={{'--mc':accent}}><i/><b/></div><span className={'badge '+machine.status.toLowerCase()}><i/>{machine.status}</span><Icon name="chev" size={17}/></div><h3>{machine.name}</h3><p>{machine.id}</p><div className="mc-values"><span>Current speed<strong>{machine.speed.toLocaleString()} <small>{machine.speed>100?'RPM':'pcs/min'}</small></strong></span><span>Today output<strong>{machine.output.toLocaleString()} <small>pcs</small></strong></span></div><div className="load"><i style={{width:`${Math.max(3,machine.speed/max*100)}%`,background:accent}}/></div></button>}
-function RecentLogs({onOpenRecord,rows=[]}){return <section className="panel recent"><SectionHead title="Recent System Activity" sub="Latest completed production records"/><LogTable rows={rows} onOpenRecord={onOpenRecord} showMachine/></section>}
+function RecentLogs({ onOpenRecord, rows = [] }) {
+  return <section className="panel recent">
+    <SectionHead title="Recent System Activity" sub="Latest completed production records"/>
+    <MesLogTable rows={rows} onOpenRecord={onOpenRecord} showMachine/>
+  </section>
+}
 
+export function MesLogTable({ rows, ...props }) {
+  const [delivery, setDelivery] = useState(null)
+  const current = delivery && (rows.find(row => row.mesDeliveryId === delivery.mesDeliveryId) ?? delivery)
+  return <>
+    <LogTable {...props} rows={rows} showMesStatus onOpenMesStatus={setDelivery}/>
+    {current && <DeliveryHistory row={current} close={() => setDelivery(null)}/>}
+  </>
+}
 
-
-
-function LogTable({rows,detailed,onOpenRecord,showMachine=false,showMesStatus=false,onOpenMesStatus,showOpCycleTime=false,showTestCycleTime=true}){return <div className="table-wrap"><table><thead><tr>{['TIME',...(showMachine?['MACHINE']:[]),'OPERATOR ID','SERIAL NUMBER','WORK ORDER','MODEL','SHIFT',...(detailed?[...(showTestCycleTime?['TEST CYCLE TIME']:[]),...(showOpCycleTime?['OP CYCLE TIME']:[]),'END TIME']:[]),'OUTPUT',...(showMesStatus?['MES STATUS']:[]),''].map((x,i)=><th key={i}>{x}</th>)}</tr></thead><tbody>{rows.map((r,index)=>{const recordKey=r.eventId||r.serial;return <tr className={onOpenRecord?'clickable-row':''} key={`${recordKey}-${index}`} onClick={onOpenRecord?()=>onOpenRecord(recordKey):undefined}><td><span className="time"><i/>{r.time}</span></td>{showMachine&&<td><span className="table-machine"><strong>{r.machineName||r.machine||'—'}</strong><small>{r.machine&&r.machine!==r.machineName?r.machine:''}</small></span></td>}<td>{r.operation}</td><td><strong>{r.serial}</strong></td><td>{r.work}</td><td>{r.model}</td><td>{r.shift}</td>{detailed&&<>{showTestCycleTime && <td>{r.cycleTime}</td>}{showOpCycleTime && <td title={r.opCycleDescription}>{r.opCycleTime}</td>}<td>{r.end}</td></>}<td><span className={'output '+r.output.toLowerCase()}><Icon name={r.output==='PASS'?'check':'clock'} size={12}/>{r.output}</span></td>{showMesStatus && <td><MesStatus row={r} onOpen={onOpenMesStatus}/></td>}<td><button aria-label={onOpenRecord?`View balance detail for ${r.serial}`:'View record'} onClick={event=>{event.stopPropagation();onOpenRecord?.(recordKey)}}><Icon name="chev" size={15}/></button></td></tr>})}</tbody></table></div>}
+function LogTable({rows,showPartNo=false,detailed,onOpenRecord,showMachine=false,showMesStatus=false,onOpenMesStatus,showOpCycleTime=false,showTestCycleTime=true}){return <div className="table-wrap"><table><thead><tr>{['TIME',...(showMachine?['MACHINE']:[]),'OPERATOR ID',showPartNo?'PART NO':'SERIAL NUMBER','WORK ORDER','MODEL','SHIFT',...(detailed?[...(showTestCycleTime?['TEST CYCLE TIME']:[]),...(showOpCycleTime?['OP CYCLE TIME']:[]),'END TIME']:[]),'OUTPUT',...(showMesStatus?['PRODUCTION TYPE','MES STATUS']:[]),''].map((x,i)=><th key={i}>{x}</th>)}</tr></thead><tbody>{rows.map((r,index)=>{const recordKey=r.eventId||r.serial;return <tr className={onOpenRecord?'clickable-row':''} key={`${recordKey}-${index}`} onClick={onOpenRecord?()=>onOpenRecord(recordKey):undefined}><td><span className="time"><i/>{r.time}</span></td>{showMachine&&<td><span className="table-machine"><strong>{r.machineName||r.machine||'—'}</strong><small>{r.machine&&r.machine!==r.machineName?r.machine:''}</small></span></td>}<td>{r.operation}</td><td><strong>{showPartNo?(r.partNo||'—'):r.serial}</strong></td><td>{r.work}</td><td>{r.model}</td><td>{r.shift}</td>{detailed&&<>{showTestCycleTime && <td>{r.cycleTime}</td>}{showOpCycleTime && <td title={r.opCycleDescription}>{r.opCycleTime}</td>}<td>{r.end}</td></>}<td><span className={'output '+r.output.toLowerCase()}><Icon name={r.output==='PASS'?'check':'clock'} size={12}/>{r.output}</span></td>{showMesStatus && <><td>{r.extensionNo ? <span className="extra-production">Overproduction #{r.extensionNo}</span> : 'Normal'}</td><td><MesStatus row={r} onOpen={onOpenMesStatus}/></td></>}<td><button aria-label={onOpenRecord?`View balance detail for ${r.serial}`:'View record'} onClick={event=>{event.stopPropagation();onOpenRecord?.(recordKey)}}><Icon name="chev" size={15}/></button></td></tr>})}</tbody></table></div>}
 
 export { Icon, Sidebar, Topbar, PageTitle, Stat, ProductionComboChart as ProductionChart, StatusPanel, SectionHead, MachineCard, RecentLogs, LogTable }
 function MesStatus({ row, onOpen }) {
@@ -103,7 +115,10 @@ function MesStatus({ row, onOpen }) {
     SENT: 'Sent',
     SENT_PENDING_PROFILE: 'Sent · verifying profile',
     UNVERIFIED: 'Unverified',
+    WAITING_MES_UNLOCK: 'Waiting MES Unlock',
     NEEDS_REVIEW: 'Needs review',
+    MES_FULL: 'MES Full',
+    MES_CLOSED: 'MES Closed',
     WO_FULL: 'WO full',
     EXCLUDED_NG: 'Excluded (NG)',
   }

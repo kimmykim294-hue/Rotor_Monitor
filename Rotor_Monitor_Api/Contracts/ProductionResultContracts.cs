@@ -14,7 +14,6 @@ public sealed record ProductionResultRequest(
     [DefaultValue(1), Range(1, 1, ErrorMessage = "schemaVersion must be 1.")] int SchemaVersion = 1);
 
 public sealed record MachinePayload(
-    [Required, MaxLength(100)] string MachineId,
     [Required, MaxLength(150)] string MachineName,
     [MaxLength(100)] string? LineName,
     [MaxLength(100)] string? OperatorId,

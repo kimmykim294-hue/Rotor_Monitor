@@ -76,7 +76,8 @@ internal static class PartTargetProgress
         var changed = await db.Database.ExecuteSqlInterpolatedAsync($"""
             UPDATE work_order_process_summaries s
             SET "Status"={WorkOrderStatusValueConverter.ToCode("COMPLETED")},"CompletedAt"={completedAt},
-                "PurgeAfter"={completedAt.AddDays(retentionDays)},
+                mes_retention_delay={TimeSpan.FromDays(retentionDays)},
+                "PurgeAfter"=mes_retention_start(s."WorkOrderRefId",s."ProcessType",{completedAt})+{TimeSpan.FromDays(retentionDays)},
                 "CompletionSource"={CompletionSourceValueConverter.ToCode("LOCAL_PART_TARGETS_REACHED")},
                 "UpdatedAt"=GREATEST(s."UpdatedAt",{completedAt})
             WHERE s."WorkOrderRefId"={wo} AND s."ProcessType"={ProductionProcessValueConverter.ToCode(process)}
@@ -89,7 +90,7 @@ internal static class PartTargetProgress
                     AND p.process={ProductionProcessValueConverter.ToCode(process)} AND p.part_no=t.part_no
                   WHERE t.work_order_id={wo}
                     AND (t.lookup_status <> {(short)PartTargetLookupStatus.Ready}
-                         OR t.plan_qty IS NULL OR COALESCE(p.current_pass_qty,0) < t.plan_qty))
+                         OR t.plan_qty IS NULL OR COALESCE(p.current_pass_qty,0) < t.plan_qty + COALESCE(p.additional_qty,0)))
             """, token);
         return changed == 1;
     }

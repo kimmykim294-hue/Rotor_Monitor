@@ -1,9 +1,10 @@
 import { useVisiblePolling } from '../hooks/useVisiblePolling.js'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { formatDateTime, rotorApi } from '../api/rotorApi.js'
 import { useApiResource } from '../hooks/useApiResource.js'
 import { Icon } from '../components/Dashboard.jsx'
 import { navigate } from '../useRoute.js'
+import RouteRecovery from '../components/RouteRecovery.jsx'
 import './SystemJobs.css'
 import './SystemJobs.polish.css'
 
@@ -17,7 +18,17 @@ export default function SystemJobs({ canManageSettings }) {
   const [planningPage, setPlanningPage] = useState(1)
   const [planningPageSize, setPlanningPageSize] = useState(10)
   const [showDatabase, setShowDatabase] = useState(false)
-  const [activePanel, setActivePanel] = useState(null)
+  const [activePanel, setActivePanel] = useState(() =>
+    new URLSearchParams(window.location.search).get('panel') === 'failures' ? 'failures' : null)
+  useEffect(() => {
+    const open = () => {
+      setActivePanel('failures')
+      setRefresh(value => value + 1)
+      window.scrollTo(0, 0)
+    }
+    window.addEventListener('rotor:openFailures', open)
+    return () => window.removeEventListener('rotor:openFailures', open)
+  }, [])
   const togglePanel = panel => setActivePanel(current => current === panel ? null : panel)
   const closePanel = () => setActivePanel(null)
   const resource = useApiResource(options => rotorApi.systemJobs({ jobPage, jobPageSize,
@@ -89,7 +100,6 @@ function planningIssue(item) {
   const issues = {
     AUTH_REQUIRED: { status: 'Authentication required', priority: 'critical', priorityLabel: 'Action required', problem: 'MES session is unavailable', detail: 'Planning details cannot be loaded without authentication.', action: 'Sign in to MES', actionDetail: 'Then refresh or wait for the worker.' },
     NEEDS_REVIEW: { status: 'Needs review', priority: 'critical', priorityLabel: 'Action required', problem: 'Planning data is incomplete or invalid', detail: 'A required value could not be prepared automatically.', action: 'Review planning data', actionDetail: 'Correct the missing value and refresh.' },
-    WORK_NOT_OPENED: { status: 'WO not opened', priority: 'waiting', priorityLabel: 'Waiting', problem: 'Work order is not open for production', detail: 'Planning has not supplied a routeCode.', action: 'Wait for Planning', actionDetail: 'The next sync will check this WO again.' },
     OVERDUE_WAITING: { status: 'Overdue waiting', priority: 'waiting', priorityLabel: '60-day hold', problem: 'Production date has passed but no result was received', detail: 'Prepared targets remain available during the 60-day waiting period.', action: 'Wait for production', actionDetail: 'It will expire 60 days after the DPS start date if still unused.' },
     RETRY_PENDING: { status: 'Auto retry', priority: 'retry', priorityLabel: 'Automatic', problem: 'Preparation request did not complete', detail: 'The worker will retry automatically.', action: 'No action required', actionDetail: 'Monitor the next retry time.' },
     PREPARING: { status: 'Preparing', priority: 'active', priorityLabel: 'In progress', problem: 'Preparing work-order data', detail: 'The worker is currently processing this WO.', action: 'No action required', actionDetail: 'Wait for preparation to finish.' },
@@ -145,14 +155,18 @@ function deliveryDetail(item) {
   </div>
 }
 
-function MesDeliveryTable({ data, pending = false, hiddenView, onToggle, disabled }) {
-  return <div className="jobs-table mes-failures-table"><table><thead><tr><th>{pending ? 'RECEIVED' : 'UPDATED'}</th><th>WORK ORDER</th><th>SERIAL / PART</th><th>PROCESS</th><th>RESULT</th><th>STATUS</th><th>ATTEMPTS</th><th>DETAIL</th>{!pending && <th>VIEW</th>}</tr></thead><tbody>{data.items.length === 0 ? <tr><td className="mes-empty" colSpan={pending ? 8 : 9}>{pending ? 'No pending MES deliveries.' : hiddenView ? 'No hidden failures.' : 'No visible failures.'}</td></tr> : data.items.map(item => <tr key={item.resultId}><td>{formatDateTime(pending ? item.receivedAt : item.updatedAt)}</td><td><strong>{item.workOrder}</strong></td><td><strong>{item.serialNumber}</strong><small>{item.partNo}</small></td><td>{processLabel(item.process)}</td><td>{item.result}</td><td><span className={`mes-failure-state ${item.state.toLowerCase()}`}>{pending ? item.state.replaceAll('_', ' ') : failureStateLabel(item.state)}</span></td><td>{item.attempts}</td><td className="job-detail">{deliveryDetail(item)}</td>
-        {!pending && <td><button type="button" className="failure-view-action" disabled={disabled}
+function MesDeliveryTable({ data, pending = false, hiddenView, onToggle, onFix, disabled }) {
+  return <div className="jobs-table mes-failures-table"><table><thead><tr><th>{pending ? 'RECEIVED' : 'UPDATED'}</th><th>WORK ORDER</th><th>SERIAL / PART</th><th>PROCESS</th><th>RESULT</th><th>STATUS</th><th>ATTEMPTS</th><th>DETAIL</th>{!pending && <th>ACTIONS</th>}</tr></thead><tbody>{data.items.length === 0 ? <tr><td className="mes-empty" colSpan={pending ? 8 : 9}>{pending ? 'No pending MES deliveries.' : hiddenView ? 'No hidden failures.' : 'No visible failures.'}</td></tr> : data.items.map(item => <tr key={item.resultId}><td>{formatDateTime(pending ? item.receivedAt : item.updatedAt)}</td><td><strong>{item.workOrder}</strong></td><td><strong>{item.serialNumber}</strong><small>{item.partNo}</small></td><td>{processLabel(item.process)}</td><td>{item.result}</td><td><span className={`mes-failure-state ${item.state.toLowerCase()}`}>{pending ? item.state.replaceAll('_', ' ') : failureStateLabel(item.state)}</span></td><td>{item.attempts}</td><td className="job-detail">{deliveryDetail(item)}</td>
+        {!pending && <td>
+          {!hiddenView && item.canFixRoute && <button type="button" className="route-fix" disabled={disabled}
+            onClick={() => onFix(item)}>Fix Route</button>}
+          <button type="button" className="failure-view-action" disabled={disabled}
           onClick={() => onToggle(item)}>{hiddenView ? 'Restore' : 'Hide'}</button></td>}
       </tr>)}</tbody></table></div>
 }
 
 function MesDeliveryFailures({ onClose, refresh, onRefresh }) {
+  const [repair, setRepair] = useState(null)
   const [hiddenView, setHiddenView] = useState(false)
   async function toggleItem(item) {
     if (checking) return
@@ -175,6 +189,14 @@ function MesDeliveryFailures({ onClose, refresh, onRefresh }) {
   const [checkError, setCheckError] = useState('')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
+  useEffect(() => {
+    const showVisible = () => {
+      setHiddenView(false)
+      setPage(1)
+    }
+    window.addEventListener('rotor:openFailures', showVisible)
+    return () => window.removeEventListener('rotor:openFailures', showVisible)
+  }, [])
   const resource = useApiResource(options => rotorApi.mesDeliveryFailures({ page, pageSize, hiddenView }, options), [page, pageSize, hiddenView], refresh)
   const data = resource.data
   async function recheckAll() {
@@ -211,6 +233,7 @@ function MesDeliveryFailures({ onClose, refresh, onRefresh }) {
     }
   }
   return <section className="jobs-panel mes-failures-panel">
+    {repair && <RouteRecovery item={repair} onRefresh={onRefresh} onClose={() => setRepair(null)}/>}
     <div className="jobs-panel-head">
       <div><h2>MES delivery failures</h2><p>Recheck All checks visible failures across all pages. Hidden items are skipped.</p></div>
       <div className="database-actions">
@@ -238,7 +261,7 @@ function MesDeliveryFailures({ onClose, refresh, onRefresh }) {
       </details>}
     </div>}
     {resource.error ? <div className="database-error">{resource.error}</div> : !data ? <div className="database-loading">Loading MES delivery failures...</div> : <>
-      <MesDeliveryTable data={data} hiddenView={hiddenView} onToggle={toggleItem} disabled={checking || resource.loading}/>
+      <MesDeliveryTable data={data} onFix={setRepair} hiddenView={hiddenView} onToggle={toggleItem} disabled={checking || resource.loading}/>
       <JobsPagination value={data.pagination || emptyPage} setPage={setPage} setPageSize={value => { setPage(1); setPageSize(value) }}/>
     </>}
   </section>

@@ -13,6 +13,19 @@ public static class ModelProfileEndpoints
     public static IEndpointRouteBuilder MapModelProfileEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/model-profiles").WithTags("Model Profiles");
+        group.MapGet("/deliveries/{id:long}/recovery", async (long id, RotorMonitorDbContext db,
+            ModelProfileService profiles, CancellationToken token) =>
+        {
+            try { return Results.Ok(await new RouteRecoveryService(db, profiles).PreviewAsync(id, token)); }
+            catch (ModelProfileException ex) { return Results.Problem(ex.Message, statusCode: ex.StatusCode); }
+        }).RequireAuthorization();
+        group.MapPost("/deliveries/{id:long}/recovery", async (long id, RouteRecoveryService.Request input,
+            HttpContext context, RotorMonitorDbContext db, ModelProfileService profiles, CancellationToken token) =>
+        {
+            try { return Results.Ok(await new RouteRecoveryService(db, profiles).RunAsync(id, input,
+                UserIdentity.Actor(context.User) ?? "unknown", token)); }
+            catch (ModelProfileException ex) { return Results.Problem(ex.Message, statusCode: ex.StatusCode); }
+        }).RequireAuthorization().WithRequestTimeout("batch");
         group.MapGet("/deliveries/{id:long}/plan", async (long id, RotorMonitorDbContext db, CancellationToken token) =>
         {
             var result = await db.ProductionResultEvents.AsNoTracking().Where(x => x.Id == id)

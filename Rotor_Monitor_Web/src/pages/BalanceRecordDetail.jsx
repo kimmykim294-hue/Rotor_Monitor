@@ -9,7 +9,7 @@ const Metric = ({ label, value, unit }) => <article className="balance-metric">
 </article>
 
 const measurementGroups = [
-  ['Weight & Balancing Angle', [['Workpiece Weight (Gav)', 'Gav', ''], ['Balancing Angle (Ang)', 'Ang', '\u00b0']]],
+  ['Weight & Balancing Angle', [['Workpiece Weight (Cavity)', 'Gav', ''], ['Balancing Angle (Ang)', 'Ang', '\u00b0']]],
   ['Speed Range', [
     ['RPM Reference', 'RPM_Ref', 'RPM'], ['RPM Maximum', 'RPM_Max', 'RPM'],
     ['RPM Minimum', 'RPM_Min', 'RPM'],
@@ -73,7 +73,7 @@ function BalanceRecordDetail({ eventId, system, goBack }) {
       ['Group / Station / Line', [record.machine.groupName, record.machine.stationName, record.machine.lineName].filter(value => value?.trim()).join(' · ') || '—'],
       ['Part No.', record.production.partNo?.trim() || '—'], ['Part Name', record.production.partName?.trim() || '—'],
       ['Production Date', formatDateTime(record.resultAt)], ['Operator ID', record.machine.operatorId || '—'],
-      ['Shift', record.production.shift], ['M/C ID', record.machine.machineId],
+      ['Shift', record.production.shift], ['MAC Address', record.machine.macAddress ?? record.machine.machineId],
     ].map(([label, value, badge]) => <dl key={label} className={label === 'Part Name' ? 'summary-part-name' : label === 'Group / Station / Line' ? 'summary-location' : undefined}><dt>{label}{badge}</dt><dd>{value}</dd>{label === 'SN' && <small>Attempt {record.production.attemptNo}</small>}</dl>)}</section>
 
     <div className="balance-section-title balance-section-featured"><div><span>01</span><h2>Balance Planes</h2></div><p>Mass and phase plotted by angular position · shared mass scale {numberText(maximumMass)}</p></div>

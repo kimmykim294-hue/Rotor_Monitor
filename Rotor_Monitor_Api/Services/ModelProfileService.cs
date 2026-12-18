@@ -642,9 +642,29 @@ public sealed class ModelProfileService(
 
     public sealed record DeliveryResponse(int? Status, string Body, bool CanRetry);
 
+    private static bool IsLineModelLock(string body)
+    {
+        // Some MES gateways wrap the message in JSON and escape the separator.
+        try
+        {
+            using var json = JsonDocument.Parse(body);
+            body = json.RootElement.ToString();
+            if (json.RootElement.ValueKind == JsonValueKind.Object)
+                body = string.Join(" ", json.RootElement.EnumerateObject().Select(field => field.Value.ToString()));
+        }
+        catch (JsonException) { }
+        return body.Contains("LINE AND MODEL LOCKED", StringComparison.OrdinalIgnoreCase)
+            && body.Contains("Rule of group accumulative failure triggered", StringComparison.OrdinalIgnoreCase);
+    }
+
     public static string DeliveryState(DeliveryResponse reply)
     {
-        if (reply.CanRetry) return "WO_FULL";
+        if (reply.Status != null && IsLineModelLock(reply.Body)) return "WAITING_MES_UNLOCK";
+        if (reply.CanRetry || IsWorkOrderFull(reply.Body) ||
+            reply.Body.Contains("Target Reached (Full)", StringComparison.OrdinalIgnoreCase) ||
+            reply.Body.Contains("Work Order Full", StringComparison.OrdinalIgnoreCase)) return "MES_FULL";
+        if (reply.Status != null && reply.Body.Contains("MO IS NOT INLINE OR CLOSED", StringComparison.OrdinalIgnoreCase))
+            return "WAITING_MES_UNLOCK";
         if (reply.Status != 200) return "UNVERIFIED";
         try
         {
@@ -668,6 +688,7 @@ public sealed class ModelProfileService(
         {
             locked = await db.Database.SqlQuery<bool>($"SELECT pg_try_advisory_lock(hashtextextended({key},0)) AS \"Value\"").SingleAsync(token);
             if (!locked) throw new ModelProfileException("This WO is being processed. Wait for the current delivery to finish.", 409);
+            await WorkOrderDeliveryPlanService.EnsureManualSendAllowedAsync(db, id, token);
             var claimed = await db.Database.ExecuteSqlInterpolatedAsync($"""
                 UPDATE mes_delivery SET state=mes_delivery_state_code('SENDING'),detail=NULL,attempts=attempts+1,updated_at=now()
                 WHERE result_id={id} AND result<>{ProductionResultValueConverter.ToCode("NG")} AND state IN (mes_delivery_state_code('QUEUED'),mes_delivery_state_code('WO_FULL'),mes_delivery_state_code('NEEDS_REVIEW'),mes_delivery_state_code('WAITING_PROFILE'))
@@ -681,7 +702,7 @@ public sealed class ModelProfileService(
                 outcome = new(pending ? "VERIFYING_GROUP" : "NEEDS_REVIEW", ex.Message);
             }
             catch (Exception) { outcome = new("UNVERIFIED", "Delivery was interrupted. Verify the recorded attempt before retrying."); }
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
+            if (!outcome.Persisted) await db.Database.ExecuteSqlInterpolatedAsync($"""
                 UPDATE mes_delivery SET state=mes_delivery_state_code({outcome.State}),detail={outcome.Detail},
                     destination=COALESCE({outcome.Destination}::jsonb,destination),updated_at=now() WHERE result_id={id}
                 """, CancellationToken.None);
@@ -827,7 +848,7 @@ public sealed class ModelProfileService(
             if (stations.Any(x => !activeGroups.Contains(x.Group)))
                 throw new ModelProfileException("The destination group is not active in the catalog for this process.", 409);
             if (sharedTwin)
-                await quota.ReserveAsync(wo.WorkOrderNumber, result.SerialNumber, kind, token);
+                await quota.ReserveAsync(wo.WorkOrderNumber, result.SerialNumber, kind, token, result.ExtensionNo.HasValue ? result.PartNo : null);
             receipt.SetLength(0);
             receipt.Position = 0;
             await JsonSerializer.SerializeAsync(receipt, new { status = "pending", stations }, cancellationToken: CancellationToken.None);
@@ -846,7 +867,7 @@ public sealed class ModelProfileService(
             if (sharedTwin)
             {
                 var state = "unknown";
-                if (outcome.CanRetry) state = "full";
+                if (DeliveryState(outcome) is "MES_FULL" or "MES_CLOSED") state = "full";
                 else if (DeliveryState(outcome) == "SENT" && !automaticPlan) state = "accepted";
                 await quota.FinishAsync(wo.WorkOrderNumber, result.SerialNumber, state);
             }
@@ -1050,7 +1071,9 @@ public sealed class ModelProfileService(
     public async Task<ModelProfile> UpdateAsync(long id, SaveModelProfileRequest input, string actor, CancellationToken token)
     {
         Validate(input);
-        var entity = await db.ModelProfiles.Include(x => x.Routes).SingleOrDefaultAsync(x => x.Id == id, token)
+        await using var tx = await db.Database.BeginTransactionAsync(token);
+        var entity = await db.ModelProfiles.FromSqlInterpolated($"SELECT * FROM model_profiles WHERE \"Id\"={id} FOR UPDATE")
+            .Include(x => x.Routes).SingleOrDefaultAsync(token)
             ?? throw new ModelProfileException("Model profile was not found.", 404);
         var process = ProductionProcesses.Normalize(input.ProcessType);
         var model = input.ModelName.Trim();
@@ -1068,6 +1091,7 @@ public sealed class ModelProfileService(
         db.ModelProfileRoutes.RemoveRange(entity.Routes);
         entity.Routes = BuildRoutes(input.Routes);
         await db.SaveChangesAsync(token);
+        await tx.CommitAsync(token);
         return entity;
     }
 

@@ -5,10 +5,12 @@ using RotorMonitor.Api.Options;
 
 namespace RotorMonitor.Api.Services;
 
+using RotorMonitor.Api.Domain;
+
 public sealed record PlanningScheduleSource(
     long SourceScheduleId, string ScheduleNo, string WorkOrderNumber, string Model,
     int TargetQty, string LineCode, string? RouteCode, DateTimeOffset DpsStartDate,
-    DateTimeOffset? MesStartDate, DateTimeOffset SourceUpdatedAt);
+    DateTimeOffset? MesStartDate, DateTimeOffset SourceUpdatedAt, ScheduleFlag Flag);
 
 public sealed class PlanningApiException(string message, Exception? inner = null) : Exception(message, inner);
 
@@ -153,7 +155,19 @@ public sealed class PlanningApiClient(HttpClient client, IOptions<PlanningOption
         var routeCode = Text(row, "routeCode");
         return new(id, Text(row, "scheduleNo"), wo, model, 0, Text(row, "lineCode"),
             routeCode.Length == 0 ? null : routeCode,
-            targetAt.Value, Date(row, "meS_StartDate"), updatedAt.Value);
+            targetAt.Value, Date(row, "meS_StartDate"), updatedAt.Value, ParseFlag(Text(row, "flag")));
+    }
+
+    internal static ScheduleFlag ParseFlag(string value)
+    {
+        var flag = string.Concat(value.Where(c => !char.IsWhiteSpace(c))).ToUpperInvariant();
+        return flag switch
+        {
+            "CLOSE" => ScheduleFlag.Closed,
+            "UNPRODUCED" or "\u672A\u751F\u7522--UNPRODUCED" => ScheduleFlag.Unproduced,
+            "INPRODUCTION" or "\u751F\u7522\u4E2D--INPRODUCTION" => ScheduleFlag.InProduction,
+            _ => ScheduleFlag.Unknown
+        };
     }
 
     internal static bool IsManagedLine(string? lineCode) =>

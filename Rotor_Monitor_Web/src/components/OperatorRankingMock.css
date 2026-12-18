@@ -158,3 +158,11 @@
 .place-3 .operator-podium-step { height: 2rem; }
 .operator-standings button { background: #ffffff; border-color: #dbe8e1; }
 .operator-standing-track i { background: linear-gradient(90deg, #287d62, #74b89f); }
+
+.ranking-preview-button, .ranking-preview form button {
+  color:#116349; background:#edf9f3; border:1px solid #bfded1; border-radius:9px;
+  padding:8px 12px; font:bold 13px system-ui; cursor:pointer;
+}
+.ranking-preview { width:min(1050px,96vw); height:90vh; padding:0; border:none; border-radius:18px; overflow:auto; }
+.ranking-preview::backdrop { background:#0a2429a8; }
+.ranking-preview form { position:absolute; right:18px; top:14px; }

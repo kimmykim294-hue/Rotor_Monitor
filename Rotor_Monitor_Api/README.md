@@ -96,7 +96,7 @@ stored results are not automatically reclassified by the migration.
 - `GET /machines/{machineId}/summary?from={utc}&to={utc}`
 
 Result-history endpoints support `page`, `pageSize`, `cursor`, `includeTotal`, `from`, `to`, `result`,
-`serialNumber`, `workOrder`, `machineId`, and `shift`. Exact totals are opt-in with
+`serialNumber`, `workOrder`, `macAddress`, and `shift`. Exact totals are opt-in with
 `includeTotal=true`; normal UI paging uses `nextCursor` to avoid full counts and deep
 offset scans. `pageSize` is limited to
 100 records. All date filters must be UTC timestamps ending with `Z`.
@@ -119,7 +119,7 @@ Send one heartbeat every 30 seconds while the machine application is running:
 
 ```json
 {
-  "machineId": "BAL-DS1",
+  "machineName": "BAL-DS1",
   "macAddress": "00-1A-2B-3C-4D-5E",
   "status": "RUN",
   "processType": "ACTIVE_BALANCE"
@@ -199,8 +199,14 @@ API replicas require a different shared subscription/cache/backplane design.
 
 The first balance result or heartbeat from a new `macAddress` automatically creates
 its Machine Master record. MAC address is the stable identity used by results,
-states, histories, summaries, and issues; `machineId` and `machineName` may be
-renamed and are treated as display metadata. MAC values are normalized, so
+states, histories, summaries, and issues. Send `machine.macAddress` and
+`machine.machineName` for single and batch results. Heartbeats require
+`macAddress` and `status`. An optional `machineName` updates the display name.
+Heartbeat requests ignore `machineId`. The heartbeat response returns the normalized `macAddress`.
+Machine extensions require `macAddress` at the top level. Result history returns
+`macAddress` on list rows and `machine.macAddress` in event details.
+Existing URL parameters, filters and other response fields named `machineId` use
+the normalized MAC (for example `001A2B3C4D5E`). MAC values are normalized, so
 common colon, hyphen, and letter-case differences resolve to the same machine.
 Later results update its metadata and `lastSeenAt`; blank metadata does not overwrite
 an existing value. A heartbeat received before the first result creates a minimal

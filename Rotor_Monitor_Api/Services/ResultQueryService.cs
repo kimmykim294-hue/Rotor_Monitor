@@ -9,8 +9,13 @@ namespace RotorMonitor.Api.Services;
 
 public sealed class ResultQueryService(RotorMonitorDbContext db)
 {
-    public static string? Validate(ResultQueryParameters parameters)
+    public static string? Validate(ResultQueryParameters parameters, IQueryCollection? query = null)
     {
+        if (query?.ContainsKey("machineId") == true)
+            return "The machineId filter has been replaced by macAddress.";
+        if (!string.IsNullOrWhiteSpace(parameters.MacAddress) &&
+            MachineRegistrationService.NormalizeMacAddress(parameters.MacAddress) == null)
+            return "macAddress must contain 12 hexadecimal digits.";
         if (parameters.Page < 1) return "page must be greater than zero.";
         if(parameters.ProcessType is not null && !ProductionProcesses.All.Contains(ProductionProcesses.Normalize(parameters.ProcessType)))return "Unsupported processType.";
         if (parameters.PageSize is < 1 or > 100) return "pageSize must be between 1 and 100.";
@@ -93,9 +98,9 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
             .Select(x => new
             {
                 x.Id,
-                x.EventId,
+                x.EventId, x.ExtensionNo,
                 x.ProcessType,
-                MachineId = x.Machine!.MachineId,
+                MacAddress = x.Machine!.MachineId,
                 MachineName = x.Machine!.MachineName,
                 WorkOrder = x.WorkOrderRecord!.WorkOrderNumber,
                 Model = db.WorkOrders.Where(workOrder => workOrder.WorkOrderNumber == x.WorkOrderRecord!.WorkOrderNumber)
@@ -120,10 +125,7 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
                 DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, false, cancellationToken))
                 .ToDictionary(x => x.Id!.Value)
             : new Dictionary<long, OperatorCycleTimes.Measurement>();
-        var deliveries = await db.Database.SqlQuery<DeliveryStatusRow>($"""
-            SELECT result_id AS "Id", mes_delivery_state_name(state) AS "State", detail AS "Detail"
-            FROM mes_delivery WHERE result_id = ANY({resultIds})
-            """).ToDictionaryAsync(x => x.Id, cancellationToken);
+        var deliveries = await ReadDeliveryStatusesAsync(db, resultIds, cancellationToken);
         var items = rows.Take(parameters.PageSize).Select(x =>
         {
             var cycle = cycleTimes.GetValueOrDefault(x.Id);
@@ -131,8 +133,9 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
             var item = new Dictionary<string, object?>
             {
                 ["eventId"] = x.EventId,
+                ["extensionNo"] = x.ExtensionNo,
                 ["processType"] = x.ProcessType,
-                ["machineId"] = x.MachineId,
+                ["macAddress"] = x.MacAddress,
                 ["machineName"] = x.MachineName,
                 ["workOrder"] = x.WorkOrder,
                 ["model"] = x.Model,
@@ -149,6 +152,7 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
                 ["failureCode"] = x.FailureCode,
                 ["partNo"] = x.PartNo,
                 ["partName"] = x.PartName,
+                ["mesLock"] = delivery?.LockInfo,
                 ["mesStatus"] = delivery?.State,
                 ["mesDetail"] = delivery?.Detail,
                 ["mesDeliveryId"] = delivery?.Id
@@ -171,7 +175,26 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
         };
     }
 
-    private sealed record DeliveryStatusRow(long Id, string State, string? Detail);
+    internal static async Task<Dictionary<long, DeliveryStatusRow>> ReadDeliveryStatusesAsync(
+        RotorMonitorDbContext db, long[] resultIds, CancellationToken cancellationToken)
+    {
+        if (resultIds.Length == 0) return [];
+        return await db.Database.SqlQuery<DeliveryStatusRow>($"""
+            SELECT d.result_id AS "Id",
+                CASE WHEN l.wo IS NULL THEN mes_delivery_state_name(d.state) ELSE 'WAITING_MES_UNLOCK' END AS "State",
+                coalesce(l.last_response,d.detail) AS "Detail", l.locked_at AS "LockedAt",
+                l.last_attempt_at AS "LastAttemptAt",l.next_retry_at AS "NextRetryAt",l.retry_count AS "RetryCount"
+            FROM mes_delivery d LEFT JOIN mes_delivery_locks l ON l.wo=d.wo AND l.process=d.process
+                AND mes_delivery_state_name(d.state) IN ('QUEUED','WAITING_PROFILE','GROUP_NOT_FOUND','SEND_FAILED')
+            WHERE d.result_id = ANY({resultIds})
+            """).ToDictionaryAsync(x => x.Id, cancellationToken);
+    }
+
+    internal sealed record DeliveryStatusRow(long Id, string State, string? Detail, DateTimeOffset? LockedAt,
+        DateTimeOffset? LastAttemptAt, DateTimeOffset? NextRetryAt, long? RetryCount)
+    {
+        internal object? LockInfo => LockedAt == null ? null : new { LockedAt, LastAttemptAt, NextRetryAt, RetryCount };
+    }
 
     private static string EncodeCursor(DateTimeOffset resultAt, long id) =>
         Convert.ToBase64String(Encoding.UTF8.GetBytes($"{resultAt.UtcTicks}:{id}"))
@@ -217,9 +240,9 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
             var workOrder = parameters.WorkOrder.Trim();
             query = query.Where(x => x.WorkOrderRecord!.WorkOrderNumber == workOrder);
         }
-        if (!string.IsNullOrWhiteSpace(parameters.MachineId))
+        if (!string.IsNullOrWhiteSpace(parameters.MacAddress))
         {
-            var machineId = parameters.MachineId.Trim();
+            var machineId = MachineRegistrationService.NormalizeMacAddress(parameters.MacAddress);
             query = query.Where(x => x.Machine!.MachineId == machineId);
         }
         if (!string.IsNullOrWhiteSpace(parameters.ProcessType))
@@ -245,20 +268,19 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
         warnings,
         x.EventId,
         x.SchemaVersion,
-        x.ProcessType,
+        x.ProcessType, x.ExtensionNo,
         x.ResultAt,
         SentAt = x.ReceivedAt,
         x.ReceivedAt,
         x.Disposition,
         machine = new
         {
-            MachineId = x.Machine!.MachineId,
             MachineName = x.Machine!.MachineName,
             x.GroupName,
             x.LineName,
             x.StationName,
             x.OperatorId,
-            MacAddress = x.Machine!.MacAddress
+            MacAddress = x.Machine!.MachineId
         },
         production = new { WorkOrder = x.WorkOrderRecord!.WorkOrderNumber, x.WorkOrderRecord.Model,
             x.SerialNumber, x.PartNo, x.PartName, x.AttemptNo, x.Shift },

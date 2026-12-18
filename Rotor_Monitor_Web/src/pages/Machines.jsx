@@ -1,8 +1,9 @@
 import { usePageState } from '../hooks/usePageState.js'
 import { useState } from 'react'
 import { Icon, PageTitle } from '../components/Dashboard.jsx'
-import { formatOpCycleTime, rotorApi, toMachineCard } from '../api/rotorApi.js'
+import { formatDateTime, formatOpCycleTime, rotorApi, toMachineCard } from '../api/rotorApi.js'
 import { useMachineDirectory } from '../hooks/useMachineDirectory.js'
+import { ExtensionSummary } from '../components/ProductionExtensions.jsx'
 import { WorkOrderGroups } from '../components/WorkOrderGroups.jsx'
 import { effectiveMachineStatus, summarizeAlarmReason } from '../utils/machineStatus.js'
 import { utcPeriod } from '../utils/productionPeriod.js'
@@ -168,6 +169,15 @@ export default function Machines({ system, systemKey, machineStates = {}, status
                 <span>{historyMachineCount === 1 ? 'machine' : 'machines'} with history</span>
               </div>
             </header>
+            {group.mesLock && <div className="wo-mes-lock">
+              <strong>Waiting for MES unlock</strong>
+              <span>Next retry {formatDateTime(group.mesLock.nextRetryAt)}</span>
+              <span>MES sent <b>{group.mesLock.sent.toLocaleString()}</b> &middot; Outstanding <b>{group.mesLock.outstanding.toLocaleString()}</b></span>
+              <details><summary>Lock details</summary>
+                <p>{group.mesLock.lastResponse}</p>
+                <p>Locked {formatDateTime(group.mesLock.lockedAt)} &middot; Last attempt {formatDateTime(group.mesLock.lastAttemptAt)} &middot; Lock responses {group.mesLock.retryCount}</p>
+              </details>
+            </div>}
             <div className="wo-progress">
               <div className="wo-progress-values">
                 <span>Local PASS <strong>{actual?.toLocaleString() ?? '\u2014'}</strong></span>
@@ -178,6 +188,7 @@ export default function Machines({ system, systemKey, machineStates = {}, status
                 <div style={{ width: Math.min(100, percent ?? 0) + '%' }}/>
               </div>
             </div>
+            {group.extensions?.map(part => <ExtensionSummary key={part.partNo} part={part}/>)}
             <WorkOrderGroups processType={system.processType} workOrder={group} machineStates={machineStates} statusNow={statusNow} openMachine={openMachine}/>
         </article>})}
       </div>}

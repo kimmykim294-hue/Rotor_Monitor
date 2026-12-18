@@ -5,6 +5,7 @@ import { systems } from '../data/dashboardData.js'
 import { useApiResource } from '../hooks/useApiResource.js'
 import { navigate } from '../useRoute.js'
 import MesArchivePanel from '../components/MesArchivePanel.jsx'
+import { ExtensionSummary } from '../components/ProductionExtensions.jsx'
 import './WorkOrderYield.css'
 
 const processes = [
@@ -15,7 +16,67 @@ const quantity = new Intl.NumberFormat()
 const percent = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
 const formatQty = count => count == null ? '—' : quantity.format(count)
 
+function ExportPartsDialog({ workOrder, processType, onClose }) {
+  const dialog = useRef(null)
+  const resource = useApiResource(options => rotorApi.exportParts({ workOrder, processType }, options), [workOrder, processType])
+  const [excluded, setExcluded] = useState([])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const parts = resource.data ?? []
+  const selected = parts.filter(part => !excluded.includes(part.partNo))
+  const count = selected.reduce((total, part) => total + part.count, 0)
+  const processName = processes.find(item => item.type === processType)?.title
+  useEffect(() => {
+    const element = dialog.current
+    element.showModal()
+    return () => element.close()
+  }, [])
+
+  async function exportExcel() {
+    setBusy(true)
+    setError('')
+    try {
+      const file = await rotorApi.exportWorkOrder({ workOrder, processType, parts: selected.map(part => part.partNo) })
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(file.blob)
+      link.download = `${workOrder}_${processName}_all_machines.xlsx`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+      onClose()
+    } catch (err) {
+      setError(err.message)
+      setBusy(false)
+    }
+  }
+
+  return <dialog ref={dialog} className="wo-export" aria-label="Export all machines"
+    onCancel={event => busy ? event.preventDefault() : onClose()}>
+    <h3>Export all machines · {processName}</h3>
+    <p>WO {workOrder} · One Excel file with all test attempts for the selected parts.</p>
+    {resource.loading ? <p>Loading parts…</p> : resource.error ? <p role="alert">{resource.error}</p>
+      : !parts.length ? <p>No retained results for this work order.</p> : <>
+        <label><input type="checkbox" disabled={busy} checked={selected.length === parts.length}
+          ref={node => { if (node) node.indeterminate = selected.length > 0 && selected.length < parts.length }}
+          onChange={event => setExcluded(event.target.checked ? [] : parts.map(part => part.partNo))}/>
+          <strong>All parts ({parts.length})</strong><span>Test records</span></label>
+        <div className="wo-export-list">{parts.map(({ partNo, count }) =>
+          <label key={partNo}><input type="checkbox" checked={!excluded.includes(partNo)} disabled={busy}
+            onChange={event => setExcluded(event.target.checked ? excluded.filter(id => id !== partNo) : [...excluded, partNo])}/>
+            {partNo || 'No Part No'}<span>{formatQty(count)}</span></label>)}</div>
+      </>}
+    {error && <p role="alert">{error}</p>}
+    <div className="wo-export-actions">
+      <button type="button" disabled={busy} onClick={onClose}>Cancel</button>
+      <button type="button" className="wo-export-button" disabled={!count || busy} onClick={exportExcel}>
+        {busy ? 'Exporting…' : `Download Excel (${formatQty(count)})`}</button>
+    </div>
+  </dialog>
+}
+
 function MachineBreakdown({ result, workOrder, processType }) {
+  const [showExport, setShowExport] = useState(false)
   const machines = [...(result.machines ?? [])].sort((left, right) => {
     const leftYield = left.inputQty > 0 ? left.passQty / left.inputQty : Number.POSITIVE_INFINITY
     const rightYield = right.inputQty > 0 ? right.passQty / right.inputQty : Number.POSITIVE_INFINITY
@@ -27,8 +88,13 @@ function MachineBreakdown({ result, workOrder, processType }) {
   return <section className="wo-yield-machines">
     <div className="wo-yield-machine-heading">
       <div><small>MACHINE PERFORMANCE</small><h3>Production by machine</h3></div>
-      <span>{machines.length} {machines.length === 1 ? 'machine' : 'machines'}</span>
+      <span className="wo-export-actions">{machines.length} {machines.length === 1 ? 'machine' : 'machines'}
+        {!passOnly && <button type="button" className="wo-export-button" onClick={() => setShowExport(true)}>
+          <Icon name="download" size={16}/> Export All</button>}
+      </span>
     </div>
+    {showExport && <ExportPartsDialog key={workOrder + processType} workOrder={workOrder} processType={processType}
+      onClose={() => setShowExport(false)}/>}
     {passOnly && <p>Archived records retain PASS counts by machine. Total Test, Material Fail and TEST FAIL counts are unavailable.</p>}
     <div className="wo-yield-machine-list">
       <div className="wo-yield-machine-columns"><span>Machine</span><span>Group</span><span>Total Test</span>
@@ -74,7 +140,7 @@ function WeightYield({ result }) {
 
 function GroupYieldDialog({ workOrder, processType, title, groupBy, close }) {
   const byAngle = groupBy === 'ang'
-  const label = byAngle ? 'Ang' : 'Gav'
+  const label = byAngle ? 'Ang' : 'Cavity'
   const groupName = byAngle ? 'angle' : 'weight group'
   const dialog = useRef(null)
   const { data, loading, error, reload } = useApiResource(
@@ -136,15 +202,22 @@ function GroupYieldDialog({ workOrder, processType, title, groupBy, close }) {
   </dialog>
 }
 
-function YieldSummary({ processType, title, result, workOrder }) {
+function YieldSummary({ processType, title, result, workOrder, extensions, canApprove, onSynced }) {
   const [groupBy, setGroupBy] = useState(null)
-  const [selectedPart, setSelectedPart] = useState(null)
+  const [selectedNo, setSelectedNo] = useState(null)
+  const selectedPart = result?.parts?.find(part => selectedNo != null && part.partNo === selectedNo)
+  const progress = new Map((extensions ?? []).map(row => [row.partNo, row]))
+  const selectedProgress = progress.get(selectedNo?.trim().toUpperCase())
+  const overTarget = result?.parts?.reduce((sum, part) => {
+    const target = progress.get(part.partNo?.trim().toUpperCase())?.target ?? part.targetQty
+    return sum + (target > 0 ? Math.max(0, part.passQty - target) : 0)
+  }, 0)
   const available = result?.state === 'AVAILABLE'
   const yieldShare = available ? Math.min(Math.max(result.yieldPercent ?? 0, 0), 100) : 0
   const ngYieldShare = available ? Math.min(Math.max(result.ngYieldPercent ?? 0, 0), 100) : 0
   const metrics = [['Total Test', result?.inputQty], ['PASS', result?.passQty, 'pass'],
     ['Material Fail', result?.failQty, 'fail'], ['TEST FAIL', result?.testFailQty, 'test-fail'],
-    ['Machines', result?.machines?.length]]
+    ['Machines', result?.machines?.length], ['Over Target', available ? overTarget : null]]
 
   return <article className={`wo-yield-summary ${title === 'Insert' ? 'wo-yield-insert' : ''}`}>
     <div className="wo-yield-process-heading"><h2>{title}</h2>
@@ -164,12 +237,13 @@ function YieldSummary({ processType, title, result, workOrder }) {
         </div>
       </div>
       </div>
-      <dl className="wo-yield-summary-metrics">{metrics.map(([label, count, kind]) => <div key={label}>
+      <dl className="wo-yield-summary-metrics">{metrics.map(([label, count, kind]) => <div key={label}
+        className={label === 'Over Target' && count > 0 ? 'over-target' : undefined}>
         <dt>{kind && <i className={`wo-yield-dot ${kind}`} aria-hidden="true"/>}{label}</dt>
-        <dd>{formatQty(count)}{label !== 'Machines' && count != null && <small> pcs</small>}</dd>
+        <dd>{label === 'Over Target' && count > 0 && '+'}{formatQty(count)}{label !== 'Machines' && count != null && <small> pcs</small>}</dd>
       </div>)}
         {available && ['gav', 'ang'].map(field => <div className="weight-action" key={field}>
-          <dt>{field === 'ang' ? 'Angle Groups (Ang)' : 'Weight Groups (Gav)'}</dt>
+          <dt>{field === 'ang' ? 'Angle Groups (Ang)' : 'Weight Groups (Cavity)'}</dt>
           <dd><button type="button" aria-haspopup="dialog" aria-label={title + (field === 'ang' ? ' yield by angle' : ' yield by weight group')} onClick={() => setGroupBy(field)}>
             View yield <span aria-hidden="true">&rsaquo;</span>
           </button></dd>
@@ -185,7 +259,7 @@ function YieldSummary({ processType, title, result, workOrder }) {
       <div><span>PARTS IN THIS PROCESS</span><small>{result.parts.length} part{result.parts.length === 1 ? '' : 's'}</small></div>
       <div className="wo-yield-part-buttons">
         {result.parts.map(part => <button type="button" key={part.partNo}
-          onClick={() => setSelectedPart(part)}><i/><span><strong>{part.partNo}</strong>
+          onClick={() => setSelectedNo(part.partNo)}><i/><span><strong>{part.partNo}</strong>
             <small>{part.partName || 'Part name not available'}</small>
             <span className="wo-yield-part-mes"><small>MES SENT</small>
               <b>{formatQty(part.mesSentQty)} pcs</b></span></span>
@@ -204,11 +278,15 @@ function YieldSummary({ processType, title, result, workOrder }) {
       ? 'Archived serial history is needed to count unique pieces across operations.'
       : 'No production results for this process.'}</p>}
     {selectedPart && <PartYieldModal part={selectedPart} processTitle={title}
-      close={() => setSelectedPart(null)}/>}
+      close={() => setSelectedNo(null)}>
+      {selectedProgress?.extensionCount > 0 && <ExtensionSummary
+        part={{ ...selectedProgress, pass: selectedPart.passQty }} workOrder={workOrder}
+        processType={processType} canApprove={canApprove} onSynced={onSynced}/>}
+    </PartYieldModal>}
   </article>
 }
 
-function PartYieldModal({ part, processTitle, close }) {
+function PartYieldModal({ part, processTitle, close, children }) {
   useEffect(() => {
     const escape = event => { if (event.key === 'Escape') close() }
     document.addEventListener('keydown', escape)
@@ -292,6 +370,7 @@ function PartYieldModal({ part, processTitle, close }) {
           </article>)}
         </div> : <p className="wo-yield-part-machine-empty">No machine data available for this part.</p>}
       </section>
+      {children}
     </section>
   </div>
 }
@@ -310,7 +389,7 @@ function ProcessDetails({ title, result, workOrder, processType }) {
   </section>
 }
 
-export default function WorkOrderYield() {
+export default function WorkOrderYield({ canApprove = false }) {
   const workOrder = new URLSearchParams(window.location.search).get('workOrder')?.trim() ?? ''
   const [draft, setDraft] = useState(workOrder)
   const { data, loading, error, reload } = useApiResource(
@@ -367,7 +446,7 @@ export default function WorkOrderYield() {
       </div>
       <div className="wo-yield-summary-grid">
         {processes.map(({ type, title }) => <YieldSummary key={type} processType={type} title={title}
-          workOrder={data.workOrder} onSynced={reload}
+          workOrder={data.workOrder} onSynced={reload} extensions={data.extensions?.[type]} canApprove={canApprove}
           result={data.processes.find(process => process.processType === type)}/>)}
       </div>
       <div className="wo-yield-detail-list">

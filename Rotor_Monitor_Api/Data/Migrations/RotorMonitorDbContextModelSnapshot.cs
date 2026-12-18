@@ -839,6 +839,9 @@ namespace Rotor_Monitor_Api.Data.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<short?>("Flag")
+                        .HasColumnType("smallint");
+
                     b.Property<long>("SourceScheduleId")
                         .HasColumnType("bigint");
 
@@ -1232,6 +1235,7 @@ namespace Rotor_Monitor_Api.Data.Migrations
 
             modelBuilder.Entity("RotorMonitor.Api.Domain.ProductionResultEvent", b =>
                 {
+                    b.Property<int?>("ExtensionNo").HasColumnType("integer").HasColumnName("extension_no");
                     b.Property<long>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bigint");

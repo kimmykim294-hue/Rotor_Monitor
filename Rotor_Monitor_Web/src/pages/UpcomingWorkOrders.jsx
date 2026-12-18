@@ -1,11 +1,19 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { rotorApi } from '../api/rotorApi.js'
 import { useApiResource } from '../hooks/useApiResource.js'
 import { Icon } from '../components/Dashboard.jsx'
 import './UpcomingWorkOrders.css'
 import './UpcomingWorkOrders.parts.css'
 
+const planningStatuses = {
+  Unproduced: { label: 'NOT OPEN', style: 'not-open' },
+  InProduction: { label: 'IN PRODUCTION', style: 'in-production' },
+  Closed: { label: 'CLOSED', style: 'closed' },
+}
+const unavailable = { label: '\u2014', style: 'unavailable' }
+
 export default function UpcomingWorkOrders() {
+  const refreshedDays = useRef(0)
   const [days, setDays] = useState('')
   const [line, setLine] = useState('')
   const [workOrder, setWorkOrder] = useState('')
@@ -23,7 +31,21 @@ export default function UpcomingWorkOrders() {
       if (exactWorkOrder) {
         await rotorApi.searchPlanningWorkOrder(exactWorkOrder)
         setResult(await rotorApi.upcomingPlanning({ workOrder: exactWorkOrder, days: Number(days) || 14 }))
-      } else setResult(await rotorApi.upcomingPlanning({ days: Number(days), lineCode: line }))
+      } else {
+        const filters = { days: Number(days), lineCode: line }
+        let page = await rotorApi.upcomingPlanning(filters)
+        // Refresh pre-migration rows once per window, never one request per WO.
+        if (refreshedDays.current < filters.days && page.lines.some(group => group.items.some(item => item.scheduleFlag == null))) {
+          try {
+            await rotorApi.syncPlanning(filters.days)
+            refreshedDays.current = filters.days
+            page = await rotorApi.upcomingPlanning(filters)
+          } catch (refreshError) {
+            setError(refreshError.message || 'Could not refresh Planning flags.')
+          }
+        }
+        setResult(page)
+      }
     }
     catch (requestError) { setResult(null); setError(requestError.message || 'Could not load schedules.') }
     finally { setLoading(false) }
@@ -39,13 +61,6 @@ export default function UpcomingWorkOrders() {
   const productionDate = value => new Intl.DateTimeFormat('en-GB', {
     day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
   }).format(new Date(value)).replace(',', ' ·')
-  const preparationNote = item => item.preparationStatus === 'WORK_NOT_OPENED' ? 'Work not opened yet · Rotor part information is prepared when available.'
-    : item.preparationStatus === 'RETRY_PENDING' && item.lastError ? item.lastError
-    : item.preparationStatus === 'AUTH_REQUIRED' && item.lastError ? item.lastError
-      : item.preparationStatus === 'PREPARING' ? 'Preparing targets'
-    : item.preparationStatus === 'DISCOVERED' ? 'Queued for preparation'
-      : item.readyForMesDelivery ? 'Route prepared'
-        : item.partTargetsReady ? 'Waiting for first piece' : 'Waiting for preparation'
   const progress = item => {
     const target = Number(item.partTargetTotal) || 0
     const actual = Number(item.productionQty) || 0
@@ -66,13 +81,17 @@ export default function UpcomingWorkOrders() {
     {!result && !loading ? <div className="upcoming-empty">Select a line and date window, then press Search.</div> : result && items.length === 0 ? <div className="upcoming-empty">No schedules match the selected filters.</div> : result && <div className="upcoming-table-wrap"><table className="upcoming-table">
       <colgroup><col className="col-schedule"/><col className="col-wo"/><col className="col-model"/><col className="col-part"/><col className="col-wo-target"/><col className="col-progress"/><col className="col-readiness"/></colgroup>
       <thead><tr><th>Production date</th><th>Work order</th><th>Model</th><th>Rotor parts</th><th>WO target</th><th>Production</th><th>Status</th></tr></thead>
-      <tbody>{items.map(item => { const current = progress(item); return <tr key={item.id} className={item.preparationStatus === 'WORK_NOT_OPENED' ? 'work-not-opened-row' : undefined}>
+      <tbody>{items.map(item => { const current = progress(item)
+        const status = planningStatuses[item.scheduleFlag] ?? unavailable
+        return <tr key={item.id} className={status.style === 'not-open' ? 'work-not-opened-row' : undefined}>
         <td className="schedule-cell"><time dateTime={item.dpsStartDate}>{productionDate(item.dpsStartDate)}</time></td>
         <td className="wo-cell"><strong>{item.workOrder}</strong></td><td className="model-cell">{item.model || '—'}</td>
         <td><div className="parts-list">{item.partTargets?.length ? item.partTargets.map(part => <div className="part-line" key={part.partNo}><strong>{part.partNo}</strong>{part.partName && <span>{part.partName}</span>}<small>Part target: <b>{part.planQty.toLocaleString()} pcs</b></small></div>) : <span className="no-parts">Waiting for part details</span>}</div></td>
         <td className="wo-target-value"><strong>{item.targetQty?.toLocaleString() ?? '—'}</strong><small>units</small></td>
-        <td><div className={`production-progress ${current.actual > 0 ? 'active' : ''}`}><div><strong>{current.actual.toLocaleString()} of {current.target.toLocaleString()} parts</strong><span>{current.percent}%</span></div><div className="progress-track"><i style={{ width: `${current.percent}%` }}/></div><small>{current.actual > 0 ? 'Production data received' : 'Not started'}</small></div></td>
-        <td><div className="readiness-cell"><span className={`prep ${current.actual > 0 ? 'in-production' : item.preparationStatus.toLowerCase()}`}>{current.actual > 0 ? 'IN PRODUCTION' : item.preparationStatus.replaceAll('_', ' ')}</span><strong>{item.readyForMesDelivery ? 'MES route prepared' : 'First-piece discovery'}</strong><small title={item.lastError || ''}>{current.actual > 0 ? 'Production is running' : preparationNote(item)}</small></div></td>
+        <td><div className={`production-progress ${current.actual > 0 ? 'active' : ''}`}><div><strong>{current.actual.toLocaleString()} of {current.target.toLocaleString()} parts</strong><span>{current.percent}%</span></div><div className="progress-track"><i style={{ width: `${current.percent}%` }}/></div><small>{current.actual > 0 ? 'Production data received' : 'No output recorded'}</small></div></td>
+        <td><div className="readiness-cell"><span className={`prep ${status.style}`}>{status.label}</span>
+          {status === unavailable && <small>Planning flag unavailable</small>}
+        </div></td>
       </tr> })}</tbody>
     </table></div>}
   </div>

@@ -29,6 +29,10 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
     private bool timeoutOnSend;
     private bool recommendationMissing;
     private bool recommendationQuantityInvalid;
+    private int testDataReads;
+    private bool lineLocked;
+    private bool moFull;
+    private string? fullResponse;
     private bool moUnavailable;
     private int targetDetailCalls;
 
@@ -40,6 +44,7 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
     {
         var path = request.RequestUri!.AbsolutePath;
+        if (path == "/mes/get-test-data") testDataReads++;
         if (path.StartsWith("/workorder/") && path.EndsWith("/detail"))
         {
             if (request.Headers.Authorization?.Parameter != "dashboard-test")
@@ -50,6 +55,8 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
         if (scenarioWo != null && path.StartsWith("/workorder/workorders/recommend/"))
             return Reply(HttpStatusCode.OK, recommendationMissing ? "[]" :
                 JsonSerializer.Serialize(new[] { new { workOrderNo = scenarioWo, requiredQty = recommendationQuantityInvalid ? (int?)null : scenarioTarget } }));
+        if (scenarioWo == "HISTORY-ONLY" && path == "/mes/get-mo-pass-yield")
+            return Reply(HttpStatusCode.OK, JsonSerializer.Serialize(new { data = new[] { new { model_NAME = Model, group_NAME = "ROTOR1", pass_QTY = 1 } } }));
         if (scenarioWo != null && path == "/mes/get-mo-pass-yield")
         {
             if (failHistoryAfterSend && scenarioRecorded.Count > 0 && !historyFailed)
@@ -60,6 +67,13 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
         if (scenarioWo != null && path == "/mes/tdc/get-line-info")
             return Reply(HttpStatusCode.OK, JsonSerializer.Serialize(scenarioGroups.Select(group => new
                 { LINE_NAME = "STF_08", SECTION_NAME = "ROTOR", GROUP_NAME = group, STATION_NAME = group }).ToArray()));
+        if (scenarioWo?.StartsWith("FIX-") == true && scenarioWo != "FIX-ROUTE" && path == "/mes/get-test-data")
+            return Reply(HttpStatusCode.OK, JsonSerializer.Serialize(new { success = true,
+                data = scenarioRecorded.Select(g => new { MO_NUMBER = scenarioWo, SERIAL_NUMBER = scenarioWo + "-0",
+                    GROUP_NAME = g, LINE_NAME = "STF_08", STATION_NAME = g, RESULT = "PASS" }) }));
+        if (scenarioWo == "FIX-ROUTE" && path == "/mes/get-test-data")
+            return Reply(HttpStatusCode.OK, scenarioRecorded.Count == 0 ? """{"success":true,"data":[]}""" :
+                """{"success":true,"data":[{"MO_NUMBER":"FIX-ROUTE","SERIAL_NUMBER":"FIX-ROUTE-0","GROUP_NAME":"ROTOR1","LINE_NAME":"STF_08","STATION_NAME":"ROTOR1","RESULT":"PASS"}]}""");
         if (scenarioWo == "HISTORY-ERROR" && path == "/mes/get-test-data")
             return Reply(HttpStatusCode.BadGateway, """{"error":"History server unavailable","token":"DO_NOT_DISPLAY"}""");
         if (scenarioWo == "HISTORY-TIMEOUT" && path == "/mes/get-test-data")
@@ -75,6 +89,12 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
             return Reply(HttpStatusCode.OK, """
                 {"success":true,"data":[{"MO_NUMBER":"BARCODE-CHECK","SERIAL_NUMBER":"BARCODE-CHECK-0",
                 "GROUP_NAME":"ROTOR1","LINE_NAME":"STF_08","STATION_NAME":"ROTOR1","RESULT":"PASS"}]}
+                """);
+        if (scenarioWo == "TWIN-CONFLICT" && path == "/mes/get-test-data")
+            return Reply(HttpStatusCode.OK, """
+                {"success":true,"data":[
+                {"MO_NUMBER":"TWIN-HISTORY","SERIAL_NUMBER":"CONFLICT-1","GROUP_NAME":"ROTOR_BALANCE_F"},
+                {"MO_NUMBER":"TWIN-HISTORY","SERIAL_NUMBER":"CONFLICT-1","GROUP_NAME":"ROTOR_BALANCE_R"}]}
                 """);
         if (scenarioWo == "TWIN-HISTORY" && path == "/mes/get-test-data")
             return Reply(HttpStatusCode.OK, """
@@ -100,7 +120,7 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
             }));
         if (path == "/mes/get-mo-pass-yield")
             return Reply(HttpStatusCode.OK, accepted
-                ? """{"data":[{"model_NAME":"MES-FLOW-TEST","group_NAME":"ROTOR_BALANCE"}]}"""
+                ? """{"data":[{"model_NAME":"MES-FLOW-TEST","group_NAME":"ROTOR_BALANCE","pass_QTY":1,"fail_QTY":0}]}"""
                 : """{"data":[]}""");
         if (path == "/mes/tdc/get-line-info")
             return Reply(HttpStatusCode.OK, """
@@ -115,11 +135,17 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
         using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
         var fields = json.RootElement.GetProperty("routingData").EnumerateArray().Single().GetString()!.Split('}');
         sends.Add($"{fields[0]}/{fields[5]}/{fields[6]}/{fields[8]}");
+        if (lineLocked)
+            return Reply(HttpStatusCode.BadRequest, """{"error":"LINE AND MODEL LOCKED - Rule of group accumulative failure triggered, 3 times in 1 Hours"}""");
         if (scenarioWo != null)
         {
+            if (scenarioWo == "FIX-REJECT" && fields[5] == "ROTOR1")
+                return Reply(HttpStatusCode.BadRequest, """{"error":"Invalid group"}""");
             if (scenarioWo.StartsWith("TWIN-") && !scenarioGroups.Contains(fields[5]))
                 return Reply(HttpStatusCode.BadRequest, """{"error":"Group unavailable on this line"}""");
             if (timeoutOnSend) throw new TaskCanceledException("Simulated MES timeout");
+            if (fullResponse != null) return Reply(HttpStatusCode.BadRequest, fullResponse);
+            if (moFull) return Reply(HttpStatusCode.OK, """{"result":"OK","description":"MO_HAS_FULL"}""");
             if (moUnavailable) return Reply(HttpStatusCode.BadRequest, """{"error":"FAIL:MO IS NOT INLINE OR CLOSED"}""");
             if (fields[5] != silentGroup) scenarioRecorded.Add(fields[5]);
             return Reply(HttpStatusCode.OK, """{"result":"OK","description":"N/A"}""");
@@ -168,10 +194,25 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
             await db.SaveChangesAsync();
             var ingest = ingestion(db);
             var pass = new ProductionResultRequest(Guid.NewGuid(), now,
-                new MachinePayload("TEST", "TEST", "STF_08", "TEST", "02-11-22-33-44-55"),
+                JsonSerializer.Deserialize<MachinePayload>("""{"machineName":"TEST","lineName":"STF_08","operatorId":"TEST","macAddress":"02-11-22-33-44-55"}""", JsonSerializerOptions.Web)!,
                 new ProductionPayload(wo, "PASS-1", "3816968500M", "ROTOR ASSY MES-FLOW-TEST"),
                 new ProductionResultPayload("PASS", 10, null, null), Process);
+            if (RotorMonitor.Api.Validation.ProductionResultRequestValidator.Validate(pass) is { } validationError)
+                throw new Exception(validationError);
             await ingest.AcceptAsync(pass, default);
+            var heartbeat = JsonSerializer.Deserialize<HeartbeatRequest>(
+                """{"macAddress":"02:11:22:33:44:55","status":"RUN"}""", JsonSerializerOptions.Web)!;
+            var legacyHeartbeat = JsonSerializer.Deserialize<HeartbeatRequest>(
+                """{"machineId":"OLD-NAME","macAddress":"02:11:22:33:44:55","status":"RUN"}""", JsonSerializerOptions.Web)!;
+            if (legacyHeartbeat != heartbeat || JsonSerializer.SerializeToElement(heartbeat, JsonSerializerOptions.Web).TryGetProperty("machineId", out _))
+                throw new Exception("Heartbeat must ignore the legacy ID and omit it from its contract.");
+            if (MachineService.Validate(heartbeat) != null || MachineService.Validate(heartbeat with { MacAddress="MC-9999" }) == null)
+                throw new Exception("Heartbeat validation must require only a valid MAC and status.");
+            var registration = new MachineRegistrationService(db,TimeProvider.System);
+            await registration.RegisterFromHeartbeatAsync(heartbeat.MachineName,heartbeat.MacAddress,null,null,Process,now,default);
+            if (await db.Machines.CountAsync() != 1 || !await db.Machines.AnyAsync(m=>m.MachineId=="021122334455" && m.MachineName=="TEST"))
+                throw new Exception("MAC-only heartbeat must keep the existing machine and display name.");
+            Console.WriteLine("PASS: result and heartbeat without machineId share one MAC.");
             var profiles = scope.ServiceProvider.GetRequiredService<ModelProfileService>();
             var targets = JsonSerializer.SerializeToElement(await profiles.PartTargetsAsync(wo, ["3816968500M"], default,
                 new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "test")));
@@ -195,7 +236,59 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
             Task<bool> Next(bool prepareOnly = false) => (Task<bool>)deliver.Invoke(worker,
                 [now.AddMinutes(5), CancellationToken.None, prepareOnly])!;
-            if (!await Next(true) || !await Next(true))
+            fake.lineLocked = true;
+            if (!await Next(true) || await Next(true) || await Next() || fake.sends.Count != 1)
+                throw new Exception("MES lock did not pause both worker passes.");
+            if (!await db.Database.SqlQueryRaw<bool>("""
+                SELECT retry_count=1 AND next_retry_at=mes_next_hour(locked_at)
+                    AND mes_next_hour('2026-12-16 09:00:00+07')='2026-12-16 10:00:00+07'
+                    AND mes_next_hour('2026-12-16 08:59:59+07')='2026-12-16 09:00:00+07'
+                    AND mes_retention_start((SELECT "Id" FROM work_orders LIMIT 1),process,now()) IS NULL AS "Value"
+                FROM mes_delivery_locks
+                """).SingleAsync()) throw new Exception("Invalid lock timing or retention gate.");
+            var lockDashboard = new DashboardQueryService(db, null!, TimeProvider.System,
+                Microsoft.Extensions.Options.Options.Create(new RotorMonitor.Api.Options.TimeOptions()));
+            var jsonWeb = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+            var card = JsonSerializer.SerializeToElement(await lockDashboard.GetWorkOrdersAsync(
+                new WorkOrderDashboardQueryParameters { ProcessType = Process }, default), jsonWeb)
+                .GetProperty("items").EnumerateArray().Single();
+            var log = JsonSerializer.SerializeToElement(await new ResultQueryService(db).GetByWorkOrderAsync(
+                wo, new ResultQueryParameters { ProcessType = Process, MacAddress="02:11:22:33:44:55" }, default), jsonWeb);
+            var detail = JsonSerializer.SerializeToElement(await new ResultQueryService(db).GetByEventIdAsync(pass.EventId,default),jsonWeb);
+            foreach (var value in new[] { JsonSerializer.SerializeToElement(pass.Machine,jsonWeb),
+                log.GetProperty("items")[0], detail.GetProperty("machine") })
+                if (value.TryGetProperty("machineId",out _) ||
+                    MachineRegistrationService.NormalizeMacAddress(value.GetProperty("macAddress").GetString())!="021122334455")
+                    throw new Exception("Production results must expose only macAddress as the device identifier.");
+            if (card.GetProperty("mesLock").GetProperty("outstanding").GetInt32() != 2 ||
+                log.GetProperty("items").EnumerateArray().Count(x =>
+                    x.GetProperty("mesStatus").GetString() == "WAITING_MES_UNLOCK") != 2)
+                throw new Exception("WO and trace views must only mark deliverable rows waiting.");
+            // A lock for another process of this WO must survive the Balance probe.
+            await db.Database.ExecuteSqlRawAsync("""
+                INSERT INTO mes_delivery_locks(wo,process,locked_at,last_attempt_at,next_retry_at,retry_count,last_response)
+                SELECT wo,2,locked_at,last_attempt_at,next_retry_at,retry_count,last_response FROM mes_delivery_locks
+                """);
+            async Task AdvanceHour() => await db.Database.ExecuteSqlRawAsync(
+                "UPDATE mes_delivery_locks SET next_retry_at=now()-interval '1 second' WHERE process=1");
+            await AdvanceHour();
+            var probes = await Task.WhenAll(Enumerable.Range(0,8).Select(_ => Next()));
+            if (probes.Count(x => x) != 1 || fake.sends.Count != 2 || await Next()
+                || !await db.Database.SqlQueryRaw<bool>("""SELECT retry_count=2 AS "Value" FROM mes_delivery_locks WHERE process=1""").SingleAsync())
+                throw new Exception("Concurrent lanes must reserve exactly one retry per locked scope.");
+            fake.lineLocked = false;
+            fake.sends.Clear();
+            await AdvanceHour();
+            if (!await Next() || fake.sends.Count != 1 || await Next() || await Next(true))
+                throw new Exception("A different route rejection cannot release the lock or bypass the hourly limit.");
+            await AdvanceHour();
+            if (!await Next() || await db.Database.SqlQueryRaw<bool>(
+                """SELECT EXISTS(SELECT FROM mes_delivery_locks WHERE process=1) AS "Value" """).SingleAsync())
+                throw new Exception("A confirmed probe must release the lock.");
+            if (await db.Database.ExecuteSqlRawAsync("DELETE FROM mes_delivery_locks WHERE process=2") != 1)
+                throw new Exception("Balance must not release the Insert lock.");
+            Console.WriteLine("PASS: MES lock persisted, hourly boundary, 8 parallel lanes, re-lock, successful unlock.");
+            if (!await Next(true))
                 throw new Exception("Expected profile preparation before the hourly delivery.");
             if (!(await States()).SequenceEqual(["SENT", "QUEUED", "EXCLUDED_NG"]) || fake.sends.Count != 2)
                 throw new Exception("Preparation must trial one piece and queue subsequent pieces.");
@@ -235,18 +328,111 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
                 SELECT state AS "Value" FROM mes_delivery_read WHERE wo={order} ORDER BY result_id
                 """).ToArrayAsync();
 
-            await Scenario("FIRST-CHECK", 2, 2, ["ROTOR_BALANCE", "MAIN_ROTOR_FEED", "ROTOR_CASE_FEED", "ROTOR_AOI_GLUE", "ROTOR1"], 1, "ROTOR_BALANCE");
+            if (Environment.GetCommandLineArgs().Contains("--route-recovery"))
+            {
+                await Scenario("FIX-ROUTE", 10, 10, ["ROTOR1"], 4);
+                await db.Database.ExecuteSqlRawAsync("""
+                    UPDATE mes_delivery SET state=mes_delivery_state_code('NEEDS_REVIEW'),
+                        detail='No eligible destination remains in the saved delivery plan.', next_retry_at=NULL
+                    WHERE wo='FIX-ROUTE';
+                    UPDATE mes_delivery SET next_retry_at=now() WHERE result_id IN
+                        (SELECT result_id FROM mes_delivery_read WHERE barcode='FIX-ROUTE-2');
+                    UPDATE mes_delivery SET detail='The part delivery quota has been reached.' WHERE result_id IN
+                        (SELECT result_id FROM mes_delivery_read WHERE barcode='FIX-ROUTE-3');
+                    """);
+                var ids = await db.Database.SqlQueryRaw<long>("""SELECT result_id AS "Value" FROM mes_fixable_route WHERE wo='FIX-ROUTE' ORDER BY result_id""").ToArrayAsync();
+                if (ids.Length != 2) throw new Exception("Incorrect fix eligibility.");
+                static RouteRecoveryService Recovery(AsyncServiceScope s) =>
+                    new(s.ServiceProvider.GetRequiredService<RotorMonitorDbContext>(),
+                        s.ServiceProvider.GetRequiredService<ModelProfileService>());
+                await using var a = provider.CreateAsyncScope();
+                await using var b = provider.CreateAsyncScope();
+                var primary = Recovery(a);
+                var second = Recovery(b);
+                var preview = JsonSerializer.SerializeToElement(await primary.PreviewAsync(ids[0], default));
+                var input = new RouteRecoveryService.Request(preview.GetProperty("UpdatedAt").GetDateTimeOffset(),
+                    new("STF_08", "ROTOR", "ROTOR1", "ROTOR1"));
+                var sentBefore = fake.sends.Count;
+                async Task<bool> TrySend(RouteRecoveryService service)
+                {
+                    try { await service.RunAsync(ids[0], input, "test", default); return true; }
+                    catch (ModelProfileException ex) when (ex.StatusCode == 409) { Console.WriteLine(ex.Message); return false; }
+                }
+                var results = await Task.WhenAll(TrySend(primary), TrySend(second));
+                if (results.Count(x => x) != 1 || fake.sends.Count != sentBefore + 1 ||
+                    !(await OrderStates("FIX-ROUTE")).SequenceEqual(["SENT","QUEUED","NEEDS_REVIEW","NEEDS_REVIEW"]) ||
+                    await TrySend(second)) throw new Exception("Concurrent/stale recovery or queue scope failed.");
+                Console.WriteLine("PASS: manual route trial, concurrent submission, stale replay and scoped requeue.");
+                async Task<(long Id, RouteRecoveryService.Request Input)> PrepareTrial(string order)
+                {
+                    await Scenario(order, 10, 10, ["ROTOR1","ROTOR2"], 2);
+                    await db.Database.ExecuteSqlInterpolatedAsync($"""
+                        UPDATE mes_delivery SET state=mes_delivery_state_code('NEEDS_REVIEW'),
+                            detail='No eligible destination remains in the saved delivery plan.', next_retry_at=NULL
+                        WHERE wo={order}
+                        """);
+                    var id = await db.Database.SqlQuery<long>($"""
+                        SELECT min(result_id) AS "Value" FROM mes_fixable_route WHERE wo={order}
+                        """).SingleAsync();
+                    var info = JsonSerializer.SerializeToElement(await primary.PreviewAsync(id, default));
+                    return (id, input with { UpdatedAt = info.GetProperty("UpdatedAt").GetDateTimeOffset() });
+                }
+                var delayed = await PrepareTrial("FIX-DELAY");
+                fake.silentGroup = "ROTOR1";
+                await primary.RunAsync(delayed.Id, delayed.Input, "test", default);
+                if (!(await OrderStates("FIX-DELAY")).SequenceEqual(["VERIFYING_GROUP","NEEDS_REVIEW"]))
+                    throw new Exception("No requeue before yield verification.");
+                fake.scenarioRecorded.Add("ROTOR1");
+                await Next(true);
+                if (!(await OrderStates("FIX-DELAY")).SequenceEqual(["SENT","QUEUED"]) || fake.sends.Count != sentBefore + 2)
+                    throw new Exception("Delayed verification must resume without resending.");
+                var rejected = await PrepareTrial("FIX-REJECT");
+                await primary.RunAsync(rejected.Id, rejected.Input, "test", default);
+                var retry = JsonSerializer.SerializeToElement(await primary.PreviewAsync(rejected.Id, default));
+                if (retry.GetProperty("draft").GetProperty("Group").GetString() != "ROTOR1" ||
+                    retry.GetProperty("Matching").GetInt32() != 2) throw new Exception("Draft or matching reason lost.");
+                await primary.RunAsync(rejected.Id, new(retry.GetProperty("UpdatedAt").GetDateTimeOffset(),
+                    new("STF_08","ROTOR","ROTOR2","ROTOR2")), "test", default);
+                if (!(await OrderStates("FIX-REJECT")).SequenceEqual(["SENT","QUEUED"]))
+                    throw new Exception("Corrected trial did not resume the matching queue.");
+                var timeout = await PrepareTrial("FIX-TIMEOUT");
+                fake.timeoutOnSend = true;
+                await primary.RunAsync(timeout.Id, timeout.Input, "test", default);
+                if (!(await OrderStates("FIX-TIMEOUT")).SequenceEqual(["UNVERIFIED","NEEDS_REVIEW"]) ||
+                    fake.sends.Count != sentBefore + 5)
+                    throw new Exception("An uncertain send must not promote a route.");
+                Console.WriteLine("PASS: deferred verification, rejected draft, corrected trial and timeout.");
+                return;
+            }
+
+            await Scenario("FIRST-CHECK", 2, 2, ["ROTOR_BALANCE", "MAIN_ROTOR_FEED", "ROTOR_CASE_FEED", "ROTOR_AOI_GLUE", "ROTOR1"], 2, "ROTOR_BALANCE");
             var before = fake.sends.Count;
-            await Next();
-            if (!(await OrderStates("FIRST-CHECK")).SequenceEqual(["VERIFYING_GROUP"]) ||
+            await (Task<bool>)deliver.Invoke(worker, [DateTimeOffset.UtcNow, CancellationToken.None, true])!;
+            if (!(await OrderStates("FIRST-CHECK")).SequenceEqual(["VERIFYING_GROUP","QUEUED"]) ||
                 fake.sends.Count != before + 1 || !fake.sends[^1].Contains("/ROTOR_BALANCE/"))
                 throw new Exception("A delayed profile group must not trigger a second send.");
             fake.scenarioRecorded.Add("ROTOR_BALANCE");
             await Next(true);
-            if (!(await OrderStates("FIRST-CHECK")).SequenceEqual(["SENT"]) || fake.sends.Count != before + 1)
+            if (!(await OrderStates("FIRST-CHECK")).SequenceEqual(["SENT","QUEUED"]) || fake.sends.Count != before + 1)
                 throw new Exception("Delayed history must confirm the original profile route without resending.");
             Console.WriteLine("PASS: delayed profile verification without another send.");
 
+            var boundary = DateTimeOffset.UtcNow;
+            if (!await Next(true) || await Next(true) || fake.sends.Count != before + 1)
+                throw new Exception("Verified route must leave subsequent pieces queued.");
+            if (await (Task<bool>)deliver.Invoke(worker, [boundary.AddHours(-1), CancellationToken.None, false])!)
+                throw new Exception("A piece received after the cutoff must wait.");
+            if (!await (Task<bool>)deliver.Invoke(worker, [boundary, CancellationToken.None, false])! ||
+                fake.sends.Count != before + 2 || await Next())
+                throw new Exception("Preparation across the hour must not postpone or duplicate a due piece.");
+
+            await Scenario("SINGLE-CAP", 2, 4, ["BALANCING"], 5);
+            before = fake.sends.Count;
+            for (var round = 0; round < 5; round++) await Next();
+            if (!(await OrderStates("SINGLE-CAP")).SequenceEqual(["SENT","SENT","SENT","SENT","NEEDS_REVIEW"]) ||
+                fake.sends.Count != before + 4)
+                throw new Exception("A single group must stop at the part target even without a Full response.");
+            Console.WriteLine("PASS: single BALANCING group continues beyond WO target up to the part target.");
             await db.ModelProfileRoutes.Where(x => x.IsActive && x.PartNoCondition == pass.Production.PartNo)
                 .ExecuteUpdateAsync(update => update.SetProperty(x => x.IsActive, false));
             await Scenario("DISCOVERY", 2, 2, ["MAIN_ROTOR_FEED", "ROTOR_CASE_FEED", "ROTOR_AOI_GLUE", "ROTOR1"], 1);
@@ -357,14 +543,15 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
                 throw new Exception("Repeated empty yield reads must stop without sending an acknowledged piece again.");
             Console.WriteLine("PASS: bounded verification preserves the reservation without another send.");
 
+            var reads = fake.testDataReads;
             await Scenario("BARCODE-CHECK", 2, 2, ["ROTOR1"], 1, "ROTOR1");
             before = fake.sends.Count;
             await Next();
             await Next(true);
             await Next(true);
-            if (!(await OrderStates("BARCODE-CHECK")).SequenceEqual(["SENT"]) || fake.sends.Count != before + 1)
-                throw new Exception("Matching test history must confirm the piece without resending.");
-            Console.WriteLine("PASS: exact MES barcode history resolves delayed yield.");
+            if (!(await OrderStates("BARCODE-CHECK")).SequenceEqual(["UNVERIFIED"]) || fake.sends.Count != before + 1 || fake.testDataReads != reads)
+                throw new Exception("Missing yield must never fall back to test data or resend.");
+            Console.WriteLine("PASS: barcode history cannot substitute for missing yield.");
 
             const string retryWo = "RECOMMENDATION-RETRY";
             await Scenario(retryWo, 2, 2, ["ROTOR1"], 2);
@@ -410,19 +597,60 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
             fake.recommendationQuantityInvalid = false;
             Console.WriteLine("PASS: verified WO detail target fills in for a missing recommendation or unusable quantity.");
 
-            const string unavailableWo = "MO-UNAVAILABLE";
-            await Scenario(unavailableWo, 2, 2, ["ROTOR1"], 2);
-            fake.moUnavailable = true;
-            await Next(); await Next();
-            fake.moUnavailable = false;
-            var moDetails = await db.Database.SqlQuery<string>($"""
-                SELECT detail AS "Value" FROM mes_delivery_read WHERE wo={unavailableWo} ORDER BY result_id
-                """).ToArrayAsync();
-            if (!(await OrderStates(unavailableWo)).SequenceEqual(["NEEDS_REVIEW", "NEEDS_REVIEW"]) ||
-                moDetails.Any(detail => !detail.Contains("MO is not inline or is closed", StringComparison.Ordinal)))
-                throw new Exception("The MES work order rejection must appear on both affected deliveries.");
-            Console.WriteLine("PASS: MES work order rejection is preserved when all routes fail and for subsequent pieces.");
-
+            var extensionTest = Environment.GetCommandLineArgs().Contains("--check-extensions");
+            if (extensionTest)
+            {
+                // Stop history is intentionally incompatible with the downgrade test in the standard suite.
+                foreach (var (order, response) in new[] { ("SINGLE-FULL", "Work order Full"), ("SINGLE-TARGET", "Target Reached (Full)") })
+                {
+                    await Scenario(order, 2, 6, ["ROTOR1"], 5);
+                    before = fake.sends.Count;
+                    await Next(); await Next(); await Next();
+                    fake.fullResponse = response;
+                    await Next();
+                    fake.fullResponse = null;
+                    await Next();
+                    var states = await OrderStates(order);
+                    if (!states.SequenceEqual(["SENT", "SENT", "SENT", "MES_FULL", "MES_FULL"]) ||
+                        fake.sends.Count != before + 4 || fake.sends.Skip(before).Any(x => !x.Contains("/ROTOR1/")))
+                        throw new Exception($"Single group stop failure: {string.Join(',', states)}");
+                }
+                const string unavailableWo = "MO-UNAVAILABLE";
+                await Scenario(unavailableWo, 2, 2, ["ROTOR1"], 2);
+                var beforeClosed = fake.sends.Count;
+                fake.moUnavailable = true;
+                await Next(); await Next();
+                fake.moUnavailable = false;
+                if (fake.sends.Count != beforeClosed+1 || !await db.Database.SqlQuery<bool>($"""
+                    SELECT EXISTS (SELECT FROM mes_delivery_locks WHERE wo={unavailableWo}
+                        AND retry_count=1 AND next_retry_at=mes_next_hour(locked_at)
+                        AND last_response ILIKE '%MO IS NOT INLINE OR CLOSED%') AS "Value"
+                    """).SingleAsync())
+                    throw new Exception("Unavailable MO must pause the queue until the next hour.");
+                await AdvanceHour();
+                await Next(); await Next();
+                if (fake.sends.Count != beforeClosed+3 || !(await OrderStates(unavailableWo)).SequenceEqual(["SENT","SENT"]))
+                    throw new Exception("The MO probe and remaining piece must both complete.");
+                Console.WriteLine("PASS: Unavailable MO retries hourly and resumes the queue.");
+                await Scenario("MO-FULL", 2, 2, ["ROTOR1"], 2);
+                var beforeFull = fake.sends.Count;
+                fake.moFull = true;
+                await Next(); await Next();
+                fake.moFull = false;
+                if (fake.sends.Count != beforeFull+1 || !(await OrderStates("MO-FULL")).SequenceEqual(["MES_FULL","MES_FULL"]))
+                    throw new Exception("A full group must not receive further sends.");
+                Console.WriteLine("PASS: Full routes stop after one response.");
+                await Scenario("STALE-YIELD", 2, 2, ["ROTOR1"], 2);
+                await Next();
+                var verifiedSends = fake.sends.Count;
+                fake.scenarioRecorded.Clear();
+                fake.scenarioRecorded.Add("BALANCING");
+                await Next();
+                if (!(await OrderStates("STALE-YIELD")).SequenceEqual(["SENT","NEEDS_REVIEW"]) ||
+                    fake.sends.Count != verifiedSends)
+                    throw new Exception("A saved route absent from WO yield must stop before another send.");
+                Console.WriteLine("PASS: previously verified group absent from yield blocks the next send.");
+            }
             await Scenario("MANUAL", 2, 2, ["ROTOR1"], 1);
             var manualId = await db.ProductionResultEvents.AsNoTracking().Where(x => x.SerialNumber == "MANUAL-0").Select(x => x.Id).SingleAsync();
             before = fake.sends.Count;
@@ -452,8 +680,16 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
             var dashboard = new DashboardQueryService(db, targetCache, TimeProvider.System,
                 Microsoft.Extensions.Options.Options.Create(new RotorMonitor.Api.Options.TimeOptions()), fake,
                 new HttpContextAccessor { HttpContext = dashboardContext }, scopes: provider.GetRequiredService<IServiceScopeFactory>());
+            var recent = JsonSerializer.SerializeToElement(await dashboard.GetOverviewAsync(default), jsonWeb)
+                .GetProperty("recentActivity").EnumerateArray().ToArray();
+            if (recent.Length == 0 || recent.Any(item => !item.TryGetProperty("mesStatus", out var status)
+                || string.IsNullOrEmpty(status.GetString()) || item.GetProperty("mesDeliveryId").GetInt64() <= 0))
+                throw new Exception("Overview must include delivery status and history ID for each recent result.");
             await dashboard.GetOverviewAsync(default);
-            await dashboard.GetOverviewAsync(default);
+            // A global overview resolves at most eight due WOs per pass. Fetch this card
+            // explicitly so the concurrency test always starts with a confirmed target.
+            await dashboard.GetMachinesAsync(new MachineDashboardQueryParameters { ProcessType=Process, Search=limitWo }, default);
+            if (fake.targetDetailCalls!=1) throw new Exception("Missing confirmed target before simultaneous submissions.");
             async Task<(ProductionResultRequest Request, ProductionResultAcceptedResponse? Accepted)> Submit(ProductionResultRequest piece)
             {
                 await using var pieceScope = provider.CreateAsyncScope();
@@ -479,6 +715,66 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
                 throw new Exception("Part target lookup, concurrency, duplicate receipt or independent part failed.");
             Console.WriteLine("PASS: pending first result, token-only planQty lookup once, concurrent last piece, duplicate receipt and independent parts.");
 
+            if (extensionTest)
+            {
+                async Task<int?> Extend(ExtensionRequest input,string? admin=null)
+                {
+                    await using var approvalScope = provider.CreateAsyncScope();
+                    var approval = await ProductionExtensionService.ApproveAsync(input,admin,
+                        approvalScope.ServiceProvider.GetRequiredService<RotorMonitorDbContext>(),default);
+                    return ((IStatusCodeHttpResult)approval).StatusCode;
+                }
+                for (var n=2;n<=4;n++) await ingest.AcceptAsync(LimitPiece("LIMIT-R-"+n,"LIMIT-R"),default);
+                if (!await db.WorkOrderProcessSummaries.AnyAsync(s=>s.WorkOrderRecord!.WorkOrderNumber==limitWo && s.Status=="COMPLETED"))
+                    throw new Exception("Expected the original process to be completed.");
+                var proposal = new ExtensionRequest(limitWo,Process,"LIMIT-F",1,MacAddress:"02:11:22:33:44:55");
+                var compact = proposal with { MacAddress="021122334455" };
+                if (JsonSerializer.SerializeToElement(proposal,jsonWeb).TryGetProperty("machineId",out _) ||
+                    await Extend(proposal with { MacAddress="MC-9999" }) != 400 ||
+                    await Extend(proposal with { MacAddress="invalid" }) != 400 ||
+                    await Extend(proposal with { MacAddress="020000000099" }) != 409 ||
+                    await Extend(proposal with { MacAddress=null }) != 400)
+                    throw new Exception("Extensions must require a valid MAC with matching production history.");
+                var approvals = await Task.WhenAll(Enumerable.Range(0,8).Select(i=>Extend(i%2==0?proposal:compact)));
+                if (approvals.Count(x=>x==200)!=1 || approvals.Count(x=>x==409)!=7)
+                    throw new Exception("Only one concurrent extension may succeed: "+string.Join(",",approvals));
+                if (!await db.WorkOrderProcessSummaries.AnyAsync(s=>s.WorkOrderRecord!.WorkOrderNumber==limitWo &&
+                    s.Status=="ACTIVE" && s.PurgeAfter==null && s.CompletedAt==null))
+                    throw new Exception("Extension failed to cancel retention.");
+                var adminRequest = proposal with { RequestId=Guid.NewGuid(),Reason="replacement" };
+                if (await Extend(adminRequest,"admin")!=409) throw new Exception("Unused extension was bypassed.");
+                var extraPiece=LimitPiece("EXTRA-1");
+                var acceptedExtra=await ingest.AcceptAsync(extraPiece,default);
+                if (acceptedExtra.TargetQty!=3 || acceptedExtra.PassQty!=3 ||
+                    !await db.ProductionResultEvents.AnyAsync(e=>e.EventId==extraPiece.EventId && e.ExtensionNo==1) ||
+                    await Extend(proposal)!=409 || await Extend(adminRequest,"admin")!=200)
+                    throw new Exception("Extended production limit or authorization failed.");
+                var secondExtra=await ingest.AcceptAsync(LimitPiece("EXTRA-2"),default);
+                if (secondExtra.TargetQty!=4 || secondExtra.PassQty!=4 || await Extend(adminRequest,"admin")!=409)
+                    throw new Exception("Repeated admin request changed the allocation.");
+                if (!await db.WorkOrderProcessSummaries.AnyAsync(s=>s.WorkOrderRecord!.WorkOrderNumber==limitWo &&
+                    s.Status=="COMPLETED" && s.PurgeAfter==null))
+                    throw new Exception("Reopened scope did not close and wait for MES.");
+                Console.WriteLine("PASS: 8 machine requests, one approval, enforced admin allocation, original SN table and idempotency.");
+                await db.Database.ExecuteSqlRawAsync("""
+                    INSERT INTO machine_app_settings(id,settings,revision,updated_at,updated_by)
+                    VALUES (1,jsonb_build_object('Admin_PERMISSION',jsonb_build_array('test-approver'),'Role_PERMISSION',jsonb_build_array()),1,now(),'test')
+                    """);
+                async Task<int?> ApproveWithLogin(ExtensionRequest input)
+                {
+                    var response = await ProductionExtensionService.ApproveByLoginIdAsync(input, db, default);
+                    return ((IStatusCodeHttpResult)response).StatusCode;
+                }
+                var byLogin = adminRequest with { LoginID="test-approver", RequestId=Guid.NewGuid() };
+                if (await ApproveWithLogin(byLogin with { LoginID=null })!=400 ||
+                    await ApproveWithLogin(byLogin with { LoginID="not-permitted" })!=403 ||
+                    await ApproveWithLogin(byLogin with { MacAddress=null })!=400 ||
+                    await ApproveWithLogin(byLogin with { MacAddress="020000000099" })!=409 ||
+                    await ApproveWithLogin(byLogin)!=200 || await ApproveWithLogin(byLogin)!=409)
+                    throw new Exception("Login ID approval failed permission, machine history or retry checks.");
+                Console.WriteLine("PASS: tokenless admin extension, login permission, machine history and duplicate checks.");
+                return;
+            }
             await Scenario("TWIN-HISTORY", 4, 4, ["ROTOR_BALANCE"], 0);
             await Side("TWIN-HISTORY", "F", 1);
             await db.Database.ExecuteSqlRawAsync("""
@@ -589,6 +885,7 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
                 FROM mes_delivery d CROSS JOIN extra WHERE d.wo='BARCODE-CHECK';
                 """);
             fake.scenarioWo = "BARCODE-CHECK";
+            fake.scenarioRecorded.Clear();
             before = fake.sends.Count;
             var checker = new MesDeliveryRecheckService(db, profiles);
             var pendingOrders = await MesDeliveryRecheckService.PendingOrdersAsync(db, default);
@@ -617,7 +914,7 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
                 !(await OrderStates("BARCODE-CHECK")).SequenceEqual(["UNVERIFIED"]))
                 throw new Exception("A scoped recheck must only process the selected WO.");
             var summary = await checker.RunAsync(default);
-            if (summary.Confirmed != 1 || !(await OrderStates("BARCODE-CHECK")).SequenceEqual(["SENT"]) ||
+            if (summary.Confirmed != 0 || !(await OrderStates("BARCODE-CHECK")).SequenceEqual(["UNVERIFIED"]) ||
                 (await OrderStates("RECHECK")).Count(x => x == "QUEUED") != 12 ||
                 !(await OrderStates("TIMEOUT")).Contains("UNVERIFIED") || fake.sends.Count != before)
                 throw new Exception($"Recheck must reconcile all pages and preserve uncertain attempts: {summary}");
@@ -641,6 +938,7 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
                     WHERE result_id IN (SELECT result_id FROM mes_delivery_read WHERE barcode='BARCODE-CHECK-0');
                 """);
             fake.scenarioWo = "BARCODE-CHECK";
+            fake.scenarioRecorded.Add("ROTOR1");
             if ((await checker.RunAsync(default, "BARCODE-CHECK")).Confirmed != 1 || fake.sends.Count != before)
                 throw new Exception("Corroborated MES group station must resolve an acknowledged legacy send.");
 
@@ -694,8 +992,11 @@ internal sealed class MesFlowCheck : HttpMessageHandler, IHttpClientFactory
                 """);
             if (await checker.ScheduleTwinChecksAsync(default) != 1)
                 throw new Exception("Recover only interrupted Twin preparation without send intent.");
+            // Unknown historical sides contribute to the baseline. Only contradictory
+            // F/R evidence blocks requeue, so exercise that case explicitly.
+            fake.scenarioWo = "TWIN-CONFLICT";
             var blocked = await checker.RunAsync(default, "TWIN-HISTORY");
-            if (blocked.Queued != 0 || !blocked.Reasons.Any(x => x.Contains("UNMATCHED")) || fake.sends.Count != before)
+            if (blocked.Queued != 0 || !blocked.Reasons.Any(x => x.Contains("CONFLICT-1")) || fake.sends.Count != before)
                 throw new Exception("Shared Twin recheck must report the blocker and not requeue or resend.");
             fake.scenarioWo = "HISTORY-ERROR";
             var unavailable = await checker.RunAsync(default, "TWIN-HISTORY");

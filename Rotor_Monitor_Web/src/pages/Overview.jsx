@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import RunningPart from './RunningPart.jsx'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import './OverviewPeriod.css'
 import OverviewDatePicker from './OverviewDatePicker.jsx'
 import { MachineDurationPanel } from '../components/MachineStatusDuration.jsx'
@@ -80,10 +81,42 @@ function OutputByMachineChart({ machines, openMachine, days, periodLabel }) {
  </article>
 }
 
-function RunningWorkOrdersChart({items=[],windowMinutes=30}){
- return <article className="visual-panel output-bars work-order-bars"><div className="visual-heading"><div><h2>Running Work Orders</h2><p>Machine output within the last {windowMinutes} min · cumulative PASS against target</p></div><span className="chart-unit">{items.length} WO</span></div>{items.length===0?<div className="work-order-empty">No machine output within the active window.</div>:<div className="bar-list work-order-list" role="region" aria-label="Running work order list" tabIndex={items.length > 5 ? 0 : undefined}>{items.map(item=>{const progress=Math.min(100,Math.max(0,Number(item.progressPercent||0)));return <button key={item.workOrder} onClick={()=>navigate(`/wo-yield?workOrder=${encodeURIComponent(item.workOrder)}`)}><span className="bar-label"><strong>{item.workOrder}</strong><small>{item.model||'Model not supplied'}</small></span><span className="bar-track"><i style={{width:`${progress}%`}}><em>{progress.toFixed(1)}%</em></i></span><span className="wo-bar-output"><strong>{Number(item.actualQty||0).toLocaleString()}</strong><small>/ {Number(item.targetQty||0).toLocaleString()} pcs</small></span><span className="bar-state running"><i/>{item.machineCount} M/C</span></button>})}</div>}</article>
-}
+const OpenOrders = lazy(()=>import('./OpenOrders.jsx'))
 
+function RunningWorkOrdersChart({items=[],windowMinutes=30,processType,total,running}){
+ const dialog=useRef(null)
+ const [view,setView]=useState(null)
+ function show(workOrder=null){
+   setView({workOrder})
+   dialog.current.showModal()
+ }
+ return <article className="visual-panel output-bars work-order-bars">
+   <div className="visual-heading"><div><h2>Running Work Orders</h2>
+     <p>Last {windowMinutes} min · Latest output first · PASS by part</p>
+   </div><div className="wo-actions">
+     <span>{running??items.length} Running · {total??items.length} Open</span>
+     <button type="button" onClick={()=>show()}>View all →</button>
+   </div></div>
+   <dialog className="open-orders" ref={dialog} aria-label="Open Work Orders" onClose={()=>setView(null)}>
+     {view && <Suspense fallback={<button onClick={()=>dialog.current.close()}>กำลังโหลด… ×</button>}>
+       <OpenOrders processType={processType} minutes={windowMinutes} initialOrder={view.workOrder} onClose={()=>dialog.current.close()}/>
+     </Suspense>}
+   </dialog>
+   {items.length===0?<div className="work-order-empty">No machines running open orders.</div>:
+    <div className="running-orders" role="region" aria-label="Running work order list">
+     {items.map(item=><div className="wo-row" key={item.workOrder}><button type="button" className="wo-identity" onClick={()=>navigate(`/wo-yield?workOrder=${encodeURIComponent(item.workOrder)}`)}>
+       <strong>{item.workOrder}</strong><small>{item.model||'Model not supplied'}</small></button>
+       <span className="wo-totals">
+         <span>WO target <strong>{item.targetQty>0?item.targetQty.toLocaleString():'—'}</strong></span>
+       </span>
+       <span className="wo-parts">
+         {item.parts?.length?item.parts.map(part=><RunningPart key={part.partNo} part={part}/>):<small>Part targets unavailable</small>}
+       </span>
+       <button type="button" className="wo-machine" title={item.machineIds?.join(', ')} onClick={()=>show(item.workOrder)}><strong>{item.machineCount} M/C</strong></button>
+     </div>)}
+    </div>}
+ </article>
+}
 export function LatestMachineStatus({openMachine,openAllMachines,days=1,processType='ACTIVE_BALANCE'}){
  const [view,setView]=useState('attention')
  const [page,setPage]=useState(0)
@@ -162,7 +195,7 @@ function Overview({system,systemKey,machines,overview,live=false,outputSeries,re
      <article><span>Average cycle time</span><strong>{averageCycle==null?'—':Number(averageCycle).toFixed(1)}{averageCycle!=null&&<small>sec</small>}</strong><p>Valid PASS, Material Fail &amp; TEST FAIL attempts · {periodLabel}</p></article>
    </section>
    {attention.length>0&&<div className="floor-alert"><Icon name="bell"/><strong>Requires attention</strong><span>{attention.map(machine=>`${machine.name} — ${machine.status}`).join(' / ')}</span></div>}
-   <section className="visual-dashboard"><ProductionChart data={outputSeries} bucket={overview.period.bucket}/><FleetStatusChart machines={machines} summary={statusSummary} live={live}/>{!selectedDate && <LatestMachineStatus key={`${systemKey}:${days}`} days={days} processType={system.processType} openMachine={openMachine} openAllMachines={()=>navigate(`/${systemKey}/machines`)} live={live}/>}{<OutputByMachineChart machines={overview?.topOutputMachines??[]} openMachine={openMachine} days={days} periodLabel={periodLabel}/>}{!selectedDate && <RunningWorkOrdersChart items={overview?.runningWorkOrders} windowMinutes={overview?.runningWorkOrderWindowMinutes}/>}<OperatorRanking key={selectedDate || "rolling"} processType={system.processType} selectedPeriod={selectedDate ? overview.period : null} periodLabel={periodLabel} partialHistory={overview.period.hasArchivedProduction}/></section>
+   <section className="visual-dashboard"><ProductionChart data={outputSeries} bucket={overview.period.bucket}/><FleetStatusChart machines={machines} summary={statusSummary} live={live}/>{!selectedDate && <LatestMachineStatus key={`${systemKey}:${days}`} days={days} processType={system.processType} openMachine={openMachine} openAllMachines={()=>navigate(`/${systemKey}/machines`)} live={live}/>}{<OutputByMachineChart machines={overview?.topOutputMachines??[]} openMachine={openMachine} days={days} periodLabel={periodLabel}/>}{!selectedDate && <RunningWorkOrdersChart key={system.processType} processType={system.processType} total={overview.openWorkOrderCount} running={overview.runningWorkOrderCount} items={overview?.runningWorkOrders} windowMinutes={overview?.runningWorkOrderWindowMinutes}/>}<OperatorRanking key={selectedDate || "rolling"} processType={system.processType} selectedPeriod={selectedDate ? overview.period : null} periodLabel={periodLabel} partialHistory={overview.period.hasArchivedProduction}/></section>
    <RecentLogs rows={recentRows} onOpenRecord={openRecord}/>
  </div>
 }

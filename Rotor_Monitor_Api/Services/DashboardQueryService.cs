@@ -10,7 +10,7 @@ using RotorMonitor.Api.Validation;
 
 namespace RotorMonitor.Api.Services;
 
-public sealed class DashboardQueryService(
+public sealed partial class DashboardQueryService(
     RotorMonitorDbContext db,
     IMemoryCache cache,
     TimeProvider timeProvider,
@@ -21,6 +21,9 @@ public sealed class DashboardQueryService(
     WorkOrderCompletionNotifier? completionNotifier = null,
     HistoricalDashboardCache? historicalCache = null)
 {
+    private sealed record DeliveryLockInfo(string Wo, DateTimeOffset LockedAt, DateTimeOffset LastAttemptAt,
+        DateTimeOffset NextRetryAt, long RetryCount, string LastResponse, long Sent, long Outstanding);
+
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> OverviewLocks = new();
     private static readonly TimeSpan OverviewCacheDuration = TimeSpan.FromSeconds(2);
     private static readonly HashSet<string> TrendParameters = new(StringComparer.OrdinalIgnoreCase)
@@ -254,50 +257,8 @@ public sealed class DashboardQueryService(
         };
 
         var runningWorkOrderWindowMinutes = Math.Max(1, timeOptions.Value.RunningWorkOrderInactivityMinutes);
-        var runningCutoff = liveNow.AddMinutes(-runningWorkOrderWindowMinutes);
-        var activeMachineRows = await db.MachineStates.AsNoTracking()
-            .Where(x => x.Machine.ProcessType == processType && x.CurrentWorkOrderRefId != null &&
-                x.LastProductionSentAt >= runningCutoff)
-            .GroupBy(x => x.CurrentWorkOrderRefId!.Value)
-            .Select(group => new
-            {
-                WorkOrderRefId = group.Key,
-                MachineCount = group.Count(),
-                LastProductionAt = group.Max(x => x.LastProductionSentAt)!.Value
-            })
-            .ToListAsync(cancellationToken);
-        var activeWorkOrderIds = activeMachineRows.Select(x => x.WorkOrderRefId).ToList();
-        var activeMachineCounts = activeMachineRows.ToDictionary(x => x.WorkOrderRefId);
-        var activeWorkOrders = await (from process in db.WorkOrderProcessSummaries.AsNoTracking()
-                                      join order in db.WorkOrders.AsNoTracking() on process.WorkOrderRefId equals order.Id
-                                      where process.ProcessType == processType && activeWorkOrderIds.Contains(order.Id)
-                                      select new
-                                      {
-                                          WorkOrderRefId = order.Id,
-                                          workOrder = order.WorkOrderNumber,
-                                          order.Model,
-                                          order.TargetQty,
-                                          ActualQty = process.CurrentPassQty,
-                                          LocalActualQty = process.CurrentPassQty,
-                                          progressPercent = order.TargetQty <= 0 ? 0 :
-                                              Math.Min(100m, process.CurrentPassQty * 100m / order.TargetQty),
-                                          process.LastResultAt
-                                      })
-            .ToListAsync(cancellationToken);
-        var runningWorkOrders = activeWorkOrders
-            .OrderByDescending(x => activeMachineCounts[x.WorkOrderRefId].LastProductionAt)
-            .ThenBy(x => x.WorkOrderRefId)
-            .Select(x => new
-        {
-            x.workOrder,
-            x.Model,
-            x.TargetQty,
-            x.ActualQty,
-            x.LocalActualQty,
-            x.progressPercent,
-            machineCount = activeMachineCounts[x.WorkOrderRefId].MachineCount,
-            LastResultAt = activeMachineCounts[x.WorkOrderRefId].LastProductionAt
-        }).ToList();
+        var openOrders = date.HasValue ? null :
+            await ReadOpenOrdersAsync(processType, liveNow, "running", null, 1, true, cancellationToken);
 
         var attemptMetrics = await db.ProductionHourlySummaries.AsNoTracking()
             .Where(x => x.ProcessType == processType && x.BucketStart >= from && x.BucketStart <= now)
@@ -386,14 +347,14 @@ public sealed class DashboardQueryService(
             .OrderBy(x => x.Year).ThenBy(x => x.Month).ThenBy(x => x.Day).ThenBy(x => x.Hour)
             .ToList();
 
-        var recentActivity = await db.ProductionResultEvents.AsNoTracking()
+        var recentResults = await db.ProductionResultEvents.AsNoTracking()
             .Where(x => x.ProcessType == processType && x.Disposition == "PRODUCTION" && x.ResultAt >= from && x.ResultAt <= now)
             .OrderByDescending(x => x.ResultAt)
             .ThenByDescending(x => x.Id)
             .Take(4)
             .Select(x => new
             {
-                x.EventId,
+                x.Id, x.EventId, x.ExtensionNo,
                 MachineId = x.Machine!.MachineId,
                 MachineName = x.Machine!.MachineName,
                 WorkOrder = x.WorkOrderRecord!.WorkOrderNumber,
@@ -405,6 +366,20 @@ public sealed class DashboardQueryService(
                 x.ResultAt,
                 x.Shift
             }).ToListAsync(cancellationToken);
+
+        var deliveries = await ResultQueryService.ReadDeliveryStatusesAsync(db,
+            recentResults.Select(x => x.Id).ToArray(), cancellationToken);
+        var recentActivity = recentResults.Select(x =>
+        {
+            var delivery = deliveries.GetValueOrDefault(x.Id);
+            return new
+            {
+                x.EventId, x.ExtensionNo, x.MachineId, x.MachineName, x.WorkOrder, x.Model, x.SerialNumber,
+                x.Result, x.OperatorId, x.ResultAt, x.Shift,
+                mesStatus = delivery?.State, mesDetail = delivery?.Detail,
+                mesLock = delivery?.LockInfo, mesDeliveryId = delivery?.Id
+            };
+        }).ToArray();
 
         var productionIssues = await db.ProductionIssues.AsNoTracking()
             .Where(x => x.ActiveKey != null && (x.ProcessType==processType || (x.ProcessType==null && processMachineIds.Contains(x.MachineId))))
@@ -479,7 +454,9 @@ public sealed class DashboardQueryService(
             machines,
             topOutputMachines,
             machineStatus,
-            runningWorkOrders,
+            runningWorkOrders = openOrders?.Items ?? [],
+            openWorkOrderCount = openOrders?.Total ?? 0,
+            runningWorkOrderCount = openOrders?.Running ?? 0,
             runningWorkOrderWindowMinutes,
             productionIssues,
             productionIssueCount,
@@ -673,6 +650,18 @@ public sealed class DashboardQueryService(
         var workOrders = await db.WorkOrders.AsNoTracking()
             .Where(workOrder => workOrderNumbers.Contains(workOrder.WorkOrderNumber))
             .ToDictionaryAsync(workOrder => workOrder.WorkOrderNumber, cancellationToken);
+        var orderNumbers = workOrderNumbers.ToArray();
+        var extensionRows = (await ProductionExtensionService.ReadAsync(db,orderNumbers,processType,cancellationToken))
+            .Where(x=>x.ExtensionCount>0).ToLookup(x=>x.WorkOrder);
+        var locks = await db.Database.SqlQuery<DeliveryLockInfo>($"""
+            SELECT l.wo AS "Wo",l.locked_at AS "LockedAt",l.last_attempt_at AS "LastAttemptAt",
+                l.next_retry_at AS "NextRetryAt",l.retry_count AS "RetryCount",l.last_response AS "LastResponse",
+                count(*) FILTER (WHERE d.state=mes_delivery_state_code('SENT')) AS "Sent",
+                count(*) FILTER (WHERE d.state NOT IN (mes_delivery_state_code('SENT'),mes_delivery_state_code('EXCLUDED_NG'))) AS "Outstanding"
+            FROM mes_delivery_locks l JOIN mes_delivery d USING(wo,process)
+            WHERE l.wo=ANY({orderNumbers}) AND d.state NOT IN (13,14) AND l.process={ProductionProcessValueConverter.ToCode(processType)}
+            GROUP BY l.wo,l.process
+            """).ToDictionaryAsync(x => x.Wo, cancellationToken);
         var actualByWorkOrder = await WorkOrderGroupQuery.LoadAsync(db, workOrderNumbers.ToArray(), processType, cancellationToken);
         var heartbeatCutoff = timeProvider.GetUtcNow() - MachineStatus.HeartbeatTimeout;
 
@@ -699,6 +688,8 @@ public sealed class DashboardQueryService(
                 workOrder = number,
                 model = workOrder?.Model,
                 targetQty = workOrder?.TargetQty ?? 0,
+                extensions = extensionRows[number].ToArray(),
+                mesLock = locks.GetValueOrDefault(number),
                 actualQty = quantities?.LocalActualQty ?? 0,
                 groups = quantities?.Groups ?? [],
                 historyReady = quantities?.HistoryReady ?? false,
@@ -1239,6 +1230,8 @@ public sealed class DashboardQueryService(
         }
     }
 
+    private sealed record RunningPart(long OrderId, string PartNo, int? PlanQty, short LookupStatus,
+        int PassQty, int AdditionalQty);
     private sealed record TargetRow(long Id, string Wo, string Part, int? Qty, string? Error);
     private sealed record TargetOrder(long Id, string Wo);
 

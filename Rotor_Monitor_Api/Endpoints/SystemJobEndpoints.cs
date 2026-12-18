@@ -14,6 +14,8 @@ public static class SystemJobEndpoints
             .WithSummary("Background-job heartbeat, failures and queue backlog");
         endpoints.MapGet("/system/mes-delivery-queue", GetMesDeliveryQueueAsync).WithTags("System")
             .WithSummary("Pending MES deliveries, oldest received first");
+        endpoints.MapGet("/system/mes-delivery-failures/status", MesFailureBroadcastWorker.ReadAsync)
+            .RequireAuthorization().WithTags("System");
         endpoints.MapGet("/system/mes-delivery-failures", GetMesDeliveryFailuresAsync).WithTags("System")
             .WithSummary("Paginated MES deliveries requiring operator attention");
         endpoints.MapPut("/system/mes-delivery-failures/{resultId:long}/visibility", SetVisibilityAsync)
@@ -80,11 +82,11 @@ public static class SystemJobEndpoints
                     min("DpsStartDate") FILTER (WHERE "PreparationStatus" IN ('WAITING_TARGET','PARTS_READY','DISCOVERED','PREPARING')) AS active_at,
                     count(*) FILTER (WHERE "PreparationStatus"='RETRY_PENDING') AS retry_count,
                     min("DpsStartDate") FILTER (WHERE "PreparationStatus"='RETRY_PENDING') AS retry_at,
-                    count(*) FILTER (WHERE "PreparationStatus" IN ('AUTH_REQUIRED','NEEDS_REVIEW','WORK_NOT_OPENED')) AS attention_count,
-                    min("DpsStartDate") FILTER (WHERE "PreparationStatus" IN ('AUTH_REQUIRED','NEEDS_REVIEW','WORK_NOT_OPENED')) AS attention_at
+                    count(*) FILTER (WHERE "PreparationStatus" IN ('AUTH_REQUIRED','NEEDS_REVIEW')) AS attention_count,
+                    min("DpsStartDate") FILTER (WHERE "PreparationStatus" IN ('AUTH_REQUIRED','NEEDS_REVIEW')) AS attention_at
                 FROM planning_schedules
                 WHERE "PreparationStatus" IN ('WAITING_TARGET','PARTS_READY','DISCOVERED','PREPARING',
-                    'RETRY_PENDING','AUTH_REQUIRED','NEEDS_REVIEW','WORK_NOT_OPENED')
+                    'RETRY_PENDING','AUTH_REQUIRED','NEEDS_REVIEW')
             ) totals
             CROSS JOIN LATERAL (VALUES
                 ('PLANNING_ACTIVE', active_count, active_at),
@@ -137,7 +139,7 @@ public static class SystemJobEndpoints
         var items = await db.Database.SqlQuery<MesDeliveryRow>($"""
             SELECT r.result_id AS "ResultId",r.wo AS "WorkOrder",r.process AS "Process",r.barcode AS "SerialNumber",
                 r.part AS "PartNo",r.result AS "Result",r.state AS "State",r.attempts AS "Attempts",
-                r.detail AS "Detail",r.received_at AS "ReceivedAt",r.updated_at AS "UpdatedAt"
+                r.detail AS "Detail",r.received_at AS "ReceivedAt",r.updated_at AS "UpdatedAt",false AS "CanFixRoute"
             FROM (SELECT result_id FROM mes_delivery WHERE state=ANY({PendingStates})
                 ORDER BY received_at,result_id OFFSET {(current - 1) * size} LIMIT {size}) pending
             JOIN mes_delivery_read r USING(result_id)
@@ -174,7 +176,8 @@ public static class SystemJobEndpoints
         var items = await db.Database.SqlQuery<MesDeliveryRow>($"""
             SELECT result_id AS "ResultId",wo AS "WorkOrder",process AS "Process",barcode AS "SerialNumber",
                 part AS "PartNo",result AS "Result",state AS "State",attempts AS "Attempts",
-                detail AS "Detail",received_at AS "ReceivedAt",updated_at AS "UpdatedAt"
+                detail AS "Detail",received_at AS "ReceivedAt",updated_at AS "UpdatedAt",
+                EXISTS(SELECT FROM mes_fixable_route f WHERE f.result_id=d.result_id) AS "CanFixRoute"
             FROM mes_delivery_read d WHERE state IN ('GROUP_NOT_FOUND','SEND_FAILED','NEEDS_REVIEW','UNVERIFIED')
               AND EXISTS (SELECT FROM mes_failure_visibility h WHERE h.result_id=d.result_id AND h.restored_at IS NULL) = {hiddenView}
             ORDER BY updated_at DESC,result_id DESC OFFSET {(currentPage - 1) * size} LIMIT {size}
@@ -237,11 +240,11 @@ public static class SystemJobEndpoints
         {
             "ACTIVE" => new[] { "WAITING_TARGET", "PARTS_READY", "DISCOVERED", "PREPARING" },
             "RETRY" => new[] { "RETRY_PENDING" },
-            "ATTENTION" => new[] { "AUTH_REQUIRED", "NEEDS_REVIEW", "WORK_NOT_OPENED" },
+            "ATTENTION" => new[] { "AUTH_REQUIRED", "NEEDS_REVIEW" },
             "OVERDUE" => new[] { "OVERDUE_WAITING" },
             "EXPIRED" => new[] { "EXPIRED_UNUSED" },
             _ => new[] { "WAITING_TARGET", "PARTS_READY", "DISCOVERED", "PREPARING", "RETRY_PENDING",
-                "AUTH_REQUIRED", "NEEDS_REVIEW", "WORK_NOT_OPENED", "OVERDUE_WAITING" }
+                "AUTH_REQUIRED", "NEEDS_REVIEW", "OVERDUE_WAITING" }
         };
         var run = await db.Database.SqlQuery<PlanningRunWindow>($"""
             SELECT id AS "Id",sync_type AS "Type",status AS "Status",started_at AS "StartedAt",
@@ -252,7 +255,7 @@ public static class SystemJobEndpoints
             ORDER BY started_at DESC,id DESC LIMIT 1
             """).SingleOrDefaultAsync(token);
         // This is an operational backlog, not a report for only the latest sync.
-        // Keep every unresolved schedule visible until preparation succeeds.
+        // Waiting for Planning to open a WO requires no preparation action.
         var total = await db.Database.SqlQuery<int>($"""
             SELECT count(*)::integer AS "Value" FROM planning_schedules
             WHERE "PreparationStatus"=ANY({statuses})
@@ -261,7 +264,7 @@ public static class SystemJobEndpoints
             SELECT "PreparationStatus" AS "Status",count(*)::integer AS "Count"
             FROM planning_schedules
             WHERE "PreparationStatus" IN ('WAITING_TARGET','PARTS_READY','DISCOVERED','PREPARING',
-                'RETRY_PENDING','AUTH_REQUIRED','NEEDS_REVIEW','WORK_NOT_OPENED')
+                'RETRY_PENDING','AUTH_REQUIRED','NEEDS_REVIEW')
                 OR "PreparationStatus" IN ('OVERDUE_WAITING','EXPIRED_UNUSED')
             GROUP BY "PreparationStatus"
             """).ToArrayAsync(token);
@@ -274,7 +277,7 @@ public static class SystemJobEndpoints
             FROM planning_schedules WHERE "PreparationStatus"=ANY({statuses})
             ORDER BY CASE "PreparationStatus"
                 WHEN 'AUTH_REQUIRED' THEN 0 WHEN 'NEEDS_REVIEW' THEN 0
-                WHEN 'WORK_NOT_OPENED' THEN 1 WHEN 'RETRY_PENDING' THEN 2 ELSE 3 END,
+                WHEN 'RETRY_PENDING' THEN 1 ELSE 2 END,
                 "DpsStartDate" ASC,"Id" ASC
             OFFSET {(currentPage - 1) * size} LIMIT {size}
             """).ToArrayAsync(token);
@@ -283,7 +286,7 @@ public static class SystemJobEndpoints
         var active = new[] { "WAITING_TARGET", "PARTS_READY", "DISCOVERED", "PREPARING" }
             .Sum(status => counts.GetValueOrDefault(status));
         var retry = counts.GetValueOrDefault("RETRY_PENDING");
-        var attention = new[] { "AUTH_REQUIRED", "NEEDS_REVIEW", "WORK_NOT_OPENED" }
+        var attention = new[] { "AUTH_REQUIRED", "NEEDS_REVIEW" }
             .Sum(status => counts.GetValueOrDefault(status));
         var expired = counts.GetValueOrDefault("EXPIRED_UNUSED");
         var overdue = counts.GetValueOrDefault("OVERDUE_WAITING");
@@ -303,7 +306,7 @@ public static class SystemJobEndpoints
     private sealed record PlanningRunRow(string Type, string Status, DateTimeOffset StartedAt,
         DateTimeOffset? CompletedAt, int ScheduleCount, int PreparedCount, string? Error);
     private sealed record MesDeliveryRow(long ResultId,string WorkOrder,string Process,string SerialNumber,
-        string PartNo,string Result,string State,int Attempts,string? Detail,DateTimeOffset ReceivedAt,DateTimeOffset UpdatedAt);
+        string PartNo,string Result,string State,int Attempts,string? Detail,DateTimeOffset ReceivedAt,DateTimeOffset UpdatedAt,bool CanFixRoute);
     private sealed record IncompleteProductionRow(long WorkOrderId,string WorkOrder,string Model,
         DateTimeOffset FirstResultAt,DateTimeOffset? LastResultAt,bool MissingWoTarget,bool MissingPartNo,
         bool MissingPartTarget,bool MissingPartName,string? PartNumbers,string? LastError);

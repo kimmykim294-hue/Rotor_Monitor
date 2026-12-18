@@ -1,0 +1,12 @@
+﻿.mes-bell{position:relative;display:grid;place-items:center;flex:none;width:36px;height:36px;border:1px solid #cad6e2;border-radius:50%;background:#fff;color:#415469;cursor:pointer}
+.mes-bell:hover{background:#eff6ff}
+.mes-bell b{position:absolute;top:-6px;left:20px;border-radius:14px;padding:2px 5px;background:#c52036;color:white;font:700 11px/14px system-ui;box-shadow:0 0 0 2px white}
+.mes-alert{position:fixed;right:16px;top:78px;z-index:10000;width:min(330px,calc(100vw - 32px));box-sizing:border-box;padding:18px 40px 16px 18px;background:white;border-radius:12px;border-left:5px solid currentColor;color:#087955;box-shadow:0 8px 35px #10274030;font:14px/1.45 system-ui}
+:is(.mes-alert,.mes-bell)[data-level="1"]{color:#946300;background:#fffbeb}
+:is(.mes-alert,.mes-bell)[data-level="2"]{color:#b24604;background:#fff4e6}
+:is(.mes-alert,.mes-bell)[data-level="3"]{color:#b41729;background:#fff1f2}
+.mes-alert p{margin:4px 0 10px;color:#35455b}
+.mes-alert button{cursor:pointer;background:none;border:0;padding:0}
+.mes-alert .mes-alert-close{position:absolute;top:6px;right:8px;font-size:21px;width:32px;height:32px;color:#44546a}
+.mes-alert-link{color:#124d9a;font-weight:650}
+.mes-alert-link:hover{text-decoration:underline}

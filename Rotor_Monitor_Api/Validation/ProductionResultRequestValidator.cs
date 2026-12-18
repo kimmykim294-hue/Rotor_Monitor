@@ -11,9 +11,8 @@ public static class ProductionResultRequestValidator
         if (request.ResultAt == default) return "resultAt is required.";
         if (!UtcTimestampValidator.IsUtc(request.ResultAt))
             return "resultAt must be a UTC timestamp ending with Z.";
-        if (request.Machine is null || string.IsNullOrWhiteSpace(request.Machine.MachineId) ||
-            string.IsNullOrWhiteSpace(request.Machine.MachineName))
-            return "machineId and machineName are required.";
+        if (request.Machine is null || string.IsNullOrWhiteSpace(request.Machine.MachineName))
+            return "machine.machineName is required.";
         if (RotorMonitor.Api.Services.MachineRegistrationService.NormalizeMacAddress(
                 request.Machine.MacAddress) is null)
             return "machine.macAddress must be a valid 12-digit MAC address.";

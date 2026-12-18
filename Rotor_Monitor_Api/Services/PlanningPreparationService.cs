@@ -42,16 +42,11 @@ public sealed class PlanningPreparationService(
         var source = await db.PlanningSchedules.AsNoTracking().Where(x => x.Id == scheduleId)
             .Select(x => new PlanningScheduleSource(x.SourceScheduleId, x.ScheduleNo,
                 x.WorkOrderNumber, x.Model, x.TargetQtySnapshot,
-                x.LineCode, x.RouteCode, x.DpsStartDate, x.MesStartDate, x.SourceUpdatedAt)).SingleAsync(token);
+                x.LineCode, x.RouteCode, x.DpsStartDate, x.MesStartDate, x.SourceUpdatedAt, x.Flag ?? ScheduleFlag.Unknown)).SingleAsync(token);
         try
         {
             var detail = await LoadWorkOrderDetailAsync(source.WorkOrderNumber, source.Model, session.AccessToken!, token);
-            if (string.IsNullOrWhiteSpace(source.RouteCode))
-            {
-                await SaveWorkNotOpenedAsync(scheduleId, source, detail, token);
-                return true;
-            }
-            if (detail.TargetQty <= 0)
+            if (detail.TargetQty <= 0 && source.Flag is not (ScheduleFlag.Unproduced or ScheduleFlag.Closed))
                 throw new PlanningApiException($"WO detail for {source.WorkOrderNumber} has no positive targetQty.");
             await SavePreparedAsync(scheduleId, source, detail, token);
             return true;
@@ -83,41 +78,9 @@ public sealed class PlanningPreparationService(
         if (schedule is null) return false;
         // A previous page/run can arrive after a newer planning snapshot. Never prepare
         // (or overwrite WO metadata) from that stale snapshot.
-        if (schedule.SourceUpdatedAt > source.SourceUpdatedAt) return false;
-        if (schedule.SourceUpdatedAt == source.SourceUpdatedAt && schedule.PreparationStatus == "READY" &&
-            schedule.PartTargetsReady) return false;
-
-        await SetPreparingAsync(schedule.Id, token);
-        try
-        {
-            var detail = await LoadWorkOrderDetailAsync(source.WorkOrderNumber, source.Model, session.AccessToken!, token);
-            if (string.IsNullOrWhiteSpace(source.RouteCode))
-            {
-                await SaveWorkNotOpenedAsync(schedule.Id, source, detail, token);
-                return true;
-            }
-            if (detail.TargetQty <= 0)
-                throw new PlanningApiException($"WO detail for {source.WorkOrderNumber} has no positive targetQty.");
-            await SavePreparedAsync(schedule.Id, source, detail, token);
-            return true;
-        }
-        catch (MesArchiveException exception)
-        {
-            await SetFailureAsync(schedule.Id, "AUTH_REQUIRED", exception.Message, CancellationToken.None);
-            throw;
-        }
-        catch (PlanningApiException exception)
-        {
-            logger.LogInformation("Planning preparation deferred for WO {WorkOrder}: {Reason}",
-                source.WorkOrderNumber, exception.Message);
-            await SetFailureAsync(schedule.Id, "RETRY_PENDING", exception.Message, token);
-            return false;
-        }
-        catch (Exception exception) when (exception is HttpRequestException or JsonException or OperationCanceledException && !token.IsCancellationRequested)
-        {
-            await SetFailureAsync(schedule.Id, "RETRY_PENDING", "Could not prepare work-order details.", token);
-            return false;
-        }
+        if (IsLater(schedule.SourceUpdatedAt, source.SourceUpdatedAt)) return false;
+        db.ChangeTracker.Clear();
+        return await PrepareAsync(schedule.Id, session, token);
     }
 
     private async Task<PlanningSchedule?> UpsertDiscoveryAsync(PlanningScheduleSource source, CancellationToken token)
@@ -137,6 +100,13 @@ public sealed class PlanningPreparationService(
             if (receipt.Outcome == PlanningScheduleReceiptOutcomes.Consumed || hasProduction ||
                 !IsNewPlanningRevision(source, receipt))
             {
+                // A machine row can outlive its consumed schedule. Refresh only its
+                // Planning flag without recreating the schedule or changing production.
+                if ((hasProduction || receipt.Outcome == PlanningScheduleReceiptOutcomes.Consumed) &&
+                    !IsLater(receipt.SourceUpdatedAt, source.SourceUpdatedAt))
+                    await db.PlanningSchedules.Where(x => x.WorkOrderNumber == source.WorkOrderNumber &&
+                            x.SourceType == "MACHINE_FALLBACK")
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Flag, (ScheduleFlag?)source.Flag), token);
                 if (hasProduction && receipt.Outcome != PlanningScheduleReceiptOutcomes.Consumed)
                     await db.PlanningScheduleReceipts.Where(x => x.SourceScheduleId == receipt.SourceScheduleId)
                         .ExecuteUpdateAsync(setters => setters
@@ -173,6 +143,7 @@ public sealed class PlanningPreparationService(
                     (SELECT 1 FROM part_catalogs c WHERE c.part_no=t.part_no)
                 """).SingleAsync(token) > 0;
         schedule.SourceScheduleId = source.SourceScheduleId;
+        schedule.Flag = source.Flag;
         schedule.ScheduleNo = source.ScheduleNo;
         schedule.SourceType = "PLANNING";
         schedule.WorkOrderNumber = source.WorkOrderNumber;
@@ -180,8 +151,6 @@ public sealed class PlanningPreparationService(
         // GET /schedules is discovery metadata only. TargetQtySnapshot is populated
         // from GET /workorder/{workOrder}/detail during preparation.
         schedule.WorkOrderRefId = order?.Id;
-        var routeOpened = schedule.PreparationStatus == "WORK_NOT_OPENED" &&
-            !string.IsNullOrWhiteSpace(source.RouteCode);
         schedule.LineCode = source.LineCode;
         schedule.RouteCode = source.RouteCode;
         schedule.DpsStartDate = source.DpsStartDate;
@@ -199,7 +168,17 @@ public sealed class PlanningPreparationService(
         }
         if (schedule.PreparationStatus == "OVERDUE_WAITING" && source.DpsStartDate > now)
             schedule.PreparationStatus = "READY";
-        if (routeOpened || schedule.PreparationStatus is "WAITING_TARGET" or "PARTS_READY" ||
+        var waiting = source.Flag is ScheduleFlag.Unproduced or ScheduleFlag.Closed;
+        var staged = schedule.PreparationStatus is "WORK_NOT_OPENED" or "CLOSED";
+        if (waiting && schedule.PreparationStatus != "EXPIRED_UNUSED")
+        {
+            schedule.ReadyForProduction = false;
+            schedule.ReadyForMesDelivery = false;
+        }
+        if ((staged && (!waiting || !schedule.PartTargetsReady ||
+                (schedule.PreparationStatus == "CLOSED") != (source.Flag == ScheduleFlag.Closed))) ||
+            (waiting && schedule.PreparationStatus is "READY" or "OVERDUE_WAITING") ||
+            schedule.PreparationStatus is "WAITING_TARGET" or "PARTS_READY" ||
             missingPartNames && schedule.PreparationStatus == "READY")
         {
             schedule.PreparationStatus = "DISCOVERED";
@@ -273,14 +252,16 @@ public sealed class PlanningPreparationService(
         return new WorkOrderPreparation(targetQty, model, result);
     }
 
-    private async Task SaveWorkNotOpenedAsync(long scheduleId, PlanningScheduleSource source,
+    private async Task SavePreparedAsync(long scheduleId, PlanningScheduleSource source,
         WorkOrderPreparation detail, CancellationToken token)
     {
         var now = clock.GetUtcNow();
         await using var transaction = await db.Database.BeginTransactionAsync(token);
         await ProductionConcurrency.LockWorkOrderAsync(db, source.WorkOrderNumber, token);
+        db.ChangeTracker.Clear();
         var schedule = await db.PlanningSchedules.SingleAsync(x => x.Id == scheduleId, token);
-        if (schedule.SourceUpdatedAt != source.SourceUpdatedAt) return;
+        if (schedule.PreparationStatus != "PREPARING") return;
+        if (IsLater(schedule.SourceUpdatedAt, source.SourceUpdatedAt) || IsLater(source.SourceUpdatedAt, schedule.SourceUpdatedAt)) return;
         schedule.Model = detail.Model;
         schedule.TargetQtySnapshot = detail.TargetQty;
         foreach (var part in detail.Parts)
@@ -298,25 +279,23 @@ public sealed class PlanningPreparationService(
                     plan_qty=EXCLUDED.plan_qty,resolved_at=EXCLUDED.resolved_at
                 """, token);
         }
-        schedule.PartTargetsReady = detail.Parts.Count > 0;
-        schedule.ReadyForProduction = false;
-        schedule.ReadyForMesDelivery = false;
-        schedule.PreparationStatus = "WORK_NOT_OPENED";
-        schedule.LastError = "Planning routeCode is empty; this work order has not been opened for production yet.";
-        schedule.PreparedAt = now;
-        schedule.NextRetryAt = null;
-        await db.SaveChangesAsync(token);
-        await transaction.CommitAsync(token);
-    }
+        // Keep part details visible without activating an unopened or closed WO.
+        if (schedule.Flag is ScheduleFlag.Unproduced or ScheduleFlag.Closed)
+        {
+            var closed = schedule.Flag == ScheduleFlag.Closed;
+            schedule.PreparationStatus = closed ? "CLOSED" : "WORK_NOT_OPENED";
+            schedule.LastError = closed ? "Planning reports this work order as closed." :
+                "Planning reports this work order as unproduced.";
+            schedule.PartTargetsReady = detail.Parts.Count > 0;
+            schedule.ReadyForProduction = false;
+            schedule.ReadyForMesDelivery = false;
+            schedule.PreparedAt = now;
+            schedule.NextRetryAt = null;
+            await db.SaveChangesAsync(token);
+            await transaction.CommitAsync(token);
+            return;
+        }
 
-    private async Task SavePreparedAsync(long scheduleId, PlanningScheduleSource source,
-        WorkOrderPreparation detail, CancellationToken token)
-    {
-        var now = clock.GetUtcNow();
-        await using var transaction = await db.Database.BeginTransactionAsync(token);
-        await ProductionConcurrency.LockWorkOrderAsync(db, source.WorkOrderNumber, token);
-        var schedule = await db.PlanningSchedules.SingleAsync(x => x.Id == scheduleId, token);
-        if (schedule.SourceUpdatedAt != source.SourceUpdatedAt) return;
         var order = await db.WorkOrders.SingleOrDefaultAsync(x => x.WorkOrderNumber == source.WorkOrderNumber, token);
         if (order is null)
         {
@@ -332,23 +311,6 @@ public sealed class PlanningPreparationService(
             order.UpdatedAt = now;
         }
         schedule.WorkOrderRefId = order.Id;
-        schedule.Model = detail.Model;
-        schedule.TargetQtySnapshot = detail.TargetQty;
-        foreach (var part in detail.Parts)
-        {
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO part_catalogs(part_no,part_name,source,updated_at)
-                VALUES ({part.Key},{part.Value.PartName},{"WO_DETAIL"},{now})
-                ON CONFLICT(part_no) DO UPDATE SET part_name=EXCLUDED.part_name,
-                    source=EXCLUDED.source,updated_at=EXCLUDED.updated_at
-                """, token);
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO planning_schedule_part_targets(planning_schedule_id,part_no,plan_qty,resolved_at)
-                VALUES ({schedule.Id},{part.Key},{part.Value.PlanQty},{now})
-                ON CONFLICT(planning_schedule_id,part_no) DO UPDATE SET
-                    plan_qty=EXCLUDED.plan_qty,resolved_at=EXCLUDED.resolved_at
-                """, token);
-        }
         foreach (var part in detail.Parts)
             await db.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO work_order_part_targets(work_order_id,part_no,plan_qty,first_result_at,resolved_at,lookup_status)
@@ -383,16 +345,11 @@ public sealed class PlanningPreparationService(
         await transaction.CommitAsync(token);
     }
 
-    private Task SetPreparingAsync(long id, CancellationToken token) => db.PlanningSchedules.Where(x => x.Id == id)
-        .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.PreparationStatus, "PREPARING")
-            .SetProperty(x => x.LastError, (string?)null)
-            .SetProperty(x => x.AttemptCount, x => x.AttemptCount + 1), token);
-
     internal Task SetFailureAsync(long id, string status, string error, CancellationToken token)
     {
         var message = error.Length <= 2000 ? error : error.Substring(0, 2000);
         var retryAt = clock.GetUtcNow().AddMinutes(options.Value.RetryMinutes);
-        return db.PlanningSchedules.Where(x => x.Id == id).ExecuteUpdateAsync(setters => setters
+        return db.PlanningSchedules.Where(x => x.Id == id && x.PreparationStatus == "PREPARING").ExecuteUpdateAsync(setters => setters
             .SetProperty(x => x.PreparationStatus, status)
             .SetProperty(x => x.LastError, message)
             .SetProperty(x => x.NextRetryAt, retryAt), token);

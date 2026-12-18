@@ -1,7 +1,7 @@
 import './MachineDetail.css'
 import { usePageState } from '../hooks/usePageState.js'
 import { useMemo, useState } from 'react'
-import { PageTitle, Icon, Stat, SectionHead, LogTable } from '../components/Dashboard.jsx'
+import { PageTitle, Icon, Stat, SectionHead, MesLogTable } from '../components/Dashboard.jsx'
 import ProductionChart from '../components/ProductionResultsChart.jsx'
 import { formatDateTime, formatOpCycleTime, rotorApi, toLogRow } from '../api/rotorApi.js'
 import { useApiResource } from '../hooks/useApiResource.js'
@@ -37,7 +37,7 @@ const measurementOptions = [
   ['ST_mass', 'ST Mass'], ['ST_Phase', 'ST Phase'],
   ['RPM_Ref', 'RPM Reference'],
   ['RPM_Max', 'RPM Maximum'], ['RPM_Min', 'RPM Minimum'],
-  ['Gav', 'Workpiece Weight (Gav)'], ['Ang', 'Balancing Angle (Ang)'],
+  ['Gav', 'Workpiece Weight (Cavity)'], ['Ang', 'Balancing Angle (Ang)'],
 ]
 
 function OperatorCycleStat({ machineId, period, days }) {
@@ -51,7 +51,7 @@ function OperatorCycleStat({ machineId, period, days }) {
       ? 'Calculating…'
       : data?.measuredSamples
         ? `${data.measuredSamples.toLocaleString()} of ${data.eligibleSamples.toLocaleString()} intervals used`
-        : 'No measurable Online intervals'
+        : 'No eligible results received while Online'
 
   return <article className="stat machine-op-cycle-stat" aria-busy={resource.loading}>
     <div className="stat-icon"><Icon name="clock"/></div>
@@ -176,7 +176,7 @@ function MachineDetailContent({ machineId, system, systemKey, goBack, revision, 
         <button className="production-history-link" onClick={() => navigate(`/${systemKey}/machine/${encodeURIComponent(machineId)}/production-history`)}>Work Order &amp; Operator History <Icon name="chev" size={16}/></button>
       </article>
     </div>
-    <section className="panel history"><div className="history-head"><div><h2>Machine Activity & Production History</h2><p>Latest 5 production results from this machine</p></div><button className="view-full-history" onClick={() => navigate(`/${systemKey}/machine/${encodeURIComponent(machineId)}/results`)}>View Full History <Icon name="chev" size={15}/></button></div>{results.error && <div className="api-inline-error">{results.error}</div>}{results.loading && !results.data ? <div className="api-loading">Loading production history...</div> : <LogTable rows={rows} detailed showOpCycleTime showTestCycleTime={false} onOpenRecord={eventId => navigate(`/${systemKey}/record/${eventId}`)}/>}</section>
+    <section className="panel history"><div className="history-head"><div><h2>Machine Activity & Production History</h2><p>Latest 5 production results from this machine</p></div><button className="view-full-history" onClick={() => navigate(`/${systemKey}/machine/${encodeURIComponent(machineId)}/results`)}>View Full History <Icon name="chev" size={15}/></button></div>{results.error && <div className="api-inline-error">{results.error}</div>}{results.loading && !results.data ? <div className="api-loading">Loading production history...</div> : <MesLogTable rows={rows} detailed showOpCycleTime showTestCycleTime={false} onOpenRecord={eventId => navigate(`/${systemKey}/record/${eventId}`)}/>}</section>
   </div>
 }
 

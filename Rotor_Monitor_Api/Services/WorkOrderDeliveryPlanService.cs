@@ -15,10 +15,63 @@ public sealed class WorkOrderDeliveryPlanService(RotorMonitorDbContext db, Model
 
     public sealed record Plan(long Id, string Wo, string Process, string Part, string Line, int PartTarget, int WoTarget);
     public sealed record Route(long Id, string Group, string Section, string Station, int Ordinal, bool Verified, bool Rejected);
+    private sealed record StoppedGroup(string Name,string Reason,string Response);
     private sealed record Attempt(long Id, long RouteId, string State, int? HttpStatus, string? Response, int? BeforeQuantity);
-    public sealed record Outcome(string State, string Detail, string? Destination = null);
+    public sealed record Outcome(string State, string Detail, string? Destination = null)
+    {
+        internal bool Persisted { get; init; }
+    }
 
-    public async Task<Outcome> ProcessAsync(long id, bool prepareOnly, CancellationToken token, MesTrialStation[]? requestedStations = null)
+    internal static async Task EnsureManualSendAllowedAsync(RotorMonitorDbContext db, long id, CancellationToken token)
+    {
+        if (await db.Database.SqlQuery<bool>($"""
+            SELECT EXISTS(SELECT FROM mes_delivery d JOIN mes_delivery_locks l USING (wo,process)
+                WHERE d.result_id={id}) AS "Value"
+            """).SingleAsync(token))
+            throw new ModelProfileException("Waiting for MES unlock. The worker will retry automatically.", 409);
+    }
+
+    // The normal WO/process advisory lock is held throughout. Never reject the route
+    // or rotate groups for a temporary lock. Keep the attempt as a definite non-send.
+    private async Task<Outcome> StopGroupAsync(ProductionResultEvent result, Plan plan, Route route,
+        long attemptId, string state, ModelProfileService.DeliveryResponse reply)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(CancellationToken.None);
+        await AttemptStateAsync(attemptId, "REJECTED", reply.Status, reply.Body);
+        await new RotorQuotaService(db).FinishAsync(plan.Wo, result.SerialNumber, "full");
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE mes_wo_route SET stop_reason={state}, stopped_at=now(),stop_response={reply.Body}
+            WHERE id={route.Id} AND stop_reason IS NULL
+            """,CancellationToken.None);
+        var destination = Destination(plan,route);
+        await RecordAsync(result.Id,state,reply.Body,destination);
+        await tx.CommitAsync(CancellationToken.None);
+        return new(state,reply.Body,destination) { Persisted=true };
+    }
+
+    private async Task<Outcome> ParkLockedAsync(long id, long attemptId, ModelProfileService.DeliveryResponse reply, string wo, string serial)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(CancellationToken.None);
+        await AttemptStateAsync(attemptId, "REJECTED", reply.Status, reply.Body);
+        await new RotorQuotaService(db).FinishAsync(wo, serial, "full");
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO mes_delivery_locks AS l
+                (wo,process,locked_at,last_attempt_at,next_retry_at,retry_count,last_response,probe_result_id)
+            SELECT wo,process,now(),now(),mes_next_hour(now()),1,{reply.Body},result_id
+            FROM mes_delivery WHERE result_id={id}
+            ON CONFLICT (wo,process) DO UPDATE SET last_attempt_at=now(),next_retry_at=mes_next_hour(now()),
+                retry_count=l.retry_count+1,last_response=EXCLUDED.last_response,probe_result_id=EXCLUDED.probe_result_id
+            """, CancellationToken.None);
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE mes_delivery SET state=mes_delivery_state_code('QUEUED'),detail={reply.Body},
+                next_retry_at=NULL,updated_at=now() WHERE result_id={id}
+            """, CancellationToken.None);
+        await tx.CommitAsync(CancellationToken.None);
+        return new("WAITING_MES_UNLOCK", reply.Body) { Persisted = true };
+    }
+
+    public async Task<Outcome> ProcessAsync(long id, bool prepareOnly, CancellationToken token, MesTrialStation[]? requestedStations = null,
+        RouteRecoveryService.Trial? recovery = null, bool unlockProbe = false)
     {
         var result = await db.ProductionResultEvents.AsNoTracking().Include(x => x.WorkOrderRecord)
             .SingleAsync(x => x.Id == id, token);
@@ -87,6 +140,8 @@ public sealed class WorkOrderDeliveryPlanService(RotorMonitorDbContext db, Model
             var previousRoute = (await RoutesAsync(plan.Id, token)).Single(x => x.Id == pending.RouteId);
             if (pending.State == "ACCEPTED")
             {
+                if (!(await ReadYieldAsync(result, token)).ContainsKey(previousRoute.Group))
+                    return new("UNVERIFIED", $"Previously accepted group {previousRoute.Group} is missing from MES yield. No resend.", Destination(plan, previousRoute));
                 await new RotorQuotaService(db).FinishAsync(plan.Wo, result.SerialNumber, "accepted");
                 await SaveProfileAsync(result, plan, previousRoute, token);
                 return new("SENT", "MES delivery and destination are confirmed.", Destination(plan, previousRoute));
@@ -120,16 +175,31 @@ public sealed class WorkOrderDeliveryPlanService(RotorMonitorDbContext db, Model
             (await RoutesAsync(plan.Id, token)).Where(route => activeGroups.Contains(route.Group)).ToArray();
 
         var routes = await EligibleRoutesAsync();
-        if (requestedStations != null)
+        if (recovery != null)
+        {
+            var selected = recovery.Input.Station;
+            if (!activeGroups.Contains(selected.Group) || selected.Line != plan.Line)
+                throw new ModelProfileException("The selected destination is not available for this part.", 409);
+            // New candidates stay disabled for automatic delivery until yield verification.
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO mes_wo_route(plan_id,group_name,section,station,ordinal,rejected)
+                SELECT {plan.Id},{selected.Group},{selected.Section},{selected.Station},COALESCE(max(ordinal),0)+1,true
+                FROM mes_wo_route WHERE plan_id={plan.Id} ON CONFLICT DO NOTHING
+                """, token);
+            var selectedRoute = (await EligibleRoutesAsync()).SingleOrDefault(x => x.Group == selected.Group);
+            if (selectedRoute == null || Station(plan, selectedRoute) != selected)
+                throw new ModelProfileException("The saved station differs from MES line info. Review the WO plan first.", 409);
+            routes = [selectedRoute with { Verified = false, Rejected = false }];
+        }
+        else if (requestedStations != null)
         {
             foreach (var route in routes.Where(x => x.Rejected && requestedStations.Contains(Station(plan, x))))
                 await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE mes_wo_route SET rejected=false WHERE id={route.Id}", token);
             routes = await EligibleRoutesAsync();
         }
-        // A confirmed model profile is the fast path for a new WO: use its destination
-        // for the first send, then verify it from MES history. Discovery is only the
-        // fallback when no usable profile route exists or every preferred route failed.
-        if (routes.Length == 0 || routes.All(x => x.Rejected))
+        // A profile can contain only the first station of a multi-group line.
+        // Resolve the line once for a larger part plan, then reuse the saved WO routes.
+        if (plan.PartTarget <= plan.WoTarget && (routes.Length == 0 || routes.All(x => x.Rejected)))
         {
             await SeedProfileRoutesAsync(result, plan, activeGroups, token);
             routes = await EligibleRoutesAsync();
@@ -143,20 +213,24 @@ public sealed class WorkOrderDeliveryPlanService(RotorMonitorDbContext db, Model
             await RefreshRoutesAsync(id, result, plan, history, token);
             routes = await EligibleRoutesAsync();
         }
-        // A saved profile normally contains the preferred first route. For parts whose
-        // target is a multiple of the WO target, that route alone cannot carry the full
-        // quota. Discover the remaining catalog-backed groups before the first route is
-        // exhausted so ROTOR1/2/3 can each receive one WO-sized segment.
-        var routeLimit = Math.Min(plan.PartTarget, plan.WoTarget);
-        if (plan.PartTarget > plan.WoTarget &&
-            routes.Count(x => !x.Rejected) * (long)routeLimit < plan.PartTarget)
-        {
-            history ??= await HistoryAsync(result, token);
-            await RefreshRoutesAsync(id, result, plan, history, token);
-            routes = await EligibleRoutesAsync();
-        }
+        // The original plan determines routing. Extensions only change capacity.
+        var extra = await db.Database.SqlQuery<int>($"""
+            SELECT additional_qty AS "Value" FROM work_order_part_progress WHERE work_order_id={wo.Id}
+                AND process={ProductionProcessValueConverter.ToCode(plan.Process)} AND part_no={PartTargetProgress.Normalize(plan.Part)}
+            """).SingleOrDefaultAsync(token);
+        var stopped = await db.Database.SqlQuery<StoppedGroup>($"""
+            SELECT DISTINCT ON (r.group_name) r.group_name AS "Name",r.stop_reason AS "Reason",r.stop_response AS "Response"
+            FROM mes_wo_route r JOIN mes_wo_plan p ON p.id=r.plan_id
+            WHERE p.work_order_id={wo.Id} AND p.process={ProductionProcessValueConverter.ToCode(plan.Process)}
+                AND upper(trim(p.part))={PartTargetProgress.Normalize(plan.Part)} AND r.stop_reason IS NOT NULL
+            ORDER BY r.group_name,r.stopped_at
+            """).ToDictionaryAsync(x=>x.Name,StringComparer.OrdinalIgnoreCase,token);
         var total = await UsedAsync(plan, null, token);
-        if (total >= plan.PartTarget)
+        // Only a single planned group may consume the whole part quota. Filtering
+        // a multi-group plan for a manual retry must not increase its allowance.
+        var singleGroup = plan.PartTarget > plan.WoTarget && recovery == null && routes.Length == 1;
+        var deliveryLimit = (long)plan.PartTarget + (singleGroup ? 0 : extra);
+        if (total >= deliveryLimit && stopped.Count == 0)
             return new("NEEDS_REVIEW", "The part delivery quota has been reached. No additional piece was sent.");
         var multi = plan.PartTarget > plan.WoTarget;
         var confirmed = routes.FirstOrDefault(x => x.Verified && !x.Rejected);
@@ -172,17 +246,41 @@ public sealed class WorkOrderDeliveryPlanService(RotorMonitorDbContext db, Model
         for (var index = 0; index < candidates.Count; index++)
         {
             var route = candidates[index];
-            var limit = Math.Min(plan.PartTarget, plan.WoTarget);
+            if (stopped.TryGetValue(route.Group, out var stop))
+            {
+                if (multi && requestedStations == null && candidates.Any(c => !c.Rejected && !stopped.ContainsKey(c.Group)))
+                    continue;
+                return new(stop.Reason, stop.Response, Destination(plan, route));
+            }
+            if (total >= deliveryLimit) continue;
+            var limit = singleGroup ? deliveryLimit :
+                (long)Math.Min(plan.PartTarget, plan.WoTarget) + (result.ExtensionNo != null || !multi ? extra : 0);
             if (await UsedAsync(plan, route.Group, token) >= limit) continue;
-            var savedReady = prepareOnly && await db.ModelProfileRoutes.AsNoTracking().AnyAsync(x => x.IsActive &&
-                x.ModelProfile!.Status == "CONFIRMED" && x.ModelProfile.ModelName == wo.Model &&
-                x.ModelProfile.ProcessType == plan.Process && x.PartNoCondition == plan.Part && x.LineName == plan.Line &&
-                (x.GroupNameFallback ?? x.MesGroup!.GroupName) == route.Group &&
-                x.StationName == route.Station && x.SectionName == route.Section, token);
-            if (prepareOnly && (route.Verified || history?.Contains(route.Group) == true || savedReady))
-                return new("QUEUED", route.Verified ? "Destination confirmed. Waiting for hourly delivery." :
-                    "Destination prepared. The first send for this WO/group will be checked against MES history.", Destination(plan, route));
+            // A model profile suggests a station. Only verification for this WO ends the trial.
+            if (prepareOnly && route.Verified)
+                return new("QUEUED", "Destination confirmed. Waiting for hourly delivery.", Destination(plan, route));
 
+            var baseline = await ReadYieldAsync(result, token);
+            if (!baseline.ContainsKey(route.Group) && (route.Verified ||
+                (!multi && baseline.Keys.Any(activeGroups.Contains))))
+            {
+                // Never trust a stale verified route or seed a different single-group
+                // profile when yield already identifies an eligible group for this side.
+                if (!route.Verified && requestedStations == null)
+                {
+                    if (!candidates.Skip(index + 1).Any(c => baseline.ContainsKey(c.Group)))
+                    {
+                        // A profile copied from another WO can point to a split group
+                        // while this line uses a shared group. Rediscover before sending.
+                        await RefreshRoutesAsync(id, result, plan,
+                            baseline.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase), token);
+                        candidates.AddRange((await EligibleRoutesAsync()).Where(c => !c.Rejected &&
+                            baseline.ContainsKey(c.Group) && candidates.All(existing => existing.Id != c.Id)));
+                    }
+                    if (candidates.Skip(index + 1).Any(c => baseline.ContainsKey(c.Group))) continue;
+                }
+                return new("NEEDS_REVIEW", $"Group {route.Group} is absent from /mes/get-mo-pass-yield. No piece sent.", Destination(plan, route));
+            }
             if (result.ProcessType == ProductionProcesses.ActiveBalance && route.Group is not ("ROTOR_BALANCE_F" or "ROTOR_BALANCE_R") &&
                 RotorPartRules.Classify(result.PartName) is RotorPartKind.Front or RotorPartKind.Rear)
                 await EnsureSharedQuotaAsync(plan, result, token);
@@ -190,31 +288,50 @@ public sealed class WorkOrderDeliveryPlanService(RotorMonitorDbContext db, Model
             int? beforeQuantity = null;
             if (!route.Verified)
             {
-                var baseline = await ReadYieldAsync(result, token);
                 beforeQuantity = baseline.TryGetValue(route.Group, out var count) ? count : -1;
                 if (beforeQuantity == null)
                     return new("WAITING_PROFILE", $"Waiting for the MES result quantity for {route.Group} before sending.");
             }
-            var attemptId = await db.Database.SqlQuery<long>($"""
+            var attemptId = recovery != null
+                ? await RouteRecoveryService.ReserveAsync(db, id, recovery, route.Id, beforeQuantity, token)
+                : (await db.Database.SqlQuery<long>($"""
                 INSERT INTO mes_wo_attempt(result_id,route_id,state,before_quantity) VALUES({id},{route.Id},mes_attempt_state_code('RESERVED'),{beforeQuantity}) RETURNING id AS "Value"
-                """).ToListAsync(token);
+                """).ToListAsync(token)).Single();
             await RecordAsync(id, "SENDING", "Sending one piece using this WO's reserved group quota.", Destination(plan, route));
             ModelProfileService.DeliveryResponse reply;
             try
             {
                 reply = await profiles.SendTrialAsync(id, [Station(plan, route)], token, tryNextGroup: true, automaticPlan: true);
             }
-            catch (ModelProfileException)
+            catch (ModelProfileException ex)
             {
                 // Validation errors are raised before the outbound request.
-                await AttemptStateAsync(attemptId[0], "REJECTED", null, "Pre-send validation failed.");
+                if (recovery != null)
+                    return await RejectTrialAsync(id, attemptId, null, "Pre-send validation failed.",
+                        new("NEEDS_REVIEW", "Route trial rejected: " + ex.Message));
+                await AttemptStateAsync(attemptId, "REJECTED", null, "Pre-send validation failed.");
                 throw;
             }
             var state = ModelProfileService.DeliveryState(reply);
+            if (state == "WAITING_MES_UNLOCK")
+            {
+                return await ParkLockedAsync(id, attemptId, reply, plan.Wo, result.SerialNumber);
+            }
+            if (state is "MES_FULL" or "MES_CLOSED")
+                return await StopGroupAsync(result, plan, route, attemptId, state, reply);
             var uncertain = state == "UNVERIFIED" && reply.Status is not (400 or 401 or 403 or 422 or 429);
             var attemptState = state == "SENT" ? (route.Verified ? "ACCEPTED" : "VERIFYING") :
                 uncertain ? "UNKNOWN" : "REJECTED";
-            await AttemptStateAsync(attemptId[0], attemptState, reply.Status, reply.Body);
+            if (recovery != null && attemptState == "REJECTED")
+            {
+                await new RotorQuotaService(db).FinishAsync(plan.Wo, result.SerialNumber, "full");
+                var rejection = state == "WO_FULL" ? new Outcome(state, reply.Body)
+                    : reply.Body.Contains(MoUnavailable, StringComparison.OrdinalIgnoreCase)
+                        ? new Outcome("NEEDS_REVIEW", MoUnavailableDetail)
+                        : new Outcome("NEEDS_REVIEW", $"Route trial rejected: HTTP {reply.Status} {reply.Body}");
+                return await RejectTrialAsync(id, attemptId, reply.Status, reply.Body, rejection);
+            }
+            await AttemptStateAsync(attemptId, attemptState, reply.Status, reply.Body);
             if (state != "SENT")
             {
                 await new RotorQuotaService(db).FinishAsync(plan.Wo, result.SerialNumber, uncertain ? "unknown" : "full");
@@ -227,6 +344,9 @@ public sealed class WorkOrderDeliveryPlanService(RotorMonitorDbContext db, Model
                     return new("NEEDS_REVIEW", MoUnavailableDetail, Destination(plan, route));
                 await RejectRouteAsync(route.Id, token);
                 await RecordAsync(id, "GROUP_NOT_FOUND", $"MES rejected {route.Group}. Checking other catalog destinations.", Destination(plan, route));
+                // An unlock probe has a one-request budget even on a different routing error.
+                if (unlockProbe)
+                    return new("GROUP_NOT_FOUND", $"MES rejected {route.Group}. Waiting for next unlock probe.", Destination(plan, route));
                 if (requestedStations == null && index == candidates.Count - 1)
                 {
                     await RefreshRoutesAsync(id, result, plan, await HistoryAsync(result, token), token);
@@ -240,7 +360,13 @@ public sealed class WorkOrderDeliveryPlanService(RotorMonitorDbContext db, Model
                 return new("SENT", $"HTTP {reply.Status}: {reply.Body}", Destination(plan, route));
             }
             return await VerifyAsync(id, result, plan, route,
-                new(attemptId[0], route.Id, "VERIFYING", reply.Status, reply.Body, beforeQuantity), token);
+                new(attemptId, route.Id, "VERIFYING", reply.Status, reply.Body, beforeQuantity), token);
+        }
+        var ended = candidates.FirstOrDefault(c => stopped.ContainsKey(c.Group));
+        if (ended != null)
+        {
+            var stop = stopped[ended.Group];
+            return new(stop.Reason, stop.Response, Destination(plan, ended));
         }
         return await NoDestinationAsync(plan, "No confirmed destination with remaining quota. Review line groups and retry; no successful quantity was counted.", token);
     }
@@ -291,45 +417,37 @@ public sealed class WorkOrderDeliveryPlanService(RotorMonitorDbContext db, Model
 
     private async Task<Outcome> VerifyAsync(long id, ProductionResultEvent result, Plan plan, Route route, Attempt attempt, CancellationToken token)
     {
-        await RecordAsync(id, "VERIFYING_GROUP", $"HTTP {attempt.HttpStatus}: {attempt.Response}. Checking whether the group exists in this WO's history.", Destination(plan, route));
+        await RecordAsync(id, "VERIFYING_GROUP", $"HTTP {attempt.HttpStatus}: {attempt.Response}. Checking the group quantity in /mes/get-mo-pass-yield.", Destination(plan, route));
+        var recovery = await db.Database.SqlQuery<long?>($"""
+            SELECT recovery_id AS "Value" FROM mes_wo_attempt WHERE id={attempt.Id}
+            """).SingleAsync(token);
         Dictionary<string, int?> groups;
         try { groups = await ReadYieldAsync(result, token); }
         catch (Exception ex) when (ex is ModelProfileException or HttpRequestException or OperationCanceledException)
         {
-            return new("VERIFYING_GROUP", $"History verification is pending: {ex.Message} No resend has been made.", Destination(plan, route));
+            return new("VERIFYING_GROUP", $"MES yield verification is pending: {ex.Message} No resend has been made.", Destination(plan, route));
         }
         // Count only successful history reads. A missing aggregate can lag behind the write.
         if (!groups.TryGetValue(route.Group, out var current) ||
-            !(attempt.BeforeQuantity == -1 || current > attempt.BeforeQuantity))
+            !(current > Math.Max(0, attempt.BeforeQuantity ?? 0)))
         {
             var checks = (await db.Database.SqlQuery<int>($"""
                 UPDATE mes_wo_attempt SET verification_checks=verification_checks+1
                 WHERE id={attempt.Id} RETURNING verification_checks AS "Value"
                 """).ToListAsync(token)).Single();
             if (checks < MaxYieldChecks)
-                return new("VERIFYING_GROUP", $"Waiting for {route.Group} in MES history ({checks}/{MaxYieldChecks}).", Destination(plan, route));
+                return new("VERIFYING_GROUP", $"Waiting for {route.Group} in MES yield ({checks}/{MaxYieldChecks}).", Destination(plan, route));
 
+            await AttemptStateAsync(attempt.Id, "UNKNOWN", attempt.HttpStatus, attempt.Response);
+            return new("UNVERIFIED", $"MES acknowledged {result.SerialNumber}, but /mes/get-mo-pass-yield did not confirm an increase for {route.Group} after {checks} checks. No resend.", Destination(plan, route));
+        }
+        if (recovery.HasValue)
+        {
             var wo = result.WorkOrderRecord!;
-            RotorMonitor.Api.Contracts.MesTestDataRow[] rows;
-            try
-            {
-                rows = await profiles.ReadTestHistoryAsync(plan.Wo, wo.FirstResultAt ?? wo.CreatedAt, token);
-            }
-            catch (Exception ex) when (ex is ModelProfileException or HttpRequestException or OperationCanceledException or JsonException)
-            {
-                return new("VERIFYING_GROUP", $"Barcode verification pending: {ex.Message}", Destination(plan, route));
-            }
-            var matched = rows.Any(row =>
-                string.Equals(row.SerialNumber?.Trim(), result.SerialNumber, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(row.GroupName?.Trim(), route.Group, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(row.LineName?.Trim(), plan.Line, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(row.StationName?.Trim(), route.Station, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(row.Result?.Trim(), result.Result, StringComparison.OrdinalIgnoreCase));
-            if (!matched)
-            {
-                await AttemptStateAsync(attempt.Id, "UNKNOWN", attempt.HttpStatus, attempt.Response);
-                return new("UNVERIFIED", $"MES acknowledged {result.SerialNumber}, but {route.Group} could not be confirmed after {checks} checks. Verify the barcode.", Destination(plan, route));
-            }
+            var recorded = await RouteRecoveryService.RecordedBarcodesAsync(profiles, plan, wo.FirstResultAt ?? wo.CreatedAt, token);
+            await SaveProfileAsync(result, plan, route, token, recovery.Value, recorded);
+            await new RotorQuotaService(db).FinishAsync(plan.Wo, result.SerialNumber, "accepted");
+            return new("SENT", $"MES yield confirmed {route.Group}. Model profile updated.", Destination(plan, route)) { Persisted = true };
         }
         await using (var tx = await db.Database.BeginTransactionAsync(token))
         {
@@ -339,7 +457,7 @@ public sealed class WorkOrderDeliveryPlanService(RotorMonitorDbContext db, Model
         }
         await new RotorQuotaService(db).FinishAsync(plan.Wo, result.SerialNumber, "accepted");
         await SaveProfileAsync(result, plan, route, token);
-        return new("SENT", $"Group {route.Group} confirmed in MES history. HTTP {attempt.HttpStatus}: {attempt.Response}", Destination(plan, route));
+        return new("SENT", $"Group {route.Group} confirmed in MES yield. HTTP {attempt.HttpStatus}: {attempt.Response}", Destination(plan, route));
     }
 
     private async Task<HashSet<string>> HistoryAsync(ProductionResultEvent result, CancellationToken token) =>
@@ -412,13 +530,16 @@ public sealed class WorkOrderDeliveryPlanService(RotorMonitorDbContext db, Model
         }
     }
 
-    private async Task SaveProfileAsync(ProductionResultEvent result, Plan plan, Route route, CancellationToken token)
+    private async Task SaveProfileAsync(ProductionResultEvent result, Plan plan, Route route, CancellationToken token,
+        long? recovery = null, string[]? recorded = null)
     {
         await using var tx = await db.Database.BeginTransactionAsync(token);
         var model = result.WorkOrderRecord!.Model;
         var key = $"mes-profile:{model.ToUpperInvariant()}:{plan.Process}";
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key},0))", token);
-        var profile = await db.ModelProfiles.Include(x => x.Routes).SingleOrDefaultAsync(x => x.ModelName == model && x.ProcessType == plan.Process, token);
+        var profile = await db.ModelProfiles.FromSqlInterpolated($"""
+            SELECT * FROM model_profiles WHERE "ModelName"={model} AND "ProcessType"={ProductionProcessValueConverter.ToCode(plan.Process)} FOR UPDATE
+            """).Include(x => x.Routes).SingleOrDefaultAsync(token);
         if (profile is { IsActive: false }) throw new ModelProfileException("Delivery is accepted, but the profile is inactive and was not changed.", 409);
         var before = JsonSerializer.Serialize(profile);
         if (profile == null)
@@ -439,6 +560,10 @@ public sealed class WorkOrderDeliveryPlanService(RotorMonitorDbContext db, Model
         profile.ConfirmedBy = "WO_GROUP_VERIFICATION";
         profile.ConfirmedAt = profile.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(token);
+        if (recovery.HasValue)
+            await RouteRecoveryService.PromoteAsync(db, recovery.Value, plan, route, recorded!, token);
+        if (recovery.HasValue)
+            await RecordAsync(result.Id, "SENT", $"MES yield confirmed {route.Group}. Model profile updated.", Destination(plan, route));
         var after = JsonSerializer.Serialize(profile);
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO mes_profile_revision(profile_id,wo,work_order_id,before_json,after_json)
@@ -492,6 +617,18 @@ public sealed class WorkOrderDeliveryPlanService(RotorMonitorDbContext db, Model
 
     private Task<int> RejectRouteAsync(long route, CancellationToken token) =>
         db.Database.ExecuteSqlInterpolatedAsync($"UPDATE mes_wo_route SET rejected=true WHERE id={route}", token);
+
+    private async Task<Outcome> RejectTrialAsync(long id, long attemptId, int? status, string response, Outcome rejection)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(CancellationToken.None);
+        await AttemptStateAsync(attemptId, "REJECTED", status, response);
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE mes_delivery SET state=mes_delivery_state_code({rejection.State}),detail={rejection.Detail},
+                updated_at=now(),next_retry_at=NULL WHERE result_id={id}
+            """, CancellationToken.None);
+        await tx.CommitAsync(CancellationToken.None);
+        return rejection with { Persisted = true };
+    }
 
     private Task<int> AttemptStateAsync(long id, string state, int? status, string? response) => db.Database.ExecuteSqlInterpolatedAsync($"""
         UPDATE mes_wo_attempt SET state=mes_attempt_state_code({state}),http_status={status},response={response},updated_at=now() WHERE id={id}

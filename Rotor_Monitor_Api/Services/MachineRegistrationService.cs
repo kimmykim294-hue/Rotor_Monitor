@@ -17,7 +17,6 @@ public sealed class MachineRegistrationService(
         CancellationToken cancellationToken,
         DateTimeOffset? resultAt = null) =>
         RegisterAsync(
-            payload.MachineId.Trim(),
             payload.MachineName.Trim(),
             null,
             payload.LineName,
@@ -31,7 +30,7 @@ public sealed class MachineRegistrationService(
             cancellationToken, resultAt);
 
     public Task<MachineRegistration> RegisterFromHeartbeatAsync(
-        string machineId,
+        string? machineName,
         string macAddress,
         string? deviceName,
         string? machineVersion,
@@ -39,9 +38,7 @@ public sealed class MachineRegistrationService(
         DateTimeOffset seenAt,
         CancellationToken cancellationToken) =>
         RegisterAsync(
-            NormalizeMacAddress(macAddress)
-                ?? throw new ArgumentException("macAddress must be a valid 12-digit MAC address."),
-            machineId.Trim(),
+            machineName,
             null,
             null,
             null,
@@ -108,8 +105,7 @@ public sealed class MachineRegistrationService(
     }
 
     private async Task<MachineRegistration> RegisterAsync(
-        string machineId,
-        string machineName,
+        string? machineName,
         string? groupName,
         string? lineName,
         string? stationName,
@@ -131,15 +127,14 @@ public sealed class MachineRegistrationService(
 
         // Every persisted relationship uses the normalized MAC as its stable key.
         // The machine-provided id/name remains display metadata only.
-        machineId = normalizedMacAddress;
+        var machineId = normalizedMacAddress;
         // The caller's transaction may already hold this lock (heartbeat).
         // PostgreSQL locks cover every API instance and are released only at commit/rollback.
         await using var transaction = db.Database.CurrentTransaction is null
             ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
         await db.Database.ExecuteSqlInterpolatedAsync(
             $"SELECT pg_advisory_xact_lock(741902, hashtext({machineId}))", cancellationToken);
-        // MAC address is the stable machine identity. MachineId/MachineName are
-        // supplied by the machine application and may be renamed at any time.
+        // The stored MachineId is the canonical MAC. Only the display name can change.
         var machine = await db.Machines.SingleOrDefaultAsync(
             x => x.MachineId == normalizedMacAddress, cancellationToken);
         var now = timeProvider.GetUtcNow();
@@ -229,8 +224,8 @@ public sealed class MachineRegistrationService(
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
 
-        var normalized = new string(value.Where(Uri.IsHexDigit).ToArray()).ToUpperInvariant();
-        return normalized.Length == 12 ? normalized : null;
+        var normalized = value.Trim().Replace(":", "").Replace("-", "").Replace(".", "").Replace(" ", "");
+        return normalized.Length == 12 && normalized.All(Uri.IsHexDigit) ? normalized.ToUpperInvariant() : null;
     }
 }
 

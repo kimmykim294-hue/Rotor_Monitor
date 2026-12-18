@@ -26,6 +26,7 @@ import LoginPage from './pages/LoginPage.jsx'
 import ProductionIssues from './pages/ProductionIssues.jsx'
 import ModelProfiles from './pages/ModelProfiles.jsx'
 import UpcomingWorkOrders from './pages/UpcomingWorkOrders.jsx'
+import MesBell from './components/MesBell.jsx'
 import SystemJobs from './pages/SystemJobs.jsx'
 import MachineSettings from './pages/MachineSettings.jsx'
 
@@ -138,7 +139,7 @@ function DashboardApp({ username, roles, photo, onLogout }) {
   } else if (route.page === 'machines') {
     content = <Machines key={path} system={system} systemKey={systemKey} machineStates={machineStates} statusNow={statusNow} changes={changes} openMachine={openMachine}/>
   } else if (route.page === 'wo-yield') {
-    content = <WorkOrderYield key={path}/>
+    content = <WorkOrderYield key={path} canApprove={canManageSettings}/>
   } else if (route.page === 'retention') {
     content = <WorkOrderRetentionPage system={headerSystem}/>
   } else if (route.page === 'model-profiles') {
@@ -146,7 +147,7 @@ function DashboardApp({ username, roles, photo, onLogout }) {
   } else if (route.page === 'upcoming-wo') {
     content = <UpcomingWorkOrders/>
   } else if (route.page === 'system-jobs') {
-    content = <SystemJobs canManageSettings={canManageSettings}/>
+    content = <SystemJobs key={path} canManageSettings={canManageSettings}/>
   } else if (route.page === 'machine-settings') {
     content = <MachineSettings canManageSettings={canManageSettings}/>
   } else {
@@ -155,6 +156,6 @@ function DashboardApp({ username, roles, photo, onLogout }) {
 
   return <div className="shell" style={{ '--accent': system.accent }}>
     <Sidebar systemKey={navigationSystemKey} machineCount={dashboard.data?.machineStatus?.total} changeSystem={key => navigate(`/${key}/overview`)} page={route?.page === 'retention' ? 'wo-yield' : route?.page === 'machine-settings' ? 'system-jobs' : route?.page} setPage={page => navigate(page === 'wo-yield' ? '/wo-yield' : page === 'model-profiles' ? '/model-profiles' : page === 'upcoming-wo' ? '/upcoming-wo' : page === 'system-jobs' ? '/system-jobs' : `/${systemKey}/${page}`)} username={username} roles={roles} photo={photo} onLogout={onLogout}/>
-    <main><Topbar system={headerSystem} connected={route?.page === 'overview' ? dashboard.live : connected} username={username} roles={roles} photo={photo}/><div className="workspace">{content}</div></main>
+    <main><Topbar system={headerSystem} connected={route?.page === 'overview' ? dashboard.live : connected} username={username} roles={roles} photo={photo}><MesBell transport={transport} connected={connected} username={username}/></Topbar><div className="workspace">{content}</div></main>
   </div>
 }

@@ -1,0 +1,54 @@
+dialog.ranking-preview{height:auto;max-height:92dvh;width:min(980px,95vw);background:white;box-shadow:0 20px 80px #061f2540}
+dialog.ranking-preview::backdrop{background:#08282299;backdrop-filter:blur(3px)}
+dialog.ranking-preview form{position:absolute;right:20px;top:26px;z-index:3;margin:0}
+dialog.ranking-preview form button,.rank-history select{background:#ffffff12;color:white;border:1px solid #ffffff55;border-radius:9px;height:36px;cursor:pointer}
+dialog.ranking-preview form button{display:grid;place-items:center;font:22px/1 Arial;width:36px;padding:0}
+dialog.ranking-preview form button:hover,.rank-history select:hover{background:#ffffff29}
+.rank-history{color:#163d35;font:14px/1.5 "Segoe UI",Tahoma,sans-serif;font-variant-numeric:tabular-nums;text-align:left}
+.rank-history .rh-banner{display:flex;align-items:center;gap:15px;padding:0 68px 0 24px;height:88px;background:radial-gradient(ellipse at 80% 150%,#237c61,transparent 65%),#103f36;color:#fff}
+.rh-banner svg{color:#ffda87}
+.rank-history .rh-banner h2{font-size:23px;color:white;margin:0;line-height:1.3;letter-spacing:-.4px}
+.rank-history .rh-banner small{color:#a0e7cc;font-size:11px;font-weight:700;letter-spacing:1.6px}
+.rank-history select{margin-left:auto;padding:0 10px;font:inherit;color-scheme:dark}
+.rank-history option{color:#163d35;background:white}
+.rh-body{padding:20px 24px}
+.rh-tools,.rh-tabs{display:flex;align-items:center;gap:4px}
+.rh-tools{justify-content:space-between;gap:10px;flex-wrap:wrap;color:#5e766f;font-size:13px;margin-bottom:16px}
+.rh-tools b{color:#136749}
+.rh-tabs{background:#eff4f2;border-radius:10px;padding:4px}
+.rh-body button{background:none;color:#46675f;border:none;border-radius:7px;font:600 13px/1.5 "Segoe UI",Tahoma,sans-serif;padding:7px 16px;cursor:pointer}
+.rh-body button:hover{color:#0b7653;background:#e4f1ec}
+.rh-tabs button[aria-pressed=true]{background:white;color:#096647;box-shadow:0 1px 5px #183c3021}
+.rank-history .rh-scroll{overflow:auto;max-height:53dvh;border:1px solid #dce7e3;border-radius:12px}
+.rank-history table{border-collapse:separate;border-spacing:0;width:100%;min-width:680px;font:inherit}
+.rank-history :is(th,td){padding:13px 9px;text-align:center;vertical-align:middle;white-space:nowrap}
+.rank-history thead th{position:sticky;top:0;background:#f4f7f6;color:#46635b;font-size:13px;z-index:1}
+.rank-history th:first-child{position:sticky;left:0;text-align:left;padding-left:18px}
+.rank-history thead th:first-child{z-index:2}
+.rank-history tbody th{background:white}
+.rank-history tbody :is(td,th){border-top:1px solid #e5ede9}
+.rank-history tbody tr:hover :is(td,th){background:#f6faf9}
+.rank-history tbody .rh-live :is(td,th){background:#eefaf5}
+.rank-history .rh-live th{box-shadow:inset 3px 0 #1c996f}
+.rank-history tbody small{display:block;color:#637b74;font-size:12px;font-weight:400;margin-top:3px}
+.rank-history tbody th small{color:#226c54}
+.rank-history .rh-live th small:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#16a372;margin-right:6px}
+.rank-history td[colspan]{font-size:13px;color:#758981}
+.rank-history .rh-pending td{color:#8b5b0b}
+.rank-history i{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:#dfebe6;color:#34584f;font-style:normal;margin-right:5px}
+.rank-history th:nth-child(2) i{background:#ffe4a0;color:#744604}
+.rank-history th:nth-child(3) i{background:#dce4ed;color:#405469}
+.rank-history th:nth-child(4) i{background:#f7d6bd;color:#874325}
+.rank-history meter{width:64px;margin-right:8px;accent-color:#138767}
+.rh-body .rh-more{display:block;margin:12px auto -6px;color:#176c52}
+@media(max-width:600px){
+  .rank-history .rh-banner{padding:0 52px 0 14px;gap:6px}
+  .rank-history .rh-banner h2{font-size:17px}
+  .rank-history select{padding:0 4px}
+  .rh-banner svg{display:none}
+  dialog.ranking-preview form{right:10px}
+  .rh-body{padding:12px}
+  .rank-history table{min-width:600px}
+  .rank-history :is(td,th){font-size:12px;padding:10px 6px}
+  .rank-history th:first-child{padding-left:9px}
+}

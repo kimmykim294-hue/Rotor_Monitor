@@ -13,12 +13,23 @@ public static class DashboardEndpoints
             .WithTags("Dashboard").WithSummary("Get the complete Active Balance overview page model");
         group.MapGet("/dashboard/machines", GetMachinesAsync).RequireRateLimiting("dashboard")
             .WithTags("Dashboard").WithSummary("Get machine dashboard cards and production metrics");
+        group.MapGet("/dashboard/open-orders", GetOpenOrdersAsync).RequireRateLimiting("dashboard").WithTags("Dashboard");
         group.MapGet("/dashboard/work-orders", GetWorkOrdersAsync).RequireRateLimiting("dashboard")
             .WithTags("Dashboard").WithSummary("Get active work orders grouped with their machines");
         group.MapGet("/dashboard/production-output", GetProductionOutputAsync).RequireRateLimiting("dashboard")
             .WithTags("Dashboard").WithSummary("Get production output chart grouped by hour or day");
         group.MapGet("/dashboard/machine-durations", GetMachineDurationsAsync).RequireRateLimiting("dashboard").WithTags("Dashboard");
         return group;
+    }
+
+    private static async Task<IResult> GetOpenOrdersAsync(string processType, string? status, string? search,
+        int? page, string? workOrder, DashboardQueryService service, CancellationToken token)
+    {
+        if (!Domain.ProductionProcesses.All.Contains(processType) || page is < 1 or > 100000 ||
+            status is not (null or "all" or "running" or "idle" or "offline") ||
+            search?.Length > 100 || workOrder?.Length > 100)
+            return Results.BadRequest(new { error = "Invalid open order filters." });
+        return Results.Ok(await service.GetOpenOrdersAsync(processType, status ?? "all", search, page ?? 1, workOrder, token));
     }
 
     private static async Task<IResult> GetMachineDurationsAsync(

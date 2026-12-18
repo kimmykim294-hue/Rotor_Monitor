@@ -16,6 +16,12 @@ using RotorMonitor.Api.Domain;
 using RotorMonitor.Api.Options;
 using RotorMonitor.Api.Services;
 
+if (args.Contains("--check-ranking"))
+{
+    await RankingCheck.RunAsync();
+    return;
+}
+
 if (args.Contains("--check-mes-responses"))
 {
     var baselines = new (int F, int R, int Unknown, int Total, int ExtraF, int ExtraR)[]
@@ -55,7 +61,12 @@ if (args.Contains("--check-mes-responses"))
         (new(400, accepted, false), "UNVERIFIED"),
         (new(500, "", false), "UNVERIFIED"),
         (new(200, """{"result":"ERROR"}""", false), "UNVERIFIED"),
-        (new(200, """{"result":"OK","description":"MO_HAS_FULL"}""", true), "WO_FULL"),
+        (new(200, """{"result":"OK","description":"MO_HAS_FULL"}""", true), "MES_FULL"),
+        (new(400, "LINE AND MODEL LOCKED - Rule of group accumulative failure triggered, 3 times in 1 Hours", false), "WAITING_MES_UNLOCK"),
+        (new(200, """{"result":"ERROR","description":"Line and model locked - Rule of group accumulative failure triggered"}""", false), "WAITING_MES_UNLOCK"),
+        (new(400, "LINE AND MODEL LOCKED - invalid configuration", false), "UNVERIFIED"),
+        (new(400, """{"error":"FAIL:MO IS NOT INLINE OR CLOSED"}""", false), "WAITING_MES_UNLOCK"),
+        (new(200, "fail:mo is not inline or closed", false), "WAITING_MES_UNLOCK"),
         (new(null, "timeout", false), "UNVERIFIED")
     ];
     foreach (var (reply, expected) in cases)
@@ -75,7 +86,8 @@ var connection = configuration.GetConnectionString("RotorMonitor")!;
 var settings = new NpgsqlConnectionStringBuilder(connection);
 if (settings.Host is not ("localhost" or "127.0.0.1")) throw new Exception("Integration writes are restricted to localhost.");
 var dashboardLoad = args.Contains("--benchmark-daily-overview");
-var isolatedRetention = dashboardLoad || args.Contains("--check-retention-isolated");
+var extensionDemo = args is ["--extension-demo"];
+var isolatedRetention = args.Contains("--check-planning-flags") || args.Contains("--check-open-orders") || extensionDemo || dashboardLoad || args.Contains("--check-retention-isolated");
 if (isolatedRetention)
 {
     settings.Database = "retention_audit_" + Guid.NewGuid().ToString("N");
@@ -102,6 +114,133 @@ ProductionResultService Ingestion(RotorMonitorDbContext context) => new(context,
     new PerformanceMetrics(),NullLogger<ProductionResultService>.Instance);
 PlanningPreparationService Planning(RotorMonitorDbContext context) => new(context,null!,clock,
     Options.Create(new PlanningOptions()),NullLogger<PlanningPreparationService>.Instance);
+if (args.Contains("--check-planning-flags"))
+{
+    await using var ctx = Context();
+    await ctx.Database.MigrateAsync();
+    using var fake = new ScheduleTestHandler();
+    var opts = Options.Create(new PlanningOptions());
+    var api = new PlanningApiClient(fake.CreateClient("Planning"),opts,NullLogger<PlanningApiClient>.Instance);
+    var prep = new PlanningPreparationService(ctx,fake,clock,opts,NullLogger<PlanningPreparationService>.Instance);
+    var session = new StoredMesSession(null!,default,"test");
+    var now = clock.GetUtcNow();
+    async Task Expect(string state, int calls)
+    {
+        var row = await ctx.PlanningSchedules.AsNoTracking().SingleAsync();
+        if (row.PreparationStatus != state || fake.Details != calls || !row.PartTargetsReady || row.TargetQtySnapshot != 10 ||
+            (state != "READY" && (row.ReadyForProduction || row.ReadyForMesDelivery || row.NextRetryAt != null)))
+            throw new Exception($"Expected {state}/{calls}, got {row.PreparationStatus}/{fake.Details} {row.LastError}");
+    }
+    foreach (var days in new[] {3,7,14})
+        await prep.DiscoverAsync((await api.GetSchedulesAsync(now,now.AddDays(days),"test",default)).Single(),default);
+    var pending = (await api.GetByWorkOrderAsync("WO1","test",default)).Single();
+    await prep.UpsertAndPrepareAsync(pending,session,default);
+    await prep.PrepareAsync(await ctx.PlanningSchedules.Select(x=>x.Id).SingleAsync(),session,default);
+    await Expect("WORK_NOT_OPENED",1);
+    if (await ctx.WorkOrders.AnyAsync() || await ctx.Database.SqlQueryRaw<int>("""SELECT plan_qty AS "Value" FROM planning_schedule_part_targets""").SingleAsync()!=10)
+        throw new Exception("Unopened WO must stage parts without activation.");
+    fake.Flag = "\u751F\u7522\u4E2D--In production";
+    fake.Route = null;
+    var active = (await api.GetByWorkOrderAsync("WO1","test",default)).Single();
+    await prep.UpsertAndPrepareAsync(active,session,default);
+    await prep.UpsertAndPrepareAsync(active,session,default);
+    await Expect("READY",2);
+    fake.Flag = "Close";
+    await prep.UpsertAndPrepareAsync((await api.GetByWorkOrderAsync("WO1","test",default)).Single(),session,default);
+    await Expect("CLOSED",3);
+    fake.Flag = null;
+    await prep.DiscoverAsync((await api.GetSchedulesAsync(now,now.AddDays(1),"test",default)).Single(),default);
+    await prep.PrepareAsync(await ctx.PlanningSchedules.Select(x=>x.Id).SingleAsync(),session,default);
+    await Expect("READY",4);
+    ctx.ChangeTracker.Clear();
+    var fallback = await ctx.PlanningSchedules.SingleAsync();
+    fallback.SourceType = "MACHINE_FALLBACK";
+    fallback.SourceScheduleId = -fallback.WorkOrderRefId!.Value;
+    fallback.Flag = null;
+    fallback.PreparationStatus = "WORK_NOT_OPENED";
+    ctx.PlanningScheduleReceipts.Add(new() {
+        SourceScheduleId = active.SourceScheduleId, WorkOrderNumber = active.WorkOrderNumber,
+        WorkOrderRefId = fallback.WorkOrderRefId, SourceUpdatedAt = active.SourceUpdatedAt,
+        ClosedAt = now, PurgeAfter = now.AddDays(10), RevisionFingerprint = PlanningRevisionFingerprint.Create(active)
+    });
+    await ctx.SaveChangesAsync();
+    await prep.UpsertAndPrepareAsync(active,session,default);
+    var refreshed = await ctx.PlanningSchedules.AsNoTracking().SingleAsync();
+    if (refreshed.Flag != ScheduleFlag.InProduction || refreshed.SourceType != "MACHINE_FALLBACK" ||
+        fake.Details != 4 || !await ctx.PlanningScheduleReceipts.AnyAsync())
+        throw new Exception("Consumed WO must refresh its flag without reactivating Planning.");
+
+    Console.WriteLine("PASS: schedule flags, manual search, worker gating, transitions and detail call counts.");
+    return;
+}
+
+if (args.Contains("--check-open-orders"))
+{
+    await using var ctx = Context();
+    await ctx.Database.MigrateAsync();
+    var instant = clock.GetUtcNow();
+    var process = ProductionProcesses.ActiveBalance;
+    for (var n=0; n<26; n++)
+    {
+        var order = new WorkOrder { WorkOrderNumber=$"JOB-{n}", Model="M1", TargetQty=100, CreatedAt=instant, UpdatedAt=instant };
+        ctx.WorkOrderProcessSummaries.Add(new() { WorkOrderRecord=order, ProcessType=process,
+            Status=n==25?"COMPLETED":"ACTIVE", LastResultAt=instant.AddMinutes(-n), UpdatedAt=instant });
+        if (n<8 || n==25)
+            ctx.MachineStates.Add(new() { CurrentWorkOrderRecord=order,
+                Machine=new Machine { MachineId=$"MC-{n}", MachineName=$"Machine {n}", ProcessType=process,
+                    IsActive=n!=0, // MC-0 reports live production despite the inactive master flag.
+                    FirstSeenAt=instant, LastSeenAt=instant, CreatedAt=instant, UpdatedAt=instant },
+                Status="RUN", LastHeartbeatAt=n==7?instant.AddHours(-1):instant,
+                LastProductionSentAt=instant.AddMinutes(n==6?-40:-n), UpdatedAt=instant });
+    }
+    foreach (var state in ctx.MachineStates.Local.ToArray())
+    {
+        var machineTime = state.Machine.MachineId == "MC-7" ? instant.AddYears(543) : instant.AddHours(-2);
+        var receipt = state.Machine.MachineId == "MC-7" ? instant.AddDays(-43) : state.LastProductionSentAt!.Value;
+        ctx.WorkOrderProcessSummaries.Local.Single(x => x.WorkOrderRecord == state.CurrentWorkOrderRecord).LastResultAt = machineTime;
+        ctx.ProductionResultEvents.Add(new ProductionResultEvent {
+            EventId=Guid.NewGuid(), Machine=state.Machine, WorkOrderRecord=state.CurrentWorkOrderRecord,
+            ProcessType=process, ResultAt=machineTime, ReceivedAt=receipt, Result="PASS", AttemptNo=1,
+            SerialNumber="SN-"+state.Machine.MachineId
+        });
+    }
+    await ctx.SaveChangesAsync();
+    await ctx.Database.ExecuteSqlRawAsync("""
+        INSERT INTO work_order_part_targets(work_order_id,part_no,first_result_at)
+        SELECT "Id",'PART-A',now() FROM work_orders WHERE "WorkOrderNumber"='JOB-0'
+        """);
+    using var memory = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+    var dashboardTest = new DashboardQueryService(ctx,memory,clock,Options.Create(new TimeOptions()));
+    JsonElement Json(object payload) => JsonSerializer.SerializeToElement(payload, JsonSerializerOptions.Web);
+    var preview = Json(await dashboardTest.GetOverviewAsync(default,1,process));
+    if (preview.GetProperty("runningWorkOrders").GetArrayLength()!=5 || preview.GetProperty("runningWorkOrderCount").GetInt32()!=6 ||
+        preview.GetProperty("openWorkOrderCount").GetInt32()!=25) throw new Exception("Preview scope failed");
+    async Task<JsonElement> List(string filter,string? term=null,int page=1,string? job=null) =>
+        Json(await dashboardTest.GetOpenOrdersAsync(process,filter,term,page,job,default));
+    var firstRows = (await List("all")).GetProperty("items");
+    var offlineRow = (await List("offline")).GetProperty("items")[0];
+    if (firstRows[0].GetProperty("workOrder").GetString() != "JOB-0" ||
+        (firstRows[0].GetProperty("lastResultAt").GetDateTimeOffset() - instant).Duration() > TimeSpan.FromMilliseconds(1) ||
+        offlineRow.GetProperty("workOrder").GetString() != "JOB-7" ||
+        (offlineRow.GetProperty("lastResultAt").GetDateTimeOffset() - instant.AddDays(-43)).Duration() > TimeSpan.FromMilliseconds(1) ||
+        firstRows[8].GetProperty("lastResultAt").ValueKind != JsonValueKind.Null)
+        throw new Exception("Expected server receipt order despite delayed and Buddhist-year machine times.");
+    Console.WriteLine("PASS: receipt timestamps for delayed, Buddhist-year and missing machine history.");
+    var second = await List("all",page:2);
+    if (second.GetProperty("items").GetArrayLength()!=5 || second.GetProperty("offline").GetInt32()!=18 ||
+        (await List("idle")).GetProperty("items")[0].GetProperty("workOrder").GetString()!="JOB-6" ||
+        (await List("running","part-a")).GetProperty("total").GetInt32()!=1 ||
+        (await List("all","mc-7")).GetProperty("offline").GetInt32()!=1 ||
+        (await List("all",job:"JOB-0")).GetProperty("machines").GetArrayLength()!=1 ||
+        !(await List("all",job:"JOB-25")).GetProperty("closed").GetBoolean()) throw new Exception("Open WO query failed");
+    Console.WriteLine("PASS: preview, heartbeat, pagination, status, search, machine detail and closed WO.");
+    return;
+}
+if (extensionDemo)
+{
+    await ExtensionDemo.RunAsync(connection, Ingestion);
+    return;
+}
 if (args.Contains("--check-angle-trends"))
 {
     await using var context = Context();
@@ -232,7 +371,7 @@ if (args.Contains("--check-delivery-queue"))
         UPDATE mes_delivery SET state='SENDING' WHERE result_id IN
         (SELECT result_id FROM mes_delivery WHERE state='QUEUED' FOR UPDATE SKIP LOCKED)
         """);
-    if (claimed != 2 || ModelProfileService.DeliveryState(new(200,"{\"result\":\"OK\",\"description\":\"MO_HAS_FULL\"}",true)) != "WO_FULL" ||
+    if (claimed != 2 || ModelProfileService.DeliveryState(new(200,"{\"result\":\"OK\",\"description\":\"MO_HAS_FULL\"}",true)) != "MES_FULL" ||
         ModelProfileService.DeliveryState(new(null,"timeout",false)) != "UNVERIFIED" ||
         ModelProfileService.DeliveryState(new(200,"{\"result\":\"OK\",\"description\":\"OK\"}",false)) != "SENT")
         throw new Exception("Delivery queue state check failed.");
@@ -358,7 +497,7 @@ try
     var revisionWo=prefix+"_PLAN_REVISION";
     var revisionId=Math.Abs(BitConverter.ToInt64(Guid.NewGuid().ToByteArray(),0));
     var originalPlan=new PlanningScheduleSource(revisionId,"TEST",revisionWo,"MODEL-A",0,"AMF-01",null,
-        now.AddDays(-70),null,now.AddDays(-80));
+        now.AddDays(-70),null,now.AddDays(-80),ScheduleFlag.InProduction);
     db.PlanningScheduleReceipts.Add(new(){SourceScheduleId=revisionId,WorkOrderNumber=revisionWo,
         Outcome=PlanningScheduleReceiptOutcomes.ExpiredUnused,
         RevisionFingerprint=PlanningRevisionFingerprint.Create(originalPlan),
@@ -513,6 +652,29 @@ try
         "Live Yield returns target, result totals and machines separately for each Part No");
     Check(decimal.Round(liveProcess.GetProperty("NgYieldPercent").GetDecimal(),2)==99.55m,
         "Live process Material Yield uses the sum of available Part No targets instead of the WO target");
+    Check(!(await Service(db).ArchiveDetailsBatchAsync(summary.Id,default)).Progress,
+        "Missing MES deliveries block archive even for an expired production deadline");
+    await db.Database.ExecuteSqlInterpolatedAsync($"""
+        INSERT INTO mes_delivery(result_id,wo,process,result,state,received_at,updated_at,attempts)
+        VALUES ({ids[0]},{wo.WorkOrderNumber},1,1,mes_delivery_state_code('SENT'),{old},{old},1),
+               ({ids[1]},{wo.WorkOrderNumber},1,2,mes_delivery_state_code('QUEUED'),{old},{old},0),
+               ({ids[3]},{wo.WorkOrderNumber},1,3,mes_delivery_state_code('EXCLUDED_NG'),{old},{old},0);
+        UPDATE work_order_process_summaries SET mes_retention_delay=interval '90 days',"PurgeAfter"=NULL
+            WHERE "Id"={summary.Id}
+        """);
+    Check(!(await Service(db).ArchiveDetailsBatchAsync(summary.Id,default)).Progress,
+        "Pending Material Fail blocks retention");
+    await db.Database.ExecuteSqlInterpolatedAsync($"""
+        UPDATE mes_delivery SET state=mes_delivery_state_code('SENT'),updated_at={now} WHERE result_id={ids[1]}
+        """);
+    Check(await db.WorkOrderProcessSummaries.AnyAsync(x=>x.Id==summary.Id && x.PurgeAfter==now.AddDays(90)) &&
+        !(await Service(db).ArchiveDetailsBatchAsync(summary.Id,default)).Progress,
+        "Last MES confirmation starts a full 90 days excluding non-deliverable NG");
+    await db.Database.ExecuteSqlInterpolatedAsync($"""
+        UPDATE mes_delivery SET updated_at={old} WHERE result_id={ids[1]};
+        UPDATE work_order_process_summaries SET "PurgeAfter"={old.AddDays(90)} WHERE "Id"={summary.Id}
+        """);
+    db.ChangeTracker.Clear();
     await db.WorkOrderProcessSummaries.Where(x=>x.Id==summary.Id).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.PassAttemptQty,99));
     try { await Service(db).ArchiveDetailsBatchAsync(summary.Id,default);throw new Exception("Mismatched totals were accepted."); }
     catch(InvalidOperationException ex) when(ex.Message.Contains("Source totals disagree"))
@@ -619,7 +781,7 @@ try
         await db.WorkOrderProcessSummaries.AnyAsync(x=>x.Id==activeInsert.Id) &&
         await db.WorkOrderProductionScopes.AnyAsync(x=>x.WorkOrderRefId==expired.Id),"Purging Balance preserves shared WO, Insert summary and scopes");
     var request=new ProductionResultRequest(Guid.NewGuid(),now,
-        new MachinePayload("TEST","TEST","TEST","TEST",mac),
+        new MachinePayload("TEST","TEST","TEST",mac),
         new ProductionPayload(expired.WorkOrderNumber,prefix+"SN",null,null),
         new ProductionResultPayload("PASS",10,null,null),balance);
     try { await Ingestion(db).AcceptAsync(request,default);throw new Exception("Expired process was re-created."); }
@@ -797,5 +959,26 @@ sealed class DeleteLeaseBeforeTouch(long id):DbCommandInterceptor
             await remove.ExecuteNonQueryAsync(cancellationToken);
         }
         return result;
+    }
+}
+
+sealed class ScheduleTestHandler : HttpMessageHandler, IHttpClientFactory
+{
+    public string? Flag = "\u672A\u751F\u7522--Unproduced";
+    public string? Route = "ROUTE1";
+    public int Details;
+    public HttpClient CreateClient(string name) => new(this,false) { BaseAddress = new Uri("https://test.invalid/") };
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
+    {
+        var path = request.RequestUri!.AbsolutePath;
+        if (path == "/workorder/WO1/detail") Details++;
+        var json = path switch
+        {
+            "/schedules" => JsonSerializer.Serialize(new {data = new[] {new {id=1,moNumber="WO1",model="MODEL",lineCode="STF1",
+                flag=Flag,routeCode=Route,dpS_StartDate="2026-12-19T00:00:00Z",updateDate="2026-12-18T00:00:00Z"}}}),
+            "/workorder/WO1/detail" => """{"targetQty":10,"items":[{"itemName":"ROTOR A","partNo":"PART1","planQty":10}]}""",
+            _ => throw new Exception(path)
+        };
+        return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new StringContent(json)});
     }
 }

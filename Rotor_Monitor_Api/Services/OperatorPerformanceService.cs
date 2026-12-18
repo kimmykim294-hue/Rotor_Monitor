@@ -61,10 +61,7 @@ public sealed class OperatorPerformanceService(RotorMonitorDbContext db, TimePro
                 g.Select(x => x.WorkOrderRefId).Distinct().Count(),
                 g.Select(x => x.MachineRefId).Distinct().Count()))
             .ToListAsync(token);
-        var selected = aggregates.OrderByDescending(x => x.Output)
-            .ThenByDescending(x => Yield(x.Pass, x.MaterialFail, x.TestFail))
-            .ThenBy(x => x.MaterialFail).ThenBy(x => x.TestFail).ThenBy(x => x.OperatorId)
-            .Take(limit).ToArray();
+        var selected = OrderRanking(aggregates).Take(limit).ToArray();
         var ids = selected.Select(x => x.OperatorId).ToArray();
         var machineRows = await query.Where(x => ids.Contains(x.OperatorId))
             .Select(x => new { x.OperatorId, x.Machine.MachineId }).Distinct().ToListAsync(token);
@@ -74,6 +71,11 @@ public sealed class OperatorPerformanceService(RotorMonitorDbContext db, TimePro
             Totals(row), row.WorkOrderCount, row.MachineCount, machines.GetValueOrDefault(row.OperatorId, []))).ToArray();
         return new { generatedAt = clock.GetUtcNow(), period, countingPolicy = "LATEST_PASS_OUTPUT_WITH_ALL_ATTEMPTS", items };
     }
+
+    internal static IOrderedEnumerable<AggregateRow> OrderRanking(IEnumerable<AggregateRow> aggregates) =>
+        aggregates.OrderByDescending(x => x.Output)
+            .ThenByDescending(x => Yield(x.Pass, x.MaterialFail, x.TestFail))
+            .ThenBy(x => x.MaterialFail).ThenBy(x => x.TestFail).ThenBy(x => x.OperatorId);
 
     public Task<object?> GetOperatorAsync(string operatorId, OperatorPerformancePeriod period,
         int page, int pageSize, CancellationToken token)
@@ -200,7 +202,7 @@ public sealed class OperatorPerformanceService(RotorMonitorDbContext db, TimePro
     private static string NormalizeRequiredOperator(string value) => string.IsNullOrWhiteSpace(value)
         ? throw new ArgumentException("operatorId is required.") : value.Trim().ToUpperInvariant();
     private static decimal Percent(int value, int total) => total == 0 ? 0 : Math.Round(value * 100m / total, 2);
-    private static decimal Yield(int pass, int materialFail, int testFail) => Percent(pass, pass + materialFail + testFail);
+    internal static decimal Yield(int pass, int materialFail, int testFail) => Percent(pass, pass + materialFail + testFail);
     private static OperatorPerformanceTotals Totals(AggregateRow x) =>
         new(x.Pass, x.MaterialFail, x.TestFail, x.Output, x.Pass + x.MaterialFail + x.TestFail,
             Yield(x.Pass, x.MaterialFail, x.TestFail));
@@ -217,7 +219,7 @@ public sealed class OperatorPerformanceService(RotorMonitorDbContext db, TimePro
             materialized.Sum(x => x.TestFail), materialized.Sum(x => x.Output), 0, 0));
     }
 
-    private sealed record AggregateRow(string OperatorId, int Pass, int MaterialFail, int TestFail,
+    internal sealed record AggregateRow(string OperatorId, int Pass, int MaterialFail, int TestFail,
         int Output, int WorkOrderCount, int MachineCount);
     private sealed record WorkOrderRow(long WorkOrderRefId, string WorkOrder, string Model, int Pass,
         int MaterialFail, int TestFail, int Output);

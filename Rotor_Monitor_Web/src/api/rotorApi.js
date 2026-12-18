@@ -52,6 +52,7 @@ function queryString(values) {
 }
 
 export const rotorApi = {
+  openOrders: (filters, options) => request(`/dashboard/open-orders${queryString(filters)}`, options),
   machineSettings: async options => {
     try {
       const response = await request('/machine-settings', { ...options, cache: 'no-store' }, { rawResponse: true })
@@ -63,14 +64,15 @@ export const rotorApi = {
       throw error
     }
   },
-  saveMachineSettings: (settings, etag) => request('/admin/machine-settings', {
+  saveMachineSettings: (json, etag) => request('/admin/machine-settings', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', ...(etag ? { 'If-Match': etag } : { 'If-None-Match': '*' }) },
-    body: JSON.stringify(settings),
+    body: json,
   }, { noContent: true }),
   systemJobs: (filters, options) => request(`/system/jobs${queryString(filters)}`, options),
   databaseStorage: (filters, options) => request(`/system/database/storage${queryString(filters)}`, options),
   mesDeliveryQueue: (filters, options) => request(`/system/mes-delivery-queue${queryString(filters)}`, options),
+  mesFailureStatus: options => request('/system/mes-delivery-failures/status', options),
   mesDeliveryFailures: (filters, options) => request(`/system/mes-delivery-failures${queryString(filters)}`, options),
   setMesFailureHidden: (resultId, updatedAt, hidden) => request(`/system/mes-delivery-failures/${resultId}/visibility`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ updatedAt, hidden }),
@@ -100,6 +102,7 @@ export const rotorApi = {
   }),
   profilePhoto: (options) => request('/auth/profile-photo',options),
   overview: (days = 1, processType = 'ACTIVE_BALANCE', options, date) => request(`/dashboard/overview${queryString({ days, processType, date })}`, options),
+  rankingHistory: (filters, options) => request(`/operator-performance/ranking-history${queryString(filters)}`, options),
   operatorLeaderboard: (filters, options) => request(`/operator-performance/leaderboard${queryString(filters)}`, options),
   operatorPerformance: (operatorId, filters, options) => request(`/operator-performance/operators/${encodeURIComponent(operatorId)}${queryString(filters)}`, options),
   workOrderOperators: (workOrder, filters, options) => request(`/operator-performance/work-orders/${encodeURIComponent(workOrder)}/operators${queryString(filters)}`, options),
@@ -128,8 +131,16 @@ export const rotorApi = {
   exportMachineResults: (machineId, filters, options) => download(`/machines/${encodeURIComponent(machineId)}/results/export${queryString(filters)}`, options),
   machineProductionHistory: (machineId, filters) => request(`/machines/${encodeURIComponent(machineId)}/production-history${queryString(filters)}`),
   machineActivityTimeline: (machineId, filters, options) => request(`/machines/${encodeURIComponent(machineId)}/activity-timeline${queryString(filters)}`, options),
+  extensionHistory: (scope, options) => request('/admin/work-orders/production-extension' + queryString(scope), options),
+  approveExtension: body => request('/admin/work-orders/production-extension', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }),
   weightDistribution: (workOrder, processType, groupBy, options) => request(`/work-orders/${encodeURIComponent(workOrder)}/weight-distribution${queryString({ processType, groupBy })}`, options),
   workOrderYield: (workOrder, options) => request(`/work-orders/${encodeURIComponent(workOrder)}/yield`, options),
+  exportParts: (filters, options) => request(`/work-orders/results/export-parts${queryString(filters)}`, options),
+  exportWorkOrder: filters => download('/work-orders/results/export', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(filters),
+  }),
   modelProfiles: (filters, options) => request(`/model-profiles${queryString(filters)}`, options),
   modelProfileInventory: (filters, options) => request(`/model-profiles/inventory${queryString(filters)}`, options),
   mesGroupCatalog: (filters, options) => request(`/model-profiles/group-catalog${queryString(filters)}`, options),
@@ -145,6 +156,10 @@ export const rotorApi = {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   }),
   rotorHistory: workOrder => request(`/model-profiles/rotor-history${queryString({workOrder})}`),
+  routeRecovery: (id, options) => request(`/model-profiles/deliveries/${id}/recovery`, options),
+  recoverRoute: (id, station, updatedAt) => request(`/model-profiles/deliveries/${id}/recovery`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ station, updatedAt }),
+  }),
   retryDelivery: id => request(`/model-profiles/deliveries/${id}/retry`, { method: 'POST' }, { noContent: true }),
   deliveryHistory: (id,options) => request(`/model-profiles/deliveries/${id}/history`,options),
   deliveryPlan: (id,options) => request(`/model-profiles/deliveries/${id}/plan`,options),
@@ -240,6 +255,7 @@ export function formatCycleTime(value) {
 
 export function formatOpCycleTime(seconds) {
   if (!Number.isFinite(seconds)) return '—'
+  if (seconds > 0 && seconds < 1) return seconds < 0.001 ? '<0.001 sec' : `${seconds.toFixed(3)} sec`
   if (seconds < 60) return formatCycleTime(seconds)
   const rounded = Math.round(seconds)
   const hours = Math.floor(rounded / 3600)
@@ -249,24 +265,27 @@ export function formatOpCycleTime(seconds) {
 
 export function toLogRow(item) {
   return {
+    extensionNo: item.extensionNo,
     mesStatus: item.mesStatus,
     mesDetail: item.mesDetail,
+    mesLock: item.mesLock,
     mesDeliveryId: item.mesDeliveryId,
     eventId: item.eventId,
     time: formatTime(item.resultAt),
     operation: item.operatorId || '—',
+    partNo: item.partNo?.trim(),
     serial: item.serialNumber,
     work: item.workOrder,
     model: item.model || '—',
-    machine: item.machineId,
-    machineName: item.machineName || item.machineId || '—',
+    machine: item.macAddress ?? item.machineId,
+    machineName: item.machineName || item.macAddress || item.machineId || '—',
     shift: item.shift,
     output: item.result === 'NG' ? 'TEST FAIL' : item.result,
     cycleTime: formatCycleTime(item.cycleTimeSeconds),
     opCycleTime: formatOpCycleTime(item.opCycleActiveSeconds),
     opCycleDescription: item.opCycleTimeSeconds == null ? undefined : item.opCycleActiveSeconds == null
-      ? `${formatOpCycleTime(item.opCycleTimeSeconds)} elapsed · Online time unavailable or no Online time recorded`
-      : `${formatOpCycleTime(item.opCycleTimeSeconds)} elapsed between results`,
+      ? `${formatOpCycleTime(item.opCycleTimeSeconds)} between results · No Online status recorded at receipt`
+      : `${formatOpCycleTime(item.opCycleTimeSeconds)} between results · Online at receipt`,
     end: formatTime(item.resultAt),
   }
 }

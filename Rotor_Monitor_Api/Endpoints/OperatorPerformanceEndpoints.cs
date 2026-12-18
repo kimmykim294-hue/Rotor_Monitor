@@ -7,6 +7,7 @@ public static class OperatorPerformanceEndpoints
     public static RouteGroupBuilder MapOperatorPerformanceEndpoints(this RouteGroupBuilder root)
     {
         var group = root.MapGroup("/operator-performance").WithTags("Operator Performance");
+        group.MapRankingHistory();
         group.MapGet("/leaderboard", GetLeaderboardAsync)
             .WithSummary("Rank operators by latest accepted PASS output");
         group.MapGet("/operators/{operatorId}", GetOperatorAsync)

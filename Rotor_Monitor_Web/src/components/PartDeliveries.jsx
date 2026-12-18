@@ -28,8 +28,15 @@ export function DeliveryHistory({ row, close, retry, retrying, retryError }) {
     </header>
     <div className="delivery-dialog-body">
       <section className="delivery-current" aria-label="Current MES status">
-        <strong>{label(current?.state ?? row.mesStatus)}</strong>
-        {(current?.detail ?? row.mesDetail) && <p>{current?.detail ?? row.mesDetail}</p>}
+        {row.mesLock && current?.state !== 'SENT' ? <>
+          <strong>Waiting for MES unlock &middot; Auto retry enabled</strong>
+          <p>{row.mesDetail}</p>
+          <p>WO locked {time.format(new Date(row.mesLock.lockedAt))} &middot; Lock responses {row.mesLock.retryCount}</p>
+          <p>Last attempt {time.format(new Date(row.mesLock.lastAttemptAt))} &middot; Next retry {time.format(new Date(row.mesLock.nextRetryAt))}</p>
+        </> : <>
+          <strong>{label(current?.state ?? row.mesStatus)}</strong>
+          {(current?.detail ?? row.mesDetail) && <p>{current?.detail ?? row.mesDetail}</p>}
+        </>}
       </section>
       {planResource.error && <p role="alert">Could not load the WO delivery plan: {String(planResource.error)}</p>}
       {planResource.data?.plan && <section className="delivery-plan" aria-label="Work order delivery plan">

@@ -3,6 +3,8 @@ namespace RotorMonitor.Api.Domain;
 public sealed class ProductionResultEvent
 {
     public long Id { get; set; }
+    [System.ComponentModel.DataAnnotations.Schema.Column("extension_no")]
+    public int? ExtensionNo { get; set; }
     public Guid EventId { get; set; }
     public int SchemaVersion { get; set; } = 1;
     public string ProcessType { get; set; } = ProductionProcesses.ActiveBalance;

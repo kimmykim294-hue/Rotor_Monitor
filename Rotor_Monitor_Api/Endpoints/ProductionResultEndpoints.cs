@@ -10,6 +10,28 @@ public static class ProductionResultEndpoints
 {
     public static RouteGroupBuilder MapProductionResultEndpoints(this RouteGroupBuilder group)
     {
+        group.MapPost("/work-orders/production-extension", (ExtensionRequest input,
+            RotorMonitor.Api.Data.RotorMonitorDbContext db, CancellationToken ct) =>
+                ProductionExtensionService.ApproveAsync(input, null, db, ct))
+            .AllowAnonymous().AddEndpointFilter<OptionalBearerEndpointFilter>().RequireRateLimiting("ingestion");
+        group.MapPost("/admin/work-orders/production-extension", async (ExtensionRequest input, HttpContext http,
+            IConfiguration configuration, RotorMonitor.Api.Data.RotorMonitorDbContext db, CancellationToken ct) =>
+        {
+            if (http.User.Identity?.IsAuthenticated == true)
+            {
+                if (!AdminAccess.IsAdmin(http.User)) return Results.Forbid();
+                return await ProductionExtensionService.ApproveAsync(input, UserIdentity.Actor(http.User) ?? "", db, ct);
+            }
+
+            // Shared settings expose employee IDs. Enable ID-only approvals only on trusted installations.
+            if (!configuration.GetValue<bool>("ProductionExtensions:AllowLoginIdOnly"))
+                return Results.Unauthorized();
+            return await ProductionExtensionService.ApproveByLoginIdAsync(input, db, ct);
+        }).AllowAnonymous().AddEndpointFilter<OptionalBearerEndpointFilter>().RequireRateLimiting("ingestion")
+            .WithSummary("Approve a further extension using loginID and macAddress or an admin bearer token");
+        group.MapGet("/admin/work-orders/production-extension", ProductionExtensionService.HistoryAsync)
+            .RequireAuthorization(policy => policy.RequireAssertion(context => AdminAccess.IsAdmin(context.User)));
+
         group.MapPost("/production-results", AcceptResultAsync)
             .AllowAnonymous()
             .AddEndpointFilter<OptionalBearerEndpointFilter>()
@@ -30,10 +52,11 @@ public static class ProductionResultEndpoints
 
     private static async Task<IResult> GetResultsAsync(
         [AsParameters] ResultQueryParameters parameters,
+        HttpRequest request,
         ResultQueryService service,
         CancellationToken cancellationToken)
     {
-        var error = ResultQueryService.Validate(parameters);
+        var error = ResultQueryService.Validate(parameters, request.Query);
         return error is null
             ? Results.Ok(await service.GetAllAsync(parameters, cancellationToken))
             : Results.BadRequest(new { error });

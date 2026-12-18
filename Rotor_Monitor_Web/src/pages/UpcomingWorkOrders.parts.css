@@ -42,7 +42,9 @@
 .upcoming-filters input{width:190px;border:1px solid #dce3ec;border-radius:8px;padding:8px 10px;background:#fff;color:#24344a}
 .upcoming-filters input:focus{border-color:#1769d2;outline:3px solid #1769d218}
 .upcoming-wo-search:has(input:not(:placeholder-shown))~.upcoming-search:last-of-type{display:none}
+
 .upcoming-table tbody tr.work-not-opened-row{background:#fff5f4}
 .upcoming-table tbody tr.work-not-opened-row:hover{background:#ffefed}
 .upcoming-table tbody tr.work-not-opened-row td:first-child{box-shadow:inset 4px 0 0 #df6b5d}
 .upcoming-table tbody tr.work-not-opened-row .prep{background:#ffe1dd;color:#a93d30}
+.readiness-cell .prep.closed,.readiness-cell .prep.unavailable{background:#eef2f5;color:#475569}

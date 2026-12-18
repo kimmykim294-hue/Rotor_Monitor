@@ -24,7 +24,7 @@ public sealed class MesDeliveryWorker(IServiceScopeFactory scopes, IOptions<JobC
                 await monitor.StartedAsync(Job, _instance, token);
                 var now = DateTimeOffset.UtcNow;
                 // Repeat bounded batches until every queue entry due at the hour is drained.
-                var processed = await DrainAsync(now.AddSeconds(-30), true, token);
+                var processed = await DrainAsync(now, true, token);
                 processed += await DrainAsync(HourStart(now), false, token);
                 using var scope = scopes.CreateScope();
                 var recheck = new MesDeliveryRecheckService(
@@ -63,7 +63,7 @@ public sealed class MesDeliveryWorker(IServiceScopeFactory scopes, IOptions<JobC
         return processed;
     }
 
-    private sealed record Candidate(long Id, string Wo, string Process, string State, string? Destination, int Attempts);
+    private sealed record Candidate(long Id, string Wo, string Process, string State, string? Destination, int Attempts, DateTimeOffset UpdatedAt);
 
     private async Task<bool> DeliverNextAsync(DateTimeOffset boundary, CancellationToken token, bool prepareOnly = false)
     {
@@ -74,12 +74,19 @@ public sealed class MesDeliveryWorker(IServiceScopeFactory scopes, IOptions<JobC
         var missingRecommendation = ModelProfileService.MissingRecommendationPrefix + "%";
         var unusableRecommendation = ModelProfileService.UnusableRecommendationPrefix + "%";
         const string legacyMissingGroup = "No usable group remains on this line. Review the Catalog and MES line info.";
+        // First attempts can discover the WO route immediately. Keep the cooldown for verification and retries.
+        var cutoff = prepareOnly ? boundary.AddSeconds(-30) : boundary;
         var candidates = await db.Database.SqlQuery<Candidate>($"""
-            SELECT result_id AS "Id",wo AS "Wo",CASE process WHEN 1 THEN 'ACTIVE_BALANCE' WHEN 2 THEN 'AUTO_INSERT_MAGNET_RUBBER' END AS "Process",mes_delivery_state_name(state) AS "State",destination::text AS "Destination",attempts AS "Attempts" FROM mes_delivery
-            WHERE received_at < {boundary} AND updated_at < {boundary} AND
+            SELECT result_id AS "Id",wo AS "Wo",CASE process WHEN 1 THEN 'ACTIVE_BALANCE' WHEN 2 THEN 'AUTO_INSERT_MAGNET_RUBBER' END AS "Process",mes_delivery_state_name(state) AS "State",destination::text AS "Destination",attempts AS "Attempts",updated_at AS "UpdatedAt" FROM mes_delivery
+            WHERE received_at < {boundary} AND
+                (updated_at < {cutoff}
+                 OR ({prepareOnly} AND attempts=0 AND state IN (mes_delivery_state_code('QUEUED'),mes_delivery_state_code('WAITING_PROFILE')))
+                 OR (NOT {prepareOnly} AND state=mes_delivery_state_code('QUEUED') AND destination IS NOT NULL)) AND
+                NOT EXISTS (SELECT FROM mes_delivery_locks l WHERE l.wo=mes_delivery.wo AND l.process=mes_delivery.process
+                    AND ({prepareOnly} OR l.next_retry_at>now())) AND
                 (next_retry_at IS NULL OR next_retry_at <= now()) AND
                 EXISTS(SELECT 1 FROM production_result_events e WHERE e."Id"=mes_delivery.result_id) AND
-                ((state=mes_delivery_state_code('QUEUED') AND NOT {prepareOnly}) OR
+                ((state=mes_delivery_state_code('QUEUED') AND (NOT {prepareOnly} OR (attempts=0 AND destination IS NULL))) OR
                   (state=mes_delivery_state_code('NEEDS_REVIEW') AND (detail LIKE {missingRecommendation} OR detail LIKE {unusableRecommendation} OR detail={legacyMissingGroup})) OR
                   state IN (mes_delivery_state_code('WAITING_PROFILE'),mes_delivery_state_code('VERIFYING_GROUP'),mes_delivery_state_code('SENT_PENDING_PROFILE'),mes_delivery_state_code('SENDING'),mes_delivery_state_code('GROUP_NOT_FOUND'),mes_delivery_state_code('SEND_FAILED')))
             ORDER BY (state=mes_delivery_state_code('VERIFYING_GROUP')) DESC, received_at,result_id LIMIT 64
@@ -96,16 +103,29 @@ public sealed class MesDeliveryWorker(IServiceScopeFactory scopes, IOptions<JobC
                 if (!locked) continue;
                 try
                 {
-                    var changed = await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    // Candidates may predate another lane's lock response. Re-check under
+                    // the session lock and durably consume this hour before any HTTP call.
+                    var claims = await db.Database.SqlQuery<bool>($"""
+                        WITH claimed AS (
                         UPDATE mes_delivery SET state=mes_delivery_state_code('SENDING'),detail=NULL,attempts=attempts+1,updated_at=now()
-                        WHERE result_id={candidate.Id} AND state=mes_delivery_state_code({candidate.State}) AND updated_at < {boundary} AND
+                        WHERE result_id={candidate.Id} AND state=mes_delivery_state_code({candidate.State}) AND updated_at={candidate.UpdatedAt} AND attempts={candidate.Attempts} AND
+                            NOT EXISTS (SELECT FROM mes_delivery_locks l WHERE l.wo=mes_delivery.wo AND l.process=mes_delivery.process
+                                AND ({prepareOnly} OR l.next_retry_at>now())) AND
                             (next_retry_at IS NULL OR next_retry_at <= now()) AND
                             EXISTS(SELECT 1 FROM production_result_events e WHERE e."Id"=mes_delivery.result_id) AND
-                            ((state=mes_delivery_state_code('QUEUED') AND NOT {prepareOnly}) OR
+                            ((state=mes_delivery_state_code('QUEUED') AND (NOT {prepareOnly} OR (attempts=0 AND destination IS NULL))) OR
                               (state=mes_delivery_state_code('NEEDS_REVIEW') AND (detail LIKE {missingRecommendation} OR detail LIKE {unusableRecommendation} OR detail={legacyMissingGroup})) OR
                               state IN (mes_delivery_state_code('WAITING_PROFILE'),mes_delivery_state_code('VERIFYING_GROUP'),mes_delivery_state_code('SENT_PENDING_PROFILE'),mes_delivery_state_code('SENDING'),mes_delivery_state_code('GROUP_NOT_FOUND'),mes_delivery_state_code('SEND_FAILED')))
-                        """, token);
-                    if (changed == 0) continue;
+                        RETURNING wo,process,result_id
+                        ), reserved AS (
+                            UPDATE mes_delivery_locks l SET probe_result_id=c.result_id,
+                                next_retry_at=mes_next_hour(now()),last_attempt_at=now()
+                            FROM claimed c WHERE c.wo=l.wo AND c.process=l.process
+                            RETURNING 1
+                        )
+                        SELECT EXISTS(SELECT FROM reserved) AS "Value" FROM claimed
+                        """).ToArrayAsync(token);
+                    if (claims.Length == 0) continue;
                     WorkOrderDeliveryPlanService.Outcome outcome;
                     try
                     {
@@ -117,7 +137,7 @@ public sealed class MesDeliveryWorker(IServiceScopeFactory scopes, IOptions<JobC
                             await profiles.DiscoverDestinationAsync(candidate.Id, token, station.Group);
                             outcome = new("SENT", "Legacy accepted trial confirmed in MES history.", candidate.Destination);
                         }
-                        else outcome = await new WorkOrderDeliveryPlanService(db, profiles).ProcessAsync(candidate.Id, prepareOnly, token);
+                        else outcome = await new WorkOrderDeliveryPlanService(db, profiles).ProcessAsync(candidate.Id, prepareOnly, token, unlockProbe: claims.Single());
                     }
                     catch (ModelProfileException ex)
                     {
@@ -155,11 +175,12 @@ public sealed class MesDeliveryWorker(IServiceScopeFactory scopes, IOptions<JobC
                         };
                         outcome = new("UNVERIFIED", $"Delivery interrupted: {reason}. Check MES history before retrying. Result ID {candidate.Id}.");
                     }
+                    if (outcome.Persisted) return true;
                     // Verification/group discovery is a state machine, not a failure retry:
                     // it must advance to the next candidate immediately. Backoff is reserved
                     // for unavailable authentication/MES and interrupted sends.
                     var retry = outcome.State is "SENT" or "QUEUED" or "VERIFYING_GROUP" or "GROUP_NOT_FOUND" or
-                        "SENT_PENDING_PROFILE" or "NEEDS_REVIEW" or "WO_FULL" or "EXCLUDED_NG"
+                        "SENT_PENDING_PROFILE" or "NEEDS_REVIEW" or "WO_FULL" or "EXCLUDED_NG" or "MES_FULL" or "MES_CLOSED"
                         ? (DateTimeOffset?)null :
                         DateTimeOffset.UtcNow.AddSeconds(Math.Min(options.Value.MesRetryMaximumMinutes * 60,
                             options.Value.MesRetryBaseSeconds * Math.Pow(2, Math.Min(candidate.Attempts, 10)) + Random.Shared.Next(0, 15)));

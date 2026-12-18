@@ -5,152 +5,103 @@ import { useApiResource } from '../hooks/useApiResource.js'
 import { navigate } from '../useRoute.js'
 import './MachineSettings.css'
 
-const accountFields = [
-  ['username', 'Username'], ['password', 'Password'], ['empid', 'Employee ID'],
-  ['CLOSEPassword', 'CLOSE password'], ['NGPassword', 'NG password'],
-]
-const permissionFields = [['Role_PERMISSION', 'Role permissions'], ['Admin_PERMISSION', 'Admin permissions']]
-const apiGroups = [
-  ['AUTH_API', 'Authentication', ['login', 'mes-login']],
-  ['WORKORDER_YIELD_API', 'Work Order Yield', [
-    're-sync-workorder', 'get-sn-info', 'workorder-detail', 'get-mo-pass-yield', 'get-test-data', 'get-clob-test-data',
-  ]],
-  ['MES_ROUTING_API', 'MES Routing', ['line-info', 'routing-check', 'routing-update', 'no-route', 'trace-sn']],
-  ['RESULT_MONITORING_API', 'Result Monitoring', ['production-results', 'heartbeat']],
-]
-
-function newSettings() {
-  return {
-    ...Object.fromEntries(accountFields.map(([key]) => [key, ''])),
-    ...Object.fromEntries(permissionFields.map(([key]) => [key, []])),
-    ...Object.fromEntries(apiGroups.map(([key, , routes]) => [
-      key, { BaseURL: '', Endpoints: Object.fromEntries(routes.map(route => [route, ''])) },
-    ])),
+function SettingsValue({ value }) {
+  if (Array.isArray(value)) {
+    if (!value.length) return '[]'
+    return <ol className="settings-list">{value.map((item, index) =>
+      <li key={index}><SettingsValue value={item}/></li>)}</ol>
   }
+  if (value === null || typeof value !== 'object') return value === '' ? '""' : String(value)
+  const entries = Object.entries(value)
+  if (!entries.length) return '{}'
+  return <dl className="settings-data">{entries.map(([key, item]) =>
+    <div key={key}>
+      <dt>{key}</dt>
+      <dd>{/password|secret|token|api[_-]?key/i.test(key) ? '••••••••' : <SettingsValue value={item}/>}</dd>
+    </div>)}</dl>
 }
 
 function SettingsEditor({ initial }) {
-  const [etag, setEtag] = useState(initial.etag)
-  const [settings, setSettings] = useState(() => initial.settings ?? newSettings())
-  const [ids, setIds] = useState(() => Object.fromEntries(permissionFields.map(([key]) =>
-    [key, (initial.settings?.[key] ?? []).join('\n')])))
-  const [dirty, setDirty] = useState(!initial.etag)
+  const [version, setVersion] = useState(initial)
+  const [draft, setDraft] = useState(null)
   const [busy, setBusy] = useState(false)
   const [needsReload, setNeedsReload] = useState(false)
   const [message, setMessage] = useState(null)
-  const [reveal, setReveal] = useState(false)
-  const [activeApi, setActiveApi] = useState(apiGroups[0][0])
+  const editing = draft !== null
+  const original = JSON.stringify(version.settings ?? {}, null, 2)
+  const dirty = editing && draft !== original
 
-  function changeSettings(update) {
-    setSettings(update)
-    setDirty(true)
-    if (!needsReload) setMessage(null)
-  }
-
-  function applyVersion(version) {
-    setSettings(version.settings ?? newSettings())
-    setIds(Object.fromEntries(permissionFields.map(([key]) => [key, (version.settings?.[key] ?? []).join('\n')])))
-    setEtag(version.etag)
-    setDirty(!version.etag)
-    setNeedsReload(false)
-  }
-
-  async function reload() {
-    setBusy(true)
-    setMessage(null)
-    try {
-      applyVersion(await rotorApi.machineSettings())
-    } catch (error) {
-      setMessage({ error: true, text: error.message })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function save(event) {
-    event.preventDefault()
-    if (busy || needsReload || !dirty) return
+  async function reload(save = false) {
+    if (busy) return
+    if (!save && dirty && !window.confirm('Discard edits and load the latest settings?')) return
     setBusy(true)
     setMessage(null)
     let saved = false
     try {
-      const permissions = Object.fromEntries(permissionFields.map(([key]) =>
-        [key, ids[key].split(/\r?\n/).map(id => id.trim()).filter(Boolean)]))
-      await rotorApi.saveMachineSettings({ ...settings, ...permissions }, etag)
-      saved = true
-      applyVersion(await rotorApi.machineSettings())
-      setMessage({ text: 'Settings published.' })
+      if (save) {
+        // Preserve duplicate keys for server-side validation.
+        await rotorApi.saveMachineSettings(draft, version.etag)
+        saved = true
+      }
+      setVersion(await rotorApi.machineSettings())
+      setDraft(null)
+      setNeedsReload(false)
+      if (saved) setMessage({ text: 'Settings saved.' })
     } catch (error) {
       if (saved || error.status === 412) setNeedsReload(true)
       setMessage({ error: true, text: saved
-        ? 'Settings were published. Reload to get the latest version.'
+        ? 'Settings were saved. Reload to get the latest version.'
         : error.status === 412
-          ? 'Another version was published. Your edits are still here. Reload the latest version before editing again.'
+          ? 'Another version was published. Copy your edits before reloading.'
           : error.message })
     } finally {
       setBusy(false)
     }
   }
 
-  const selected = settings[activeApi]
-  return <form className="machine-settings-form" onSubmit={save} noValidate aria-busy={busy}>
-    <fieldset disabled={busy} className="machine-settings-section">
-      <legend>Account and permissions</legend>
-      <div className="machine-settings-fields">
-        {accountFields.map(([key, title]) => <label key={key}>{title}
-          <input type={key.toLowerCase().includes('password') && !reveal ? 'password' : 'text'}
-            autoComplete="off" value={settings[key]} onChange={event => {
-              const value = event.target.value
-              changeSettings(current => ({ ...current, [key]: value }))
-            }}/>
-        </label>)}
-      </div>
-      <label className="machine-settings-reveal"><input type="checkbox" checked={reveal}
-        onChange={event => setReveal(event.target.checked)}/> Show password fields</label>
-      <div className="machine-settings-fields">
-        {permissionFields.map(([key, title]) => <label key={key}>{title}
-          <textarea rows={3} value={ids[key]} placeholder="One employee ID per line"
-            onChange={event => {
-              setIds({ ...ids, [key]: event.target.value })
-              setDirty(true)
-              if (!needsReload) setMessage(null)
-            }}/>
-        </label>)}
-      </div>
-    </fieldset>
-    <fieldset disabled={busy} className="machine-settings-section">
-      <legend>API connections</legend>
-      <div className="machine-settings-groups" role="group" aria-label="API connection">
-        {apiGroups.map(([key, title]) => <button type="button" key={key} aria-pressed={key === activeApi}
-          onClick={() => setActiveApi(key)}>{title}</button>)}
-      </div>
-      <label className="machine-settings-base">Base URL
-        <input type="url" value={selected.BaseURL} placeholder="https://service.example/"
-          onChange={event => {
-            const value = event.target.value
-            changeSettings(current => ({ ...current, [activeApi]: { ...current[activeApi], BaseURL: value } }))
-          }}/>
-      </label>
-      <div className="machine-settings-fields">
-        {Object.entries(selected.Endpoints).map(([key, path]) => <label key={key}>{key}
-          <input value={path} onChange={event => {
-            const value = event.target.value
-            changeSettings(current => ({ ...current, [activeApi]: {
-              ...current[activeApi], Endpoints: { ...current[activeApi].Endpoints, [key]: value },
-            } }))
-          }}/>
-        </label>)}
-      </div>
-    </fieldset>
-    <footer className="machine-settings-actions">
-      <div>
-        <strong>{etag ? `Version ${etag.replaceAll('"', '')}` : 'Not yet published'}</strong>
-        {message && <p role={message.error ? 'alert' : 'status'} className={message.error ? 'is-error' : ''}>{message.text}</p>}
-      </div>
-      <button type="button" disabled={busy} onClick={reload}>{dirty ? 'Discard edits and reload' : 'Reload'}</button>
-      <button type="submit" disabled={busy || needsReload || !dirty}>{busy ? 'Working…' : 'Publish settings'}</button>
-    </footer>
-  </form>
+  function save() {
+    if (!dirty || busy || needsReload) return
+    try {
+      const value = JSON.parse(draft)
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error('Settings must be a JSON object enclosed in { }.')
+      }
+    } catch (error) {
+      setMessage({ error: true, text: error.message })
+      return
+    }
+    return reload(true)
+  }
+
+  return <section className="machine-settings-panel" aria-busy={busy}>
+    <div className="machine-settings-actions">
+      <strong>{version.etag ? `Version ${version.etag.replaceAll('"', '')}` : 'Not yet published'}</strong>
+      {(!editing || needsReload) && <button disabled={busy} onClick={() => reload()}>Reload</button>}
+      {editing ? <>
+        <button disabled={busy} onClick={() => {
+          setDraft(null)
+          if (!needsReload) setMessage(null)
+        }}>Cancel</button>
+        <button className="primary" disabled={busy || needsReload || !dirty} onClick={save}>
+          {busy ? 'Working…' : 'Save'}
+        </button>
+      </> : <button className="primary" disabled={busy || needsReload} onClick={() => {
+        setMessage(null)
+        setDraft(original)
+      }}>Edit</button>}
+    </div>
+    {message && <p role={message.error ? 'alert' : 'status'}>{message.text}</p>}
+    {editing ? <label className="settings-editor">
+      Settings JSON · Passwords are visible. Saving updates all machines.
+      <textarea autoFocus spellCheck={false} autoComplete="off" autoCapitalize="off"
+        value={draft} readOnly={busy || needsReload} onChange={event => {
+          setDraft(event.target.value)
+          setMessage(null)
+        }}/>
+    </label> : version.settings === null
+      ? <p>No settings published. Choose Edit to paste the first JSON configuration.</p>
+      : <SettingsValue value={version.settings}/>}
+  </section>
 }
 
 function SettingsContent() {

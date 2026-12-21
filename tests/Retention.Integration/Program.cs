@@ -1,3 +1,10 @@
+using RotorMonitor.Api.Infrastructure.Services;
+using RotorMonitor.Api.MES.Services;
+using RotorMonitor.Api.Monitoring.Services;
+using RotorMonitor.Api.Planning.Services;
+using RotorMonitor.Api.Production.Services;
+using Microsoft.Extensions.DependencyInjection;
+using RotorMonitor.Api.Extensions;
 using System.Data.Common;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
@@ -14,7 +21,13 @@ using RotorMonitor.Api.Data;
 using RotorMonitor.Api.Contracts;
 using RotorMonitor.Api.Domain;
 using RotorMonitor.Api.Options;
-using RotorMonitor.Api.Services;
+
+
+if (args is ["--outage-soak-72h"])
+{
+    await MesOutageSoak.RunAsync();
+    return;
+}
 
 if (args.Contains("--check-ranking"))
 {
@@ -87,7 +100,7 @@ var settings = new NpgsqlConnectionStringBuilder(connection);
 if (settings.Host is not ("localhost" or "127.0.0.1")) throw new Exception("Integration writes are restricted to localhost.");
 var dashboardLoad = args.Contains("--benchmark-daily-overview");
 var extensionDemo = args is ["--extension-demo"];
-var isolatedRetention = args.Contains("--check-planning-flags") || args.Contains("--check-open-orders") || extensionDemo || dashboardLoad || args.Contains("--check-retention-isolated");
+var isolatedRetention = args.Contains("--check-startup") || args.Contains("--check-planning-flags") || args.Contains("--check-open-orders") || extensionDemo || dashboardLoad || args.Contains("--check-retention-isolated");
 if (isolatedRetention)
 {
     settings.Database = "retention_audit_" + Guid.NewGuid().ToString("N");
@@ -114,6 +127,55 @@ ProductionResultService Ingestion(RotorMonitorDbContext context) => new(context,
     new PerformanceMetrics(),NullLogger<ProductionResultService>.Instance);
 PlanningPreparationService Planning(RotorMonitorDbContext context) => new(context,null!,clock,
     Options.Create(new PlanningOptions()),NullLogger<PlanningPreparationService>.Instance);
+if (args.Contains("--check-startup"))
+{
+    var config = new ConfigurationBuilder().AddConfiguration(configuration).AddInMemoryCollection(
+        new Dictionary<string,string?> {
+            ["ConnectionStrings:RotorMonitor"] = connection,
+            ["Performance:WarmOverviewOnStartup"] = "false",
+            ["DataProtection:KeyRingPath"] = Path.Combine(AppContext.BaseDirectory, "test-keyring")
+        }).Build();
+    var services = new ServiceCollection();
+    services.AddLogging();
+    services.AddSingleton<IConfiguration>(config);
+    services.AddRotorMonitorApi(config);
+    await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+    var startup = provider.GetRequiredService<StartupReadiness>();
+    await startup.StartAsync(default);
+    try
+    {
+        await Task.Delay(1200);
+        if (startup.Ready.IsCompleted) throw new Exception("Startup admitted traffic before schema migration.");
+        await using var ctx = Context();
+        await ctx.Database.MigrateAsync();
+        await startup.Ready.WaitAsync(TimeSpan.FromSeconds(45));
+        await using var scope = provider.CreateAsyncScope();
+        var request = scope.ServiceProvider.GetRequiredService<RotorMonitorDbContext>();
+        var health = await MesDeliveryHealth.ReadAsync(request, clock.GetUtcNow(), default);
+        if (health.WaitingUnlock != 0) throw new Exception("Unexpected holds");
+        await provider.GetRequiredService<SystemJobMonitor>().StartedAsync("startup-test","test",default);
+        using var audit = ActivatorUtilities.CreateInstance<MesYieldAuditWorker>(provider);
+        await audit.StartAsync(default);
+        for (var n=0; n<100; n++)
+        {
+            if (await ctx.Database.SqlQueryRaw<bool>("""
+                SELECT EXISTS(SELECT FROM system_job_status WHERE job_name='mes-yield-audit' AND status='HEALTHY') AS "Value"
+                """).SingleAsync()) break;
+            if (n == 99) throw new Exception("Audit did not complete.");
+            await Task.Delay(100);
+        }
+        await audit.StopAsync(default);
+        Console.WriteLine("PASS: idle yield audit completed.");
+        var metrics = JsonSerializer.SerializeToElement(provider.GetRequiredService<PerformanceMetrics>().Snapshot())
+            .GetProperty("database").GetProperty("connections");
+        foreach (var pool in new[] { "requests", "workers" })
+            if (metrics.GetProperty(pool).GetProperty("opened").GetInt64() == 0)
+                throw new Exception("No opens in " + pool);
+        Console.WriteLine("PASS: readiness held until migration, separate worker and request pools, empty queue health.");
+    }
+    finally { await startup.StopAsync(default); }
+    return;
+}
 if (args.Contains("--check-planning-flags"))
 {
     await using var ctx = Context();
@@ -122,6 +184,22 @@ if (args.Contains("--check-planning-flags"))
     var opts = Options.Create(new PlanningOptions());
     var api = new PlanningApiClient(fake.CreateClient("Planning"),opts,NullLogger<PlanningApiClient>.Instance);
     var prep = new PlanningPreparationService(ctx,fake,clock,opts,NullLogger<PlanningPreparationService>.Instance);
+    var store = new MesSessionStore(ctx, fake, new EphemeralDataProtectionProvider(), clock);
+    var sync = new PlanningSyncService(ctx, api, prep, store, clock, NullLogger<PlanningSyncService>.Instance);
+    await ctx.Database.ExecuteSqlRawAsync("""
+        INSERT INTO planning_sync_runs(sync_type,slot_key,from_date,to_date,status,started_at,heartbeat_at)
+        VALUES ('FULL','dead',now(),now()+interval '1 day','RUNNING',now()-interval '1 hour',NULL),
+               ('FULL','live',now(),now()+interval '1 day','RUNNING',now()-interval '1 hour',now());
+        """);
+    foreach (var slot in new[] { "dead","live" })
+        await sync.RunAsync("FULL", slot, clock.GetUtcNow(), clock.GetUtcNow().AddDays(1), default);
+    var recovered = await ctx.Database.SqlQueryRaw<int>("""
+        SELECT count(*)::integer AS "Value" FROM planning_sync_runs WHERE
+        (slot_key='dead' AND status='AUTH_REQUIRED' AND owner_id IS NOT NULL)
+        OR (slot_key='live' AND status='RUNNING' AND owner_id IS NULL)
+        """).SingleAsync();
+    if (recovered != 2) throw new Exception("Planning recovery stole a live slot or missed an expired one.");
+    Console.WriteLine("PASS: interrupted planning slot recovered, live owner protected, login policy unchanged.");
     var session = new StoredMesSession(null!,default,"test");
     var now = clock.GetUtcNow();
     async Task Expect(string state, int calls)
@@ -145,13 +223,21 @@ if (args.Contains("--check-planning-flags"))
     await prep.UpsertAndPrepareAsync(active,session,default);
     await prep.UpsertAndPrepareAsync(active,session,default);
     await Expect("READY",2);
+    fake.Flag = "\u66AB\u505C\u4E2D--Pause";
+    var pause = (await api.GetByWorkOrderAsync("WO1","test",default)).Single();
+    if (pause.Flag != ScheduleFlag.Paused) throw new Exception("Pause not recognized.");
+    await prep.UpsertAndPrepareAsync(pause,session,default);
+    await prep.UpsertAndPrepareAsync(pause,session,default);
+    await Expect("PAUSED",3);
+    await prep.UpsertAndPrepareAsync(active,session,default);
+    await Expect("READY",4);
     fake.Flag = "Close";
     await prep.UpsertAndPrepareAsync((await api.GetByWorkOrderAsync("WO1","test",default)).Single(),session,default);
-    await Expect("CLOSED",3);
+    await Expect("CLOSED",5);
     fake.Flag = null;
     await prep.DiscoverAsync((await api.GetSchedulesAsync(now,now.AddDays(1),"test",default)).Single(),default);
     await prep.PrepareAsync(await ctx.PlanningSchedules.Select(x=>x.Id).SingleAsync(),session,default);
-    await Expect("READY",4);
+    await Expect("READY",6);
     ctx.ChangeTracker.Clear();
     var fallback = await ctx.PlanningSchedules.SingleAsync();
     fallback.SourceType = "MACHINE_FALLBACK";
@@ -167,7 +253,7 @@ if (args.Contains("--check-planning-flags"))
     await prep.UpsertAndPrepareAsync(active,session,default);
     var refreshed = await ctx.PlanningSchedules.AsNoTracking().SingleAsync();
     if (refreshed.Flag != ScheduleFlag.InProduction || refreshed.SourceType != "MACHINE_FALLBACK" ||
-        fake.Details != 4 || !await ctx.PlanningScheduleReceipts.AnyAsync())
+        fake.Details != 6 || !await ctx.PlanningScheduleReceipts.AnyAsync())
         throw new Exception("Consumed WO must refresh its flag without reactivating Planning.");
 
     Console.WriteLine("PASS: schedule flags, manual search, worker gating, transitions and detail call counts.");
@@ -190,7 +276,7 @@ if (args.Contains("--check-open-orders"))
                 Machine=new Machine { MachineId=$"MC-{n}", MachineName=$"Machine {n}", ProcessType=process,
                     IsActive=n!=0, // MC-0 reports live production despite the inactive master flag.
                     FirstSeenAt=instant, LastSeenAt=instant, CreatedAt=instant, UpdatedAt=instant },
-                Status="RUN", LastHeartbeatAt=n==7?instant.AddHours(-1):instant,
+                Status=n switch { 1=>"STANDBY", 2=>"CALCULATE", 3=>"MAINTENANCE", 4=>"ERROR", _=>"RUN" }, LastHeartbeatAt=n==7?instant.AddHours(-1):instant,
                 LastProductionSentAt=instant.AddMinutes(n==6?-40:-n), UpdatedAt=instant });
     }
     foreach (var state in ctx.MachineStates.Local.ToArray())
@@ -217,6 +303,19 @@ if (args.Contains("--check-open-orders"))
         preview.GetProperty("openWorkOrderCount").GetInt32()!=25) throw new Exception("Preview scope failed");
     async Task<JsonElement> List(string filter,string? term=null,int page=1,string? job=null) =>
         Json(await dashboardTest.GetOpenOrdersAsync(process,filter,term,page,job,default));
+    var runningRows = (await List("running")).GetProperty("items");
+    if (!runningRows.EnumerateArray().Select(x=>x.GetProperty("workOrder").GetString())
+            .SequenceEqual(Enumerable.Range(0,6).Select(n=>$"JOB-{n}")) ||
+        !preview.GetProperty("runningWorkOrders").EnumerateArray().Select(x=>x.GetProperty("workOrder").GetString())
+            .SequenceEqual(runningRows.EnumerateArray().Take(5).Select(x=>x.GetProperty("workOrder").GetString())) ||
+        (await List("all",job:"JOB-4")).GetProperty("machines")[0].GetProperty("status").GetString()!="ERROR")
+        throw new Exception("Recent production must survive machine status changes and preserve actual status.");
+    await ctx.MachineStates.Where(m=>m.Machine.MachineId=="MC-4").ExecuteUpdateAsync(q=>q.SetProperty(m=>m.Status,"OFFLINE"));
+    if ((await List("offline","MC-4")).GetProperty("offline").GetInt32()!=1)
+        throw new Exception("Offline machine counted as active despite explicit offline heartbeat.");
+    await ctx.MachineStates.Where(m=>m.Machine.MachineId=="MC-4")
+        .ExecuteUpdateAsync(q=>q.SetProperty(m=>m.Status,"ERROR"));
+    Console.WriteLine("PASS: recent online production across all six statuses, detail and top five.");
     var firstRows = (await List("all")).GetProperty("items");
     var offlineRow = (await List("offline")).GetProperty("items")[0];
     if (firstRows[0].GetProperty("workOrder").GetString() != "JOB-0" ||
@@ -234,6 +333,7 @@ if (args.Contains("--check-open-orders"))
         (await List("all",job:"JOB-0")).GetProperty("machines").GetArrayLength()!=1 ||
         !(await List("all",job:"JOB-25")).GetProperty("closed").GetBoolean()) throw new Exception("Open WO query failed");
     Console.WriteLine("PASS: preview, heartbeat, pagination, status, search, machine detail and closed WO.");
+    await OpenOrderClosureCheck.RunAsync(ctx,Service(ctx),process);
     return;
 }
 if (extensionDemo)
@@ -278,7 +378,10 @@ if (args.Contains("--check-angle-trends"))
 }
 if (args.Contains("--check-mes-flow"))
 {
-    await MesFlowCheck.RunAsync(settings, Ingestion);
+    if (args.Contains("--crash-sender"))
+        await MesFlowCheck.RunSenderAsync(settings);
+    else
+        await MesFlowCheck.RunAsync(settings, Ingestion);
     return;
 }
 await using var db = Context();
@@ -664,6 +767,21 @@ try
         """);
     Check(!(await Service(db).ArchiveDetailsBatchAsync(summary.Id,default)).Progress,
         "Pending Material Fail blocks retention");
+    await using (var testMode = await db.Database.BeginTransactionAsync())
+    {
+        async Task<DateTimeOffset?> Start() => await db.Database.SqlQuery<DateTimeOffset?>($"""
+            SELECT mes_retention_start({wo.Id},1::smallint,{old}) AS "Value"
+            """).SingleAsync();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE mes_delivery SET state=10,test_excluded=true WHERE result_id={ids[1]}
+            """);
+        Check(await Start()==old.AddTicks(-(old.Ticks % 10)), "Test exclusions permit retention from completion");
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE mes_delivery SET state=6 WHERE result_id={ids[0]}
+            """);
+        Check(await Start()==null, "Real delivery failure still blocks mixed test orders");
+        await testMode.RollbackAsync();
+    }
     await db.Database.ExecuteSqlInterpolatedAsync($"""
         UPDATE mes_delivery SET state=mes_delivery_state_code('SENT'),updated_at={now} WHERE result_id={ids[1]}
         """);

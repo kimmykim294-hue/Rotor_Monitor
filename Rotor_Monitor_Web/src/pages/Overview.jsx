@@ -1,3 +1,4 @@
+import WorkOrderLink from '../components/WorkOrderLink.jsx'
 import RunningPart from './RunningPart.jsx'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import './OverviewPeriod.css'
@@ -83,7 +84,7 @@ function OutputByMachineChart({ machines, openMachine, days, periodLabel }) {
 
 const OpenOrders = lazy(()=>import('./OpenOrders.jsx'))
 
-function RunningWorkOrdersChart({items=[],windowMinutes=30,processType,total,running}){
+function RunningWorkOrdersChart({canCloseOrders,items=[],windowMinutes=30,processType,total,running}){
  const dialog=useRef(null)
  const [view,setView]=useState(null)
  function show(workOrder=null){
@@ -99,13 +100,13 @@ function RunningWorkOrdersChart({items=[],windowMinutes=30,processType,total,run
    </div></div>
    <dialog className="open-orders" ref={dialog} aria-label="Open Work Orders" onClose={()=>setView(null)}>
      {view && <Suspense fallback={<button onClick={()=>dialog.current.close()}>กำลังโหลด… ×</button>}>
-       <OpenOrders processType={processType} minutes={windowMinutes} initialOrder={view.workOrder} onClose={()=>dialog.current.close()}/>
+       <OpenOrders canCloseOrders={canCloseOrders} processType={processType} minutes={windowMinutes} initialOrder={view.workOrder} onClose={()=>dialog.current.close()}/>
      </Suspense>}
    </dialog>
    {items.length===0?<div className="work-order-empty">No machines running open orders.</div>:
     <div className="running-orders" role="region" aria-label="Running work order list">
      {items.map(item=><div className="wo-row" key={item.workOrder}><button type="button" className="wo-identity" onClick={()=>navigate(`/wo-yield?workOrder=${encodeURIComponent(item.workOrder)}`)}>
-       <strong>{item.workOrder}</strong><small>{item.model||'Model not supplied'}</small></button>
+       <strong><WorkOrderLink value={item.workOrder}/></strong><small>{item.model||'Model not supplied'}</small></button>
        <span className="wo-totals">
          <span>WO target <strong>{item.targetQty>0?item.targetQty.toLocaleString():'—'}</strong></span>
        </span>
@@ -137,7 +138,7 @@ export function LatestMachineStatus({openMachine,openAllMachines,days=1,processT
  return <MachineDurationPanel data={data} loading={loading} error={resource.key===key?resource.error:''} days={days} view={view} page={page} onView={value=>{setView(value);setPage(0)}} onPage={setPage} openMachine={openMachine} openAllMachines={openAllMachines}/>
 }
 
-function Overview({system,systemKey,machines,overview,live=false,outputSeries,recentResults,loading,error,openMachine,openRecord,days=1,onDaysChange,selectedDate,onDateChange}){
+function Overview({canCloseOrders,system,systemKey,machines,overview,live=false,outputSeries,recentResults,loading,error,openMachine,openRecord,days=1,onDaysChange,selectedDate,onDateChange}){
  const statusSummary=overview?.machineStatus
  const running=statusSummary?.online??machines.filter(m=>m.status==='Online').length
  const offline=statusSummary?.offline??machines.filter(m=>m.status==='Offline').length
@@ -185,7 +186,7 @@ function Overview({system,systemKey,machines,overview,live=false,outputSeries,re
    {overview?.productionIssues?.length>0&&<section className="production-issues" aria-label="Production issues" aria-live="polite">
      <div className="production-issues-head"><Icon name="bell"/><div><strong>Production needs attention</strong><span>WO full / closed or production line locked · incidents remain until verified or resolved</span></div><button onClick={()=>navigate(`/${systemKey}/issues`)}>View all issues</button><b>{overview.productionIssueCount ?? overview.productionIssues.length} active</b></div>
      <div className="production-issues-list">{overview.productionIssues.map(issue=><button key={`${issue.machineId}:${issue.workOrder}`} onClick={()=>issue.lastEventId?openRecord(issue.lastEventId):openMachine(issue.machineId)}>
-       <strong>{issue.machineId}</strong><span>WO {issue.workOrder}<br/>{summarizeAlarmReason(issue.lastFailureMessage||issue.lastFailureCode||issue.category.replaceAll('_',' '))}</span><small>{issue.status} · {issue.occurrenceCount} occurrence{issue.occurrenceCount===1?'':'s'} · {new Date(issue.lastSeenAt).toLocaleTimeString()}</small><Icon name="chev" size={15}/>
+       <strong>{issue.machineId}</strong><span>WO <WorkOrderLink value={issue.workOrder}/><br/>{summarizeAlarmReason(issue.lastFailureMessage||issue.lastFailureCode||issue.category.replaceAll('_',' '))}</span><small>{issue.status} · {issue.occurrenceCount} occurrence{issue.occurrenceCount===1?'':'s'} · {new Date(issue.lastSeenAt).toLocaleTimeString()}</small><Icon name="chev" size={15}/>
      </button>)}</div>
    </section>}
    <section className="floor-kpis" aria-label="Production summary">
@@ -195,7 +196,7 @@ function Overview({system,systemKey,machines,overview,live=false,outputSeries,re
      <article><span>Average cycle time</span><strong>{averageCycle==null?'—':Number(averageCycle).toFixed(1)}{averageCycle!=null&&<small>sec</small>}</strong><p>Valid PASS, Material Fail &amp; TEST FAIL attempts · {periodLabel}</p></article>
    </section>
    {attention.length>0&&<div className="floor-alert"><Icon name="bell"/><strong>Requires attention</strong><span>{attention.map(machine=>`${machine.name} — ${machine.status}`).join(' / ')}</span></div>}
-   <section className="visual-dashboard"><ProductionChart data={outputSeries} bucket={overview.period.bucket}/><FleetStatusChart machines={machines} summary={statusSummary} live={live}/>{!selectedDate && <LatestMachineStatus key={`${systemKey}:${days}`} days={days} processType={system.processType} openMachine={openMachine} openAllMachines={()=>navigate(`/${systemKey}/machines`)} live={live}/>}{<OutputByMachineChart machines={overview?.topOutputMachines??[]} openMachine={openMachine} days={days} periodLabel={periodLabel}/>}{!selectedDate && <RunningWorkOrdersChart key={system.processType} processType={system.processType} total={overview.openWorkOrderCount} running={overview.runningWorkOrderCount} items={overview?.runningWorkOrders} windowMinutes={overview?.runningWorkOrderWindowMinutes}/>}<OperatorRanking key={selectedDate || "rolling"} processType={system.processType} selectedPeriod={selectedDate ? overview.period : null} periodLabel={periodLabel} partialHistory={overview.period.hasArchivedProduction}/></section>
+   <section className="visual-dashboard"><ProductionChart data={outputSeries} bucket={overview.period.bucket}/><FleetStatusChart machines={machines} summary={statusSummary} live={live}/>{!selectedDate && <LatestMachineStatus key={`${systemKey}:${days}`} days={days} processType={system.processType} openMachine={openMachine} openAllMachines={()=>navigate(`/${systemKey}/machines`)} live={live}/>}{<OutputByMachineChart machines={overview?.topOutputMachines??[]} openMachine={openMachine} days={days} periodLabel={periodLabel}/>}{!selectedDate && <RunningWorkOrdersChart canCloseOrders={canCloseOrders} key={system.processType} processType={system.processType} total={overview.openWorkOrderCount} running={overview.runningWorkOrderCount} items={overview?.runningWorkOrders} windowMinutes={overview?.runningWorkOrderWindowMinutes}/>}<OperatorRanking key={selectedDate || "rolling"} processType={system.processType} selectedPeriod={selectedDate ? overview.period : null} periodLabel={periodLabel} partialHistory={overview.period.hasArchivedProduction}/></section>
    <RecentLogs rows={recentRows} onOpenRecord={openRecord}/>
  </div>
 }

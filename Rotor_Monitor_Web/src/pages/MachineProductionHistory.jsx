@@ -1,3 +1,4 @@
+import WorkOrderLink from '../components/WorkOrderLink.jsx'
 import { usePageState } from '../hooks/usePageState.js'
 import { PageTitle } from '../components/Dashboard.jsx'
 import { rotorApi } from '../api/rotorApi.js'
@@ -52,11 +53,12 @@ export default function MachineProductionHistory({ machineId, system, goBack }) 
       {!!items.length && <div className="machine-timeline">{items.map(item => {
         const text = eventText[item.eventType] || { title: item.eventType, detail: () => item.workOrder || '' }
         const detail = text.detail(item)
+        const showValue = value => text.label === 'WO' ? <WorkOrderLink value={value}/> : value
         const operatorEvent = item.eventType.startsWith('OPERATOR')
         return <article className={'timeline-event ' + (operatorEvent ? 'operator-event' : 'work-order-event')} key={item.id}>
           <div className="timeline-when"><strong>{formatTimelineTime(item.occurredAt)}</strong><span>{formatTimelineDate(item.occurredAt)}</span></div>
           <span className="timeline-marker"/>
-          <div className="timeline-event-body"><strong>{text.title}</strong><p>{detail.from ? <>{detail.from} <b>→</b> {detail.to}</> : detail.to}</p><small>WO {item.workOrder || '—'}{item.operatorId ? ` · Operator ${item.operatorId}` : ''}</small></div>
+          <div className="timeline-event-body"><strong>{text.title}</strong><p>{detail.from ? <>{showValue(detail.from)} <b>→</b> {showValue(detail.to)}</> : showValue(detail.to)}</p><small>WO <WorkOrderLink value={item.workOrder}/>{item.operatorId ? ` · Operator ${item.operatorId}` : ''}</small></div>
         </article>
       })}</div>}
       {(timeline.data?.totalPages || 0) > 1 && <div className="timeline-pagination"><button disabled={timeline.loading || page <= 1} onClick={() => setPage(value => value - 1)}>Previous</button><span>Page <b>{page}</b> of <b>{timeline.data.totalPages}</b></span><button disabled={timeline.loading || page >= timeline.data.totalPages} onClick={() => setPage(value => value + 1)}>Next</button></div>}

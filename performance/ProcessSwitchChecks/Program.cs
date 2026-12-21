@@ -1,3 +1,6 @@
+using RotorMonitor.Api.Monitoring.Services;
+using RotorMonitor.Api.Planning.Services;
+using RotorMonitor.Api.Production.Services;
 using System.Text.Json;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
@@ -13,7 +16,7 @@ using RotorMonitor.Api.Data;
 using RotorMonitor.Api.Domain;
 using RotorMonitor.Api.Options;
 using RotorMonitor.Api.Realtime;
-using RotorMonitor.Api.Services;
+
 
 // Only a dedicated localhost cluster; never reads application credentials.
 var connection = new NpgsqlConnectionStringBuilder
@@ -98,7 +101,7 @@ async Task Send(string process, string serial, int second)
 {
     await using var scope = provider.CreateAsyncScope();
     var request = new ProductionResultRequest(Guid.NewGuid(), origin.AddSeconds(second),
-        new("MC-01", "MC-01", process, "OP-" + process, mac),
+        new("MC-01", process, "OP-" + process, mac),
         new(process == balance ? "BAL-WO" : "INS-WO", serial, null, null),
         new("PASS", process == balance ? 10 : 20, null, null),
         ProcessType: process);

@@ -1,3 +1,4 @@
+import { keepMachineSlots } from '../Rotor_Monitor_Web/src/utils/machineSlots.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -21,7 +22,8 @@ test('directory starts requests and cleans up with browser timer receivers', asy
   }, { context })
   const refresh = new vm.SyntheticModule(['startDurationRefresh'], function () { this.setExport('startDurationRefresh', startDurationRefresh) }, { context })
   const module = new vm.SourceTextModule(source, { context })
-  await module.link(name => name === 'react' ? react : refresh)
+  const slots = new vm.SyntheticModule(['keepMachineSlots'], function () { this.setExport('keepMachineSlots', keepMachineSlots) }, { context })
+  await module.link(name => name === 'react' ? react : name.endsWith('/machineSlots.js') ? slots : refresh)
   await module.evaluate()
   for (const processType of ['ACTIVE_BALANCE', 'AUTO_INSERT_MAGNET_RUBBER']) {
     effects = []

@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MES Route History · Preview</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#edf3f0;color:#18372f;font:14px/1.5 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main,header{max-width:1240px;margin:auto;padding:0 4%}header,.row,nav,.tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.row{justify-content:space-between}header{padding-block:23px}header b{font-size:17px}small,.muted,time{color:#637972}small{display:block;font-size:13px}
+h1,h2,p{margin:0}h1{font-size:27px;letter-spacing:-.8px}h2{font-size:19px}p{margin:4px 0;color:#60766f}
+button,select,input{font:inherit;color:inherit;background:white;border:1px solid #cadbd4;padding:8px 14px;border-radius:8px;cursor:pointer;font-weight:600}
+input{cursor:text;font-weight:400;min-width:230px}button:hover,summary:hover{background:#edf8f4;color:#00684f}
+.primary{background:#08795c;color:white;border-color:#08795c}.primary:hover{background:#005a45;color:white}
+.tag{display:inline-block;border-radius:20px;padding:4px 11px;font-size:12px;font-weight:700;background:#ddf5e9;color:#007252;white-space:nowrap}
+.warn{background:#fff0d7;color:#995306}.bad{background:#ffebe7;color:#ad3628}.neutral{background:#e3edfa;color:#235994}
+.card{background:white;border:1px solid #d8e5df;border-radius:16px;margin:18px 0;overflow:hidden}
+.pad{padding:22px 26px}.back{background:none;border:0;padding:0;color:#08795c;margin:0 0 14px}
+nav{border-bottom:1px solid #dce7e2;padding:0 16px;gap:4px}nav button{border:0;border-radius:0;padding:16px;border-bottom:3px solid transparent;color:#60756f}
+nav .active{color:#007457;border-color:#008564}.grid{display:grid;grid-template-columns:1.35fr 1fr;gap:34px;align-items:start}
+aside{border-radius:12px;background:#f5f9f7;border:1px solid #deeae4;padding:20px}aside .row{padding:10px 0;border-bottom:1px solid #dfebe5}
+aside .row:last-child{border:0}.event{display:grid;grid-template-columns:70px 22px 1fr;gap:10px;padding-bottom:20px;position:relative}
+.event:last-child{padding-bottom:0}.event:not(:last-child):before{content:"";position:absolute;left:90px;top:20px;bottom:-1px;width:2px;background:#d6e9df}
+.dot{background:#daf4e7;color:#007456;text-align:center;border-radius:50%;height:22px;font-weight:bold;z-index:1}
+.event .warn{background:#ffe9c5;color:#9c5705}time{font-size:13px;padding-top:2px}summary{cursor:pointer;color:#00755a;font-weight:600;font-size:13px;margin-top:5px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#eef5f2;padding:12px;border-radius:8px}
+.scroll{overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left}td,th{padding:16px;border-bottom:1px solid #e3ece8}
+th{background:#f5f9f7;font-size:12px;color:#587169}tr:last-child td{border:0}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:0 0 24px}
+.stats div{border:1px solid #dbe7e1;border-radius:12px;padding:16px}.stats b{display:block;font-size:26px}
+progress{accent-color:#098962;width:95px;height:10px}footer{text-align:center;color:#60756f;font-size:12px;padding-bottom:20px}
+@media(max-width:800px){.grid{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr}.pad{padding:16px}nav{padding:0;flex-wrap:nowrap;overflow:auto}nav button{padding:12px 9px;font-size:13px;white-space:nowrap}.event{gap:6px;grid-template-columns:61px 22px 1fr}.event:not(:last-child):before{left:77px}input{min-width:0;width:100%}}
+</style>
+<header><b>System Jobs <span class="muted"> / MES Route History</span></b><span class="tag warn">Preview · Sample data</span></header>
+<main id="app"></main><footer>Offline preview · 19 Dec 2026 · Bangkok time</footer>
+<script>
+const orders=[
+ ['36226023805','FA501AX4-Q79 T','Verified',['3817514700','3817514800']],
+ ['19927425044','FA501AX4','Partial',['3817833500','3817833600']],
+ ['36226001499','FA484A06-R10','Verified',['3815536600']],
+ ['36226021607','FA501AX4','Needs review',['3816044500']]
+]
+const app=document.querySelector('#app')
+let wo=0,part=0,tab=0,query='',filter='All statuses'
+const badge=s=>'<span class="tag '+(s==='Verified'?'':s==='Needs review'?'bad':'warn')+'">● &nbsp;'+s+'</span>'
+const table=(heads,rows)=>'<div class="scroll"><table><thead><tr>'+heads.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'
+function list(){
+ app.innerHTML='<div class="row"><h1>MES Route History</h1><div class="tools"><input aria-label="Search work order or model" placeholder="Work order or model"><select aria-label="Route status">'+['All statuses','Verified','Partial','Needs review'].map(s=>'<option>'+s+'</option>').join('')+'</select></div></div><section class="card" id="results"></section>'
+ const input=app.querySelector('input'),select=app.querySelector('select')
+ input.value=query;select.value=filter
+ function update(){
+ query=input.value;filter=select.value
+ const rows=orders.flatMap(([id,model,status,parts],i)=>((filter==='All statuses'||filter===status)&&(id+' '+model).toLowerCase().includes(query.trim().toLowerCase()))?
+ [['<b>'+id+'</b>',model,parts.length,i===0?'Model profile':'Discovery',['F + R','F only','BALANCING','—'][i],badge(status),'<button onclick="openWO('+i+')">View Trace →</button>']]:[])
+ document.querySelector('#results').innerHTML=rows.length?table(['Work order','Model','Parts','Route source','Verified groups','Status',''],rows):'<p class="pad">No matching work orders.</p>'
+ }
+ input.oninput=select.onchange=update;update()
+}
+function openWO(i){wo=i;part=i===1?1:0;tab=0;draw()}
+function draw(){
+ const [id,model,status,parts]=orders[wo],side=parts.length===1?'Single':part?'R':'F'
+ const group=wo===2?'BALANCING':'ROTOR_BALANCE_'+(part?'R':'F'),station=group+'_01'
+ const waiting=wo===1&&part===1,failed=wo===3,ok=!waiting&&!failed
+ const routeState=waiting?'Waiting for yield':failed?'Needs review':'Verified'
+ const source=wo?'Auto discovery':'Model profile',machine=part?'MC-36':'MC-33'
+ const serial=machine+'261218'+['140014','141014','142014','143014'][wo]
+ const clock=n=>'14:'+wo+(part?'1':'0')+':'+(14+n)
+ const field=(k,v)=>'<div class="row"><span class="muted">'+k+'</span><b>'+v+'</b></div>'
+ function timeline(){
+ const event=(n,title,desc,api='',alert=false)=>'<div class="event"><time>'+clock(n)+'</time><span class="dot '+(alert?'warn':'')+'">'+(alert?'!':'✓')+'</span><div><b>'+title+'</b><small>'+desc+'</small>'+(api?'<details><summary>API details</summary><pre>'+api+'</pre></details>':'')+'</div></div>'
+ const yieldApi='GET /mes/get-mo-pass-yield\nWO '+id+' · HTTP 200\n'+group+' · PASS '
+ return '<div class="pad grid"><div><h2>First piece verification</h2><p style="margin-bottom:20px">18 Dec 2026 · Active Balance</p>'+
+ event(0,'Production result received',serial+' · PASS')+
+ event(0,wo?'No matching profile':'Model profile found',wo?'Start automatic discovery':group)+
+ event(1,'MO pass yield checked',wo?'No eligible group found':group+' · 240 PASS',wo?'GET /mes/get-mo-pass-yield\nHTTP 200 · No matching group':yieldApi+240)+
+ (wo?event(2,'Line Info checked',group+' · Eligible for this part'):'')+
+ event(3,'Trial sent',group+' · HTTP 200','Station '+station+'\nSerial '+serial+'\nHTTP 200 · Acknowledged')+
+ event(5,ok?'Yield increased':waiting?'Waiting for yield':'Yield unchanged',group+(ok?(wo?' · 0 → 1 (+1)':' · 240 → 241 (+1)'):' · 0 → 0'),yieldApi+(ok?(wo?1:241):0),!ok)+
+ event(6,ok?'Route verified':waiting?'Queue on hold':'Manual review required',ok?'Queue released for this part':waiting?'Next yield check pending':'All eligible groups tried. No automatic resend.','',!ok)+
+ '</div><aside><div class="row"><h2>Route decision</h2>'+badge(routeState)+'</div>'+field('Part',parts[part])+field('Machine',machine)+field('Source',source)+field(ok?'Verified group':'Trial group',group)+field('Station',station)+field('Yield change',ok?'+1 PASS':'No increase')+'</aside></div>'
+ }
+ function summary(){
+ const counts=[[[480,200,0,0],[472,194,0,0]],[[152,0,0,0],[0,0,84,0]],[[241,20,0,0]],[[0,0,0,1]]][wo]
+ const target=wo===2?10000:3700
+ return '<div class="pad"><h2>All parts</h2><p>Delivery totals for this work order</p><div class="stats">'+['Sent','Queued','Waiting','Failed'].map((s,i)=>'<div>'+s+'<b style="color:'+['#08795c','#2468a7','#aa6106','#b73928'][i]+'">'+counts.reduce((sum,c)=>sum+c[i],0)+'</b></div>').join('')+'</div><h2>Delivery by part</h2></div>'+table(['Part','Verified group','Target','Sent','Queued','Waiting','Failed','Sent / target'],parts.map((p,i)=>{
+ const side=i?'R':'F',sent=counts[i][0]
+ return [p+(parts.length>1?' ('+side+')':''),wo===2?'BALANCING':sent?'ROTOR_BALANCE_'+side:'—',target.toLocaleString('en-US'),...counts[i],'<progress value="'+sent+'" max="'+target+'"></progress> '+(sent/target*100).toFixed(1)+'%']
+ }))
+ }
+ function history(){
+ const rows=[[clock(3),'Trial started','—',group,source]]
+ if(ok)rows.push([clock(6),'Route verified','—',group,'Yield +1'])
+ if(ok&&wo)rows.push([clock(6),'Model profile saved','—',group,'System'])
+ if(!ok)rows.push([clock(6),routeState,group,'—','Yield unchanged'])
+ return '<div class="pad"><h2>Route decisions · '+side+'</h2><p>18 Dec 2026 · '+station+'</p></div>'+table(['Time','Event','Previous group','New group','Reason / source'],rows)
+ }
+ app.innerHTML='<button class="back" onclick="list()">← All work orders</button><div class="row"><div><h1>WO '+id+' '+badge(status)+'</h1><p>'+model+' · AMF_01 · Active Balance</p></div><div class="tools">'+(tab===1?'':parts.map((p,i)=>'<button class="'+(part===i?'primary':'')+'" onclick="part='+i+';draw()">'+(parts.length===1?'Single':'Part '+(i?'R':'F'))+' · '+p+'</button>').join(''))+'</div></div><section class="card"><nav>'+['Execution Timeline','Delivery Summary','Route History'].map((name,i)=>'<button class="'+(tab===i?'active':'')+'" onclick="tab='+i+';draw()">'+name+'</button>').join('')+'</nav>'+[timeline,summary,history][tab]()+'</section>'
+}
+draw()
+</script></html>

@@ -1,7 +1,8 @@
 import { useEffect } from 'react'
 
-export function useVisiblePolling(setRefresh) {
+export function useVisiblePolling(setRefresh, enabled = true) {
   useEffect(() => {
+    if (!enabled) return
     let timer
     const refreshVisible = () => {
       window.clearInterval(timer)
@@ -16,5 +17,5 @@ export function useVisiblePolling(setRefresh) {
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', refreshVisible)
     }
-  }, [setRefresh])
+  }, [setRefresh, enabled])
 }

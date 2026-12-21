@@ -1,5 +1,6 @@
+using RotorMonitor.Api.MES.Services;
 using RotorMonitor.Api.Extensions;
-using RotorMonitor.Api.Services;
+
 using RotorMonitor.Api.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -19,6 +20,12 @@ public static class ModelProfileEndpoints
             try { return Results.Ok(await new RouteRecoveryService(db, profiles).PreviewAsync(id, token)); }
             catch (ModelProfileException ex) { return Results.Problem(ex.Message, statusCode: ex.StatusCode); }
         }).RequireAuthorization();
+        group.MapPost("/deliveries/{id:long}/recovery/recheck", async (long id, RouteRecoveryService.RecheckRequest input,
+            RotorMonitorDbContext db, ModelProfileService profiles, CancellationToken token) =>
+        {
+            try { return Results.Ok(await new RouteRecoveryService(db, profiles).RecheckAsync(id, input, token)); }
+            catch (ModelProfileException ex) { return Results.Problem(ex.Message, statusCode: ex.StatusCode); }
+        }).RequireAuthorization().WithRequestTimeout("batch");
         group.MapPost("/deliveries/{id:long}/recovery", async (long id, RouteRecoveryService.Request input,
             HttpContext context, RotorMonitorDbContext db, ModelProfileService profiles, CancellationToken token) =>
         {

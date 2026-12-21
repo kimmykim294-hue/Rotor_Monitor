@@ -1,3 +1,4 @@
+import WorkOrderLink from '../components/WorkOrderLink.jsx'
 import { Icon, PageTitle } from '../components/Dashboard.jsx'
 import { formatDateTime, rotorApi } from '../api/rotorApi.js'
 import { useApiResource } from '../hooks/useApiResource.js'
@@ -69,7 +70,7 @@ function BalanceRecordDetail({ eventId, system, goBack }) {
     {record.disposition !== 'PRODUCTION' && <div className="record-rejection-note" role="status"><Icon name="bell" size={17}/><span>{record.disposition === 'ARCHIVED_LATE' ? 'Late result for an archived WO' : 'Operational rejection'}: this event is retained as evidence and excluded from production totals and latest-serial output.</span></div>}
     <section className="record-summary-strip">{[
       ['SN', record.production.serialNumber, <span className={'output ' + resultClass}><Icon name={record.balanceResult.result === 'PASS' ? 'check' : 'clock'} size={12}/>{resultLabel}</span>],
-      ['WO', record.production.workOrder], ['Model', record.production.model || '—'],
+      ['WO', <WorkOrderLink value={record.production.workOrder}/>], ['Model', record.production.model || '—'],
       ['Group / Station / Line', [record.machine.groupName, record.machine.stationName, record.machine.lineName].filter(value => value?.trim()).join(' · ') || '—'],
       ['Part No.', record.production.partNo?.trim() || '—'], ['Part Name', record.production.partName?.trim() || '—'],
       ['Production Date', formatDateTime(record.resultAt)], ['Operator ID', record.machine.operatorId || '—'],

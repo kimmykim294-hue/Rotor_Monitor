@@ -1,3 +1,7 @@
+using RotorMonitor.Api.Infrastructure.Services;
+using RotorMonitor.Api.Monitoring.Services;
+using RotorMonitor.Api.Planning.Services;
+using RotorMonitor.Api.Production.Services;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
@@ -14,7 +18,7 @@ using RotorMonitor.Api.Contracts;
 using RotorMonitor.Api.Data;
 using RotorMonitor.Api.Domain;
 using RotorMonitor.Api.Options;
-using RotorMonitor.Api.Services;
+
 
 // Dedicated test cluster only: deliberately never reads app connection strings.
 var rows = int.Parse(args.SkipWhile(x=>x!="--rows").Skip(1).FirstOrDefault() ?? "1000000");
@@ -79,7 +83,7 @@ async Task<string> Send(int machine,int serial)
     var bucket=(machine*7+serial)%20;
     var result=bucket==0?"NG":bucket<3?"FAIL":"PASS";
     var request=new ProductionResultRequest(id,DateTimeOffset.UtcNow,
-        new MachinePayload(mac,$"MC-{machine}","LOAD_LINE","8660001",mac),
+        new MachinePayload($"MC-{machine}","LOAD_LINE","8660001",mac),
         new ProductionPayload($"LIVE-{(sharedWo?((machine-1)%50)/4+1:machine)}",$"LIVE-{id:N}","PART-LOAD","Synthetic part"),
         new ProductionResultPayload(result,12,null,machine<=50?new MeasurementsPayload(.12m,180,.15m,90,null,null,1500,2000,1000):null),
         process);

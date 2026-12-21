@@ -99,6 +99,9 @@ public sealed class JobControlOptions
     public const string SectionName = "JobControl";
     public int MesDeliveryParallelism { get; set; } = 4;
     public int MesDeliveryBatchSize { get; set; } = 32;
+    public int MesVerificationSeconds { get; set; } = 15;
+    public int MesFailureThreshold { get; set; } = 3;
+    public int MesPauseSeconds { get; set; } = 30;
     public int MesRetryBaseSeconds { get; set; } = 30;
     public int MesRetryMaximumMinutes { get; set; } = 30;
     public int StaleHeartbeatMinutes { get; set; } = 10;

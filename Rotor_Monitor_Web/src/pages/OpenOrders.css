@@ -45,3 +45,15 @@ dialog.open-orders[open]{display:flex;flex-direction:column;width:min(1120px,96v
  .oo-footer small{width:100%}
 }
 @media(max-height:540px){dialog.open-orders[open]{display:block;overflow:auto}.oo-list{overflow:visible}}
+.oo-detail button.oo-close-action{margin:0;border-color:#eabdb9;color:#a62620;background:#fff8f7}
+.oo-detail .oo-close-action:hover:not(:disabled){background:#ffe7e3}
+.open-orders .oo-confirm{width:min(450px,94vw);border:0;border-radius:16px;color:#193b33;padding:22px;text-align:left;line-height:1.55;box-shadow:0 20px 72px #10251d45}
+.oo-confirm::backdrop{background:#0e28267a}
+.oo-confirm h3{margin:2px 0 12px;font-size:20px}
+.oo-confirm p{padding:12px;background:#fff4e9;border-radius:8px;color:#80401c}
+.oo-confirm textarea{display:block;box-sizing:border-box;margin-top:6px;width:100%;padding:8px;border:1px solid #aec8c1;border-radius:8px;font:inherit;resize:vertical}
+.oo-confirm-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:16px}
+.oo-confirm-actions button{margin:0}
+.oo-confirm-actions button[type=submit]{background:#a52d24;color:#fff;border-color:#a52d24}
+.oo-confirm [role=alert]{color:#9f241c;margin-top:8px}
+.oo-notice{background:#e9f7ee;color:#145f44;padding:10px 20px}

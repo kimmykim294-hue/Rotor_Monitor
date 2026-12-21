@@ -1,0 +1,15 @@
+var migration=System.IO.File.ReadAllText("../../Rotor_Monitor_Api/Data/Migrations/20261219170000_TestModeRetention.cs").Split("\"\"\"")[1];
+await new NpgsqlCommand("SET LOCAL statement_timeout='15s';",c).ExecuteNonQueryAsync();
+if(await new NpgsqlCommand(migration,c).ExecuteNonQueryAsync()!=2) throw new Exception("Unexpected update count");
+var expected=new System.Collections.Generic.HashSet<string>{"36226020700","SIM-EXT-INS-01"};
+await using(var r=await new NpgsqlCommand("""
+SELECT w."WorkOrderNumber",s."PurgeAfter" AT TIME ZONE 'Asia/Bangkok'
+FROM work_order_process_summaries s JOIN work_orders w ON w."Id"=s."WorkOrderRefId"
+WHERE (w."WorkOrderNumber",s."ProcessType") IN (('36226020700',1),('SIM-EXT-INS-01',2))
+AND s."Status"=2 AND s."PurgeAfter"=s."CompletedAt"+interval '2160 hours'
+AND s."PurgeAfter">now()
+AND NOT EXISTS(SELECT FROM mes_delivery d WHERE d.wo=w."WorkOrderNumber" AND d.process=s."ProcessType" AND NOT mes_test_exempt(d))
+""",c).ExecuteReaderAsync()){
+while(await r.ReadAsync()){expected.Remove(r.GetString(0));Console.WriteLine($"{r[0]} {r[1]:yyyy-MM-dd HH:mm:ss}");}}
+if(expected.Count!=0)throw new Exception("Missing orders");
+if(args.Length==1 && args[0]=="apply"){await tx.CommitAsync();Console.WriteLine("Committed");}

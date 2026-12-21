@@ -60,7 +60,7 @@ export function useOverviewStream(transport, connected, enabled, days, processTy
       const requestGeneration = generation
       const requestController = new AbortController()
       controller = requestController
-      const timeout = window.setTimeout(() => requestController.abort(), 15000)
+      const timeout = window.setTimeout(() => requestController.abort(), 35000)
       setResource(current => ({ ...current, live: false }))
       try {
         const data = await rotorApi.overview(days, processType, { signal: requestController.signal })

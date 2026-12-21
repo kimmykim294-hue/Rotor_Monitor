@@ -15,6 +15,7 @@ td button.mes-delivery-badge {
   cursor: pointer;
   white-space: nowrap;
 }
+td button.mes-delivery-badge--recovered { color: #155982; background: #e6f4ff; border-color: #a8d3ef; }
 td button.mes-delivery-badge--sent { color: #126544; background: #ddf5e7; border-color: #a7dbbd; }
 td button.mes-delivery-badge--queued,
 td button.mes-delivery-badge--verifying_group,

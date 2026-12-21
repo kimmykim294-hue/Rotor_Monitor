@@ -1,3 +1,8 @@
+using RotorMonitor.Api.Infrastructure.Services;
+using RotorMonitor.Api.MES.Services;
+using RotorMonitor.Api.Monitoring.Services;
+using RotorMonitor.Api.Planning.Services;
+using RotorMonitor.Api.Production.Services;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Text;
@@ -11,7 +16,7 @@ using RotorMonitor.Api.Contracts;
 using RotorMonitor.Api.Data;
 using RotorMonitor.Api.Domain;
 using RotorMonitor.Api.Options;
-using RotorMonitor.Api.Services;
+
 
 // Deliberately refuses application configuration and remote databases.
 // Each run creates a new DB in a separately started localhost test cluster.
@@ -85,7 +90,7 @@ async Task SeedTargets(string wo, params (string Part, int Qty)[] targets) => aw
 });
 ProductionResultRequest Request(string wo, string source, string machine = "TEST-MC", string mac = "00-11-22-33-44-55") => new(
     Guid.NewGuid(), DateTimeOffset.UtcNow,
-    new(machine, machine, "TEST", "TEST", mac),
+    new(machine, "TEST", "TEST", mac),
     new(wo, source, null, null), new("PASS", 1, null, null));
 async Task<ProductionResultAcceptedResponse> Send(ProductionResultRequest request) {
     await using var scope = provider.CreateAsyncScope();
@@ -143,7 +148,7 @@ await using (var planningScope = provider.CreateAsyncScope())
         IsActive = true, Token = "mes", EmployeeId = "TEST", ExpiresAt = now.AddHours(1)
     }, login.RootElement.Clone(), "access-token", now.AddHours(1));
     var source = new PlanningScheduleSource(9001, "SCH-9001", "PLANNED-WO", "MODEL-PLANNED", 0,
-        "AHF_01", "ROUTE-01", now.AddDays(1), null, now);
+        "AHF_01", "ROUTE-01", now.AddDays(1), null, now, ScheduleFlag.InProduction);
     var planningService = planningScope.ServiceProvider.GetRequiredService<PlanningPreparationService>();
     Check(await planningService.DiscoverAsync(source, token), "planning discovery persists new schedules without blocking on WO detail");
     var planningDb = planningScope.ServiceProvider.GetRequiredService<RotorMonitorDbContext>();
@@ -171,7 +176,7 @@ await using (var planningScope = provider.CreateAsyncScope())
         "older planning snapshots cannot overwrite WO metadata");
 
     var pendingTarget = new PlanningScheduleSource(9002, "SCH-9002", "PLANNED-WAITING-TARGET",
-        "MODEL-PENDING", 0, "AHF_02", "ROUTE-02", now.AddDays(2), null, now);
+        "MODEL-PENDING", 0, "AHF_02", "ROUTE-02", now.AddDays(2), null, now, ScheduleFlag.InProduction);
     Check(await planningService.DiscoverAsync(pendingTarget, token),
         "planning accepts a schedule whose production target is not available yet");
     planningDb.ChangeTracker.Clear();
@@ -195,7 +200,7 @@ await using (var planningScope = provider.CreateAsyncScope())
         "detail root targetQty creates the WO and only ROTOR item targets are stored");
 
     var unopened = new PlanningScheduleSource(9003, "SCH-9003", "PLANNED-NOT-OPEN", "MODEL-PENDING", 0,
-        "STF_01", null, now.AddDays(3), null, now);
+        "STF_01", null, now.AddDays(3), null, now, ScheduleFlag.Unproduced);
     Check(await planningService.DiscoverAsync(unopened, token), "planning discovers a WO whose work route is not open");
     planningDb.ChangeTracker.Clear();
     var unopenedRow = await planningDb.PlanningSchedules.AsNoTracking()

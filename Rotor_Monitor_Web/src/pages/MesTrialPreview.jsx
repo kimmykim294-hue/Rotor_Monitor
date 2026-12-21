@@ -1,3 +1,4 @@
+import WorkOrderLink from '../components/WorkOrderLink.jsx'
 import { useState } from 'react'
 import { rotorApi } from '../api/rotorApi.js'
 
@@ -90,7 +91,7 @@ export default function MesTrialPreview({ workOrder, processType, confirmRoute }
           </label>)}
         </fieldset>
         {selected.length > 0 && <div>
-          <p><strong>Review</strong> · WO {workOrder} · {sample.barcode} · {sample.result} · {selected.length} station(s)</p>
+          <p><strong>Review</strong> · WO <WorkOrderLink value={workOrder}/> · {sample.barcode} · {sample.result} · {selected.length} station(s)</p>
           <ul>{selected.map(row => <li key={rowKey(row)}>{row.line} / {row.section} / {row.group} / {row.station}</li>)}</ul>
         </div>}
         <div className="mp-trial-actions">
@@ -139,7 +140,7 @@ export function VerifiedHistory({ workOrder, busy, load }) {
     })
   }
   return <details><summary>Set verified starting history for shared Twin group</summary>
-    {saved ? <p>Verified history saved for WO {workOrder}.</p> : <form key={JSON.stringify(history)} onSubmit={submit}>
+    {saved ? <p>Verified history saved for WO <WorkOrderLink value={workOrder}/>.</p> : <form key={JSON.stringify(history)} onSubmit={submit}>
       <button type="button" disabled={busy} onClick={() => load(async () => setHistory(await rotorApi.rotorHistory(workOrder)))}>Read F/R history from MES</button>
       {history && <p>Front {history.front.length} · Rear {history.rear.length}</p>}
       {history?.unresolved.length > 0 && <p role="alert">Verify the side for these barcodes: {history.unresolved.join(', ')}</p>}
@@ -147,7 +148,7 @@ export function VerifiedHistory({ workOrder, busy, load }) {
         <label>Part No <input name={side + 'Part'} defaultValue={history?.[side + 'Part'] ?? ''} required /></label>
         <label>Barcodes accepted by MES (one per line)<textarea name={side} defaultValue={history?.[side].join('\n') ?? ''}/></label>
       </fieldset>)}
-      <label><input type="checkbox" required/> I verified both lists against the complete MES history for WO {workOrder}. An empty list means zero accepted pieces.</label>
+      <label><input type="checkbox" required/> I verified both lists against the complete MES history for WO <WorkOrderLink value={workOrder}/>. An empty list means zero accepted pieces.</label>
       <button disabled={busy}>Save starting history</button>
     </form>}
   </details>

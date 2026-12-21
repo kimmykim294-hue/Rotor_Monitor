@@ -1,8 +1,12 @@
+using RotorMonitor.Api.Infrastructure.Services;
+using RotorMonitor.Api.MES.Services;
+using RotorMonitor.Api.Monitoring.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using RotorMonitor.Api.Data;
+using RotorMonitor.Api.Extensions;
 using RotorMonitor.Api.Options;
-using RotorMonitor.Api.Services;
+
 
 namespace RotorMonitor.Api.Endpoints;
 
@@ -13,7 +17,9 @@ public static class SystemJobEndpoints
         endpoints.MapGet("/system/jobs", GetAsync).WithTags("System")
             .WithSummary("Background-job heartbeat, failures and queue backlog");
         endpoints.MapGet("/system/mes-delivery-queue", GetMesDeliveryQueueAsync).WithTags("System")
-            .WithSummary("Pending MES deliveries, oldest received first");
+            .WithSummary("Pending MES deliveries, oldest received first by default");
+        endpoints.MapPost("/system/mes-delivery-queue/{resultId:long}/cancel", CancelQueuedAsync)
+            .RequireAuthorization().WithTags("System");
         endpoints.MapGet("/system/mes-delivery-failures/status", MesFailureBroadcastWorker.ReadAsync)
             .RequireAuthorization().WithTags("System");
         endpoints.MapGet("/system/mes-delivery-failures", GetMesDeliveryFailuresAsync).WithTags("System")
@@ -35,6 +41,7 @@ public static class SystemJobEndpoints
     }
 
     private static async Task<IResult> GetAsync(RotorMonitorDbContext db, TimeProvider clock,
+        MesTraffic traffic, IWebHostEnvironment environment,
         IOptions<JobControlOptions> options, int? jobPage, int? jobPageSize,
         bool? includePlanningRuns, int? planningPage, int? planningPageSize, CancellationToken token)
     {
@@ -70,7 +77,7 @@ public static class SystemJobEndpoints
         var jobs = allJobs.Skip((workerPage - 1) * workerSize).Take(workerSize).ToArray();
         var queues = await db.Database.SqlQuery<QueueRow>($"""
             SELECT 'MES_DELIVERY'::text AS "QueueName",count(*)::bigint AS "PendingCount",min(received_at) AS "OldestAt"
-            FROM mes_delivery WHERE state=ANY({PendingStates})
+            FROM mes_delivery WHERE state IN (1,2,3,4,7)
             UNION ALL
             SELECT 'MES_DELIVERY_FAILED',count(*)::bigint,min(updated_at)
             FROM mes_delivery d WHERE state IN (5,6,10,11)
@@ -115,37 +122,97 @@ public static class SystemJobEndpoints
             FROM planning_sync_runs ORDER BY started_at DESC OFFSET {(runPage - 1) * runSize} LIMIT {runSize}
             """).ToArrayAsync(token) : [];
         var planningTotalPages = planningTotal == 0 ? 0 : (int)Math.Ceiling(planningTotal / (double)runSize);
-        return Results.Ok(new { generatedAt = now, jobs, queues, recentPlanningRuns,
-            jobSummary = new { total = allJobs.Length, healthy = allJobs.Count(x => x.status == "HEALTHY"),
-                attention = allJobs.Count(x => x.status != "HEALTHY") },
+        var counts = await MesDeliveryHealth.ReadAsync(db, now, token);
+        var mes = new
+        {
+            counts, network = traffic.Snapshot(),
+            worker = allJobs.FirstOrDefault(job => job.JobName == "mes-delivery")?.status ?? "UNKNOWN",
+            diskUsed = MesDeliveryHealth.DiskUsed(environment.ContentRootPath)
+        };
+        return Results.Ok(new { generatedAt = now, jobs, queues, recentPlanningRuns, mes,
+            jobSummary = new { total = allJobs.Length, healthy = allJobs.Count(x => x.status is "HEALTHY" or "RUNNING" or "WAITING"),
+                attention = allJobs.Count(x => x.status is not ("HEALTHY" or "RUNNING" or "WAITING")) },
             jobsPagination = Page(workerPage, workerSize, allJobs.Length, jobTotalPages),
             planningPagination = Page(runPage, runSize, planningTotal, planningTotalPages) });
     }
 
-    private static readonly short[] PendingStates = [1, 2, 3, 4, 7];
+    // Keep this literal predicate aligned with the partial queue index.
 
     private static async Task<IResult> GetMesDeliveryQueueAsync(RotorMonitorDbContext db,
-        int? page, int? pageSize, CancellationToken token)
+        int? page, int? pageSize, bool? newestFirst, CancellationToken token)
     {
         var requested = page ?? 1;
         var size = pageSize ?? 10;
         if (requested < 1 || size is < 1 or > 100)
             return Results.BadRequest(new { error = "Page must be at least 1 and page size must be between 1 and 100." });
         var total = await db.Database.SqlQuery<int>($"""
-            SELECT count(*)::integer AS "Value" FROM mes_delivery WHERE state=ANY({PendingStates})
+            SELECT count(*)::integer AS "Value" FROM mes_delivery WHERE state IN (1,2,3,4,7)
             """).SingleAsync(token);
         var pages = (int)Math.Ceiling(total / (double)size);
         var current = Math.Min(requested, Math.Max(1, pages));
-        var items = await db.Database.SqlQuery<MesDeliveryRow>($"""
+        const string ascending = "received_at, result_id";
+        const string descending = "received_at DESC, result_id DESC";
+        const string template = """
             SELECT r.result_id AS "ResultId",r.wo AS "WorkOrder",r.process AS "Process",r.barcode AS "SerialNumber",
-                r.part AS "PartNo",r.result AS "Result",r.state AS "State",r.attempts AS "Attempts",
-                r.detail AS "Detail",r.received_at AS "ReceivedAt",r.updated_at AS "UpdatedAt",false AS "CanFixRoute"
-            FROM (SELECT result_id FROM mes_delivery WHERE state=ANY({PendingStates})
-                ORDER BY received_at,result_id OFFSET {(current - 1) * size} LIMIT {size}) pending
+                r.part AS "PartNo",r.result AS "Result",
+                COALESCE(l.hold_state,r.state) AS "State",
+                r.attempts AS "Attempts",
+                CASE WHEN l.wo IS NULL THEN r.detail ELSE
+                    CASE WHEN l.hold_state='LINE_LOCKED' THEN 'MES line locked.'
+                         WHEN l.hold_state='WO_PAUSED' THEN 'Planning paused this WO.'
+                         WHEN l.hold_state='WO_NOT_OPEN' THEN 'Planning has not opened this WO.'
+                         ELSE 'MES: MO IS NOT INLINE OR CLOSED.' END
+                    || ' Next check: ' || to_char(l.next_retry_at AT TIME ZONE 'Asia/Bangkok','DD Mon HH24:MI') || ' (Bangkok).'
+                END AS "Detail",r.received_at AS "ReceivedAt",r.updated_at AS "UpdatedAt",false AS "CanFixRoute"
+            FROM (SELECT result_id FROM mes_delivery WHERE state IN (1,2,3,4,7)
+                ORDER BY __ORDER__
+                OFFSET {0} LIMIT {1}) pending
             JOIN mes_delivery_read r USING(result_id)
-            ORDER BY r.received_at,r.result_id
-            """).ToArrayAsync(token);
+            LEFT JOIN active_mes_holds l ON l.wo=r.wo AND r.state IN ('QUEUED','WAITING_PROFILE')
+                AND l.process=CASE r.process WHEN 'ACTIVE_BALANCE' THEN 1 WHEN 'AUTO_INSERT_MAGNET_RUBBER' THEN 2 END
+            ORDER BY __ORDER__
+            """;
+        var sql = template.Replace("__ORDER__", newestFirst == true ? descending : ascending);
+        var items = await db.Database.SqlQueryRaw<MesDeliveryRow>(sql, (current - 1) * size, size).ToArrayAsync(token);
         return Results.Ok(new { items, pagination = Page(current,size,total,pages) });
+    }
+
+    public sealed record CancelQueueRequest(DateTimeOffset UpdatedAt);
+
+    private static async Task<IResult> CancelQueuedAsync(long resultId, CancelQueueRequest request,
+        HttpContext context, RotorMonitorDbContext db, CancellationToken token)
+    {
+        var actor = UserIdentity.Actor(context.User);
+        if (!AdminAccess.IsAdmin(context.User) || string.IsNullOrWhiteSpace(actor)) return Results.Forbid();
+        if (resultId <= 0 || request.UpdatedAt == default)
+            return Results.BadRequest(new { error = "Result ID and update time are required." });
+
+        await using var tx = await db.Database.BeginTransactionAsync(token);
+        var version = request.UpdatedAt.ToUniversalTime();
+        var key = await db.Database.SqlQuery<string>($"""
+            SELECT 'mes-delivery:' || wo || ':' || process AS "Value"
+            FROM mes_delivery_read WHERE result_id={resultId} AND updated_at={version}
+                AND state IN ('QUEUED','WAITING_PROFILE')
+            """).SingleOrDefaultAsync(token);
+        var conflict = Results.Conflict(new { error = "Delivery changed or is no longer waiting. Check the refreshed queue." });
+        if (key == null) return conflict;
+        if (!await db.Database.SqlQuery<bool>($"""SELECT pg_try_advisory_xact_lock(hashtextextended({key},0)) AS "Value" """).SingleAsync(token))
+            return Results.Conflict(new { error = "MES is processing this order. Try again after it finishes." });
+
+        var changed = await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE mes_delivery SET state=mes_delivery_state_code('MANUAL_CANCELLED'),
+                detail='Queue cancellation by ' || {actor}, next_retry_at=NULL, updated_at=now()
+            WHERE result_id={resultId} AND updated_at={version} AND state IN (1,2)
+            """, token);
+        if (changed != 1) return conflict;
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            DELETE FROM mes_delivery_locks l USING mes_delivery cancelled
+            WHERE cancelled.result_id={resultId} AND l.wo=cancelled.wo AND l.process=cancelled.process
+              AND NOT EXISTS (SELECT FROM mes_delivery d WHERE d.wo=l.wo AND d.process=l.process
+                  AND d.state IN (1,2,3,4,5,6,7,10,11))
+            """, token);
+        await tx.CommitAsync(token);
+        return Results.Ok(new { resultId });
     }
 
     public sealed record VisibilityRequest(bool? Hidden, DateTimeOffset UpdatedAt);
@@ -177,7 +244,13 @@ public static class SystemJobEndpoints
             SELECT result_id AS "ResultId",wo AS "WorkOrder",process AS "Process",barcode AS "SerialNumber",
                 part AS "PartNo",result AS "Result",state AS "State",attempts AS "Attempts",
                 detail AS "Detail",received_at AS "ReceivedAt",updated_at AS "UpdatedAt",
-                EXISTS(SELECT FROM mes_fixable_route f WHERE f.result_id=d.result_id) AS "CanFixRoute"
+                (EXISTS(SELECT FROM mes_fixable_route f WHERE f.result_id=d.result_id)
+                 OR (d.state='NEEDS_REVIEW' AND d.detail LIKE 'No active catalog group with a usable station on %'
+                    AND EXISTS (SELECT FROM mes_delivery m WHERE m.result_id=d.result_id AND m.next_retry_at IS NULL)
+                    AND EXISTS (SELECT FROM mes_wo_attempt a WHERE a.result_id=d.result_id)
+                    AND NOT EXISTS (SELECT FROM mes_wo_attempt a WHERE a.result_id=d.result_id AND
+                        (a.state<>mes_attempt_state_code('REJECTED') OR a.http_status IS DISTINCT FROM 400
+                         OR coalesce(a.response,'') NOT ILIKE '%MO IS NOT INLINE OR CLOSED%')))) AS "CanFixRoute"
             FROM mes_delivery_read d WHERE state IN ('GROUP_NOT_FOUND','SEND_FAILED','NEEDS_REVIEW','UNVERIFIED')
               AND EXISTS (SELECT FROM mes_failure_visibility h WHERE h.result_id=d.result_id AND h.restored_at IS NULL) = {hiddenView}
             ORDER BY updated_at DESC,result_id DESC OFFSET {(currentPage - 1) * size} LIMIT {size}

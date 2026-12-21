@@ -32,6 +32,25 @@ public static partial class RotorPartRules
         };
     }
 
+    public static int Stage(string group)
+    {
+        var prefix = group.StartsWith("ROTOR_BALANCE", StringComparison.OrdinalIgnoreCase) ? 13 :
+            group.StartsWith("ROTOR", StringComparison.OrdinalIgnoreCase) ? 5 : 0;
+        return prefix > 0 && int.TryParse(group.AsSpan(prefix), out var n) && n > 0 ? n : int.MaxValue;
+    }
+
+    // Numbered stations are sequential single-part stages, never generic twin candidates.
+    public static bool AllowsGroup(RotorPartKind side, string group) => side switch
+    {
+        RotorPartKind.Front => Stage(group) == int.MaxValue && !group.Equals("ROTOR_BALANCE_R", StringComparison.OrdinalIgnoreCase),
+        RotorPartKind.Rear => Stage(group) == int.MaxValue && !group.Equals("ROTOR_BALANCE_F", StringComparison.OrdinalIgnoreCase),
+        _ => !IsSplit(group)
+    };
+
+    public static bool IsSplit(string group) =>
+        group.Equals("ROTOR_BALANCE_F", StringComparison.OrdinalIgnoreCase) ||
+        group.Equals("ROTOR_BALANCE_R", StringComparison.OrdinalIgnoreCase);
+
     // Return only the unclassified portion. Preserve known sides even when skewed.
     public static (int Front, int Rear) EstimateSharedBaseline(int knownFront, int knownRear,
         int unidentified, int mesTotal)

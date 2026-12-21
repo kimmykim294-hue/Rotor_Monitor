@@ -18,14 +18,29 @@ function isTokenExpired() {
   }
 }
 
-export function useDashboardRealtime(enabled = true, processType = null) {
+export function useDashboardRealtime(enabled = true, processType = null, production = true) {
   const processRef=useRef(processType)
   useEffect(()=>{processRef.current=processType},[processType])
+  const [resync, setResync] = useState(0)
   const [changes, setChanges] = useState(null)
   const [transport, setTransport] = useState(null)
   const [machineRevisions, setMachineRevisions] = useState({})
   const [machineStates, setMachineStates] = useState({})
   const [connected, setConnected] = useState(false)
+  useEffect(() => {
+    if (!transport || !connected || !production) return
+    let stopped = false
+    let retry
+    const subscribe = () => transport.invoke('SubscribeProductionEvents').catch(() => {
+      if (!stopped) retry = window.setTimeout(subscribe, 5000)
+    })
+    subscribe()
+    return () => {
+      stopped = true
+      window.clearTimeout(retry)
+      transport.invoke('UnsubscribeProductionEvents').catch(() => {})
+    }
+  }, [transport, connected, production])
   const refreshTimer = useRef(null)
   const stateTimer = useRef(null)
   const pendingMachines = useRef(new Set())
@@ -94,14 +109,21 @@ export function useDashboardRealtime(enabled = true, processType = null) {
         setMachineStates(current => ({ ...current, ...updates }))
       }, 300)
     }
+    const refreshAll = () => {
+      issueChanged = true
+      unknownSerial = true
+      setResync(value => value + 1)
+      resultChanged({}, true)
+    }
+    connection.on('RefreshProduction', refreshAll)
     connection.on('ProductionResultReceived', resultChanged)
     connection.on('WorkOrderCompleted', resultChanged)
     connection.on('MachineStateChanged', stateChanged)
     connection.onreconnecting(() => setConnected(false))
     connection.onreconnected(() => {
       retryDelay = 5000
+      refreshAll()
       setConnected(true)
-      connection.invoke('SubscribeProductionEvents').catch(() => {})
     })
     const scheduleRetry = error => {
       if (disposed) return
@@ -118,7 +140,7 @@ export function useDashboardRealtime(enabled = true, processType = null) {
       if (disposed || connection.state !== signalR.HubConnectionState.Disconnected) return
       try {
         await connection.start()
-        connection.invoke('SubscribeProductionEvents').catch(() => {})
+
         if (!disposed) { retryDelay = 5000; setTransport(connection); setConnected(true) }
       } catch (error) {
         scheduleRetry(error)
@@ -137,5 +159,5 @@ export function useDashboardRealtime(enabled = true, processType = null) {
     }
   }, [enabled])
 
-  return { changes, transport, machineRevisions, machineStates, connected }
+  return { changes, transport, machineRevisions, machineStates, connected, resync }
 }

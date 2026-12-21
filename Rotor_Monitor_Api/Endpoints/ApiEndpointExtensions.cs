@@ -1,9 +1,11 @@
+using RotorMonitor.Api.Infrastructure.Services;
+using RotorMonitor.Api.Monitoring.Services;
 namespace RotorMonitor.Api.Endpoints;
 
 using Microsoft.EntityFrameworkCore;
 using RotorMonitor.Api.Data;
 using RotorMonitor.Api.Realtime;
-using RotorMonitor.Api.Services;
+
 
 public static class ApiEndpointExtensions
 {
@@ -30,6 +32,7 @@ public static class ApiEndpointExtensions
             .WithTags("System")
             .WithSummary("Process-local performance counters");
         endpoints.MapSystemJobEndpoints();
+        endpoints.MapMesRoutes();
         var api = endpoints.MapGroup(string.Empty);
         endpoints.MapAuthEndpoints();
         endpoints.MapMachineAppSettingsEndpoints();
@@ -47,10 +50,10 @@ public static class ApiEndpointExtensions
     }
 
     private static async Task<IResult> CheckReadinessAsync(
-        RotorMonitorDbContext db,
+        HttpContext context, RotorMonitorDbContext db,
         CancellationToken cancellationToken)
     {
-        var checks = new Dictionary<string, string>();
+        var checks = new Dictionary<string, string> { ["startup"] = StartupReadiness.IsReady(context.RequestServices) ? "healthy" : "pending" };
         try
         {
             checks["postgresql"] = await db.Database.CanConnectAsync(cancellationToken)

@@ -1,0 +1,14 @@
+.wo-yield-link[role="link"] {
+  display: inline;
+  cursor: pointer;
+  user-select: none;
+  font: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+}
+.wo-yield-link[role="link"]:is(:hover,:focus-visible) {
+  color: #007458;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

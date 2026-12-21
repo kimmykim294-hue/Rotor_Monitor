@@ -1,6 +1,7 @@
 /* eslint-disable react-hooks/set-state-in-effect */
 import { useEffect, useRef, useState } from 'react'
 import { startDurationRefresh } from '../utils/durationRefresh.js'
+import { keepMachineSlots } from '../utils/machineSlots.js'
 
 // Shared visible-only polling lifecycle, bounded request time and cancellation.
 export function useMachineDirectory(loader, dependencies, refreshRevision = 0, changes, machinesOnly = false) {
@@ -17,24 +18,25 @@ export function useMachineDirectory(loader, dependencies, refreshRevision = 0, c
   setState({key,data:null,error:'',loading:true})
   const lifecycle=startDurationRefresh({
    document,timers:window,
+   // Heartbeats update badges directly. Fetch totals and page membership on a bounded cadence.
+   interval:machinesOnly ? 10000 : 30000,
    load:signal=>loaderRef.current({signal}),
-   onData:data=>setState({key,data,error:'',loading:false}),
+   onData:data=>setState(previous=>({
+    key,data:machinesOnly && previous.key===key ? keepMachineSlots(previous.data,data) : data,
+    error:'',loading:false
+   })),
    onError:error=>setState(previous=>({key,data:previous.key===key?previous.data:null,error,loading:false}))
   })
   refreshRef.current=lifecycle.refresh
   return ()=>{ refreshRef.current=null; lifecycle() }
  // A new query already loads the latest data.
  // eslint-disable-next-line react-hooks/exhaustive-deps
- },[key])
+ },[key,machinesOnly])
  useEffect(() => {
-  if (previousChanges.current === changes || !changes) return
+  if (machinesOnly || previousChanges.current === changes || !changes) return
   previousChanges.current = changes
-  const items = state.data?.items
-  if (!machinesOnly || changes.directoryChanged || !items?.length ||
-      items.some(item => changes.machines.includes(item.machineId))) {
-   refreshRef.current?.()
-  }
- }, [changes, machinesOnly, state.data])
+  refreshRef.current?.()
+ }, [changes, machinesOnly])
  useEffect(()=>{
   if(refreshRevision===lastRefreshRevision.current)return
   lastRefreshRevision.current=refreshRevision

@@ -22,7 +22,7 @@ app.Logger.LogInformation("Environment={Environment}; DB={Host}:{Port}/{Database
 
 // Database migrations are an explicit deployment step. API startup must never
 // mutate a production schema or hold an unplanned table lock.
-await app.WarmApplicationAsync();
+
 app.UseRotorMonitorApi();
 app.MapRotorMonitorEndpoints();
 

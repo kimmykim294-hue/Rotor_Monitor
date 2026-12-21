@@ -1,12 +1,13 @@
+using RotorMonitor.Api.MES.Services;
 using System.IdentityModel.Tokens.Jwt;
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
 using RotorMonitor.Api.Domain;
-using RotorMonitor.Api.Services;
+
 
 var now = DateTimeOffset.UtcNow;
-var type = typeof(MesSessionStore).Assembly.GetType("RotorMonitor.Api.Services.MesSyncCredentials")!;
+var type = typeof(MesSessionStore).Assembly.GetType("RotorMonitor.Api.MES.Services.MesSyncCredentials")!;
 var parseLogin = type.GetMethod("FromLoginResponse", BindingFlags.Static | BindingFlags.NonPublic)!;
 var jwt = new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(expires: now.AddHours(1).UtcDateTime));
 foreach (var name in new[] { "token", "accessToken", "access_token", "jwtToken" })

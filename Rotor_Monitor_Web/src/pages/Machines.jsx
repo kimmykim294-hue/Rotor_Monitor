@@ -1,3 +1,4 @@
+import WorkOrderLink from '../components/WorkOrderLink.jsx'
 import { usePageState } from '../hooks/usePageState.js'
 import { useState } from 'react'
 import { Icon, PageTitle } from '../components/Dashboard.jsx'
@@ -141,7 +142,7 @@ export default function Machines({ system, systemKey, machineStates = {}, status
             <div className="compact-values"><span><small>Avg. OP Cycle Time · Current WO</small><strong>{formatOpCycleTime(machine.averageOpCycleTimeSeconds)}</strong></span><span><small>Output today</small><strong>{machine.output.toLocaleString()} <em>pcs</em></strong></span></div>
             {['Alarm', 'Maintenance', 'CALCULATE'].includes(machine.status) && machine.statusMessage && <div className={`machine-error-message ${machine.status === 'Maintenance' ? 'maintenance-message' : machine.status === 'CALCULATE' ? 'calculate-message' : ''}`} title={machine.statusMessage}><Icon name="bell" size={13}/><span>{summarizeAlarmReason(machine.statusMessage)}</span></div>}
             <div className="machine-card-job">
-              {job ? <><div className="machine-job-product"><span><small>Work Order</small><b title={job.workOrder}>{job.workOrder}</b></span><span><small>Model</small><b title={job.model || undefined}>{job.model || '—'}</b></span><span><small>Rotor No</small><b title={job.partNo || undefined}>{job.partNo || '—'}</b></span><span><small>Rotor Name</small><b title={job.partName || undefined}>{job.partName || '—'}</b></span></div>
+              {job ? <><div className="machine-job-product"><span><small>Work Order</small>{job.workOrder && <b><WorkOrderLink value={job.workOrder}/></b>}</span><span><small>Model</small><b title={job.model || undefined}>{job.model || '—'}</b></span><span><small>Rotor No</small><b title={job.partNo || undefined}>{job.partNo || '—'}</b></span><span><small>Rotor Name</small><b title={job.partName || undefined}>{job.partName || '—'}</b></span></div>
                 <small>Part PASS / Part target</small>
                 <strong>{job.actualQty?.toLocaleString() ?? '—'} / {job.targetQty?.toLocaleString() ?? '—'} <small>pcs</small></strong>
                 {progress == null ? <small>{job.partNo ? (job.targetError ?? (job.targetQty === 0 ? 'Part target is 0' : 'No valid planQty for this Part No in WO detail')) : 'Waiting for Part No'}</small>
@@ -161,7 +162,7 @@ export default function Machines({ system, systemKey, machineStates = {}, status
             <header>
               <div>
                 <small>WORK ORDER</small>
-                <h3>{group.workOrder}</h3>
+                <h3><WorkOrderLink value={group.workOrder}/></h3>
                 <p>{group.model || 'Model not available'}</p>
               </div>
               <div className="wo-machine-total">
@@ -170,7 +171,7 @@ export default function Machines({ system, systemKey, machineStates = {}, status
               </div>
             </header>
             {group.mesLock && <div className="wo-mes-lock">
-              <strong>Waiting for MES unlock</strong>
+              <strong>{group.mesLock.holdState?.replaceAll('_', ' ') || 'Waiting for MES unlock'}</strong>
               <span>Next retry {formatDateTime(group.mesLock.nextRetryAt)}</span>
               <span>MES sent <b>{group.mesLock.sent.toLocaleString()}</b> &middot; Outstanding <b>{group.mesLock.outstanding.toLocaleString()}</b></span>
               <details><summary>Lock details</summary>

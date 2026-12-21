@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createApiRequestRunner } from '../utils/apiRequestRunner.js'
 
-export function useApiResource(loader, dependencies = [], refreshKey = 0, timeout = 15000) {
+export function useApiResource(loader, dependencies = [], refreshKey = 0, timeout = 35000) {
  const key=JSON.stringify(dependencies)
  const [state,setState]=useState({key,data:null,loading:true,error:''})
  const loaderRef=useRef(loader)

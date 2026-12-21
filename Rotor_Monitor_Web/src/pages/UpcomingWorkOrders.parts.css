@@ -48,3 +48,4 @@
 .upcoming-table tbody tr.work-not-opened-row td:first-child{box-shadow:inset 4px 0 0 #df6b5d}
 .upcoming-table tbody tr.work-not-opened-row .prep{background:#ffe1dd;color:#a93d30}
 .readiness-cell .prep.closed,.readiness-cell .prep.unavailable{background:#eef2f5;color:#475569}
+.readiness-cell .prep.paused{background:#fff0ce;color:#854900}

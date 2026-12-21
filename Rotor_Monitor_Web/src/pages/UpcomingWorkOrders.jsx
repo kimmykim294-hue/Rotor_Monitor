@@ -1,3 +1,4 @@
+import WorkOrderLink from '../components/WorkOrderLink.jsx'
 import { useRef, useState } from 'react'
 import { rotorApi } from '../api/rotorApi.js'
 import { useApiResource } from '../hooks/useApiResource.js'
@@ -8,6 +9,7 @@ import './UpcomingWorkOrders.parts.css'
 const planningStatuses = {
   Unproduced: { label: 'NOT OPEN', style: 'not-open' },
   InProduction: { label: 'IN PRODUCTION', style: 'in-production' },
+  Paused: { label: 'PAUSED', style: 'paused' },
   Closed: { label: 'CLOSED', style: 'closed' },
 }
 const unavailable = { label: '\u2014', style: 'unavailable' }
@@ -85,7 +87,7 @@ export default function UpcomingWorkOrders() {
         const status = planningStatuses[item.scheduleFlag] ?? unavailable
         return <tr key={item.id} className={status.style === 'not-open' ? 'work-not-opened-row' : undefined}>
         <td className="schedule-cell"><time dateTime={item.dpsStartDate}>{productionDate(item.dpsStartDate)}</time></td>
-        <td className="wo-cell"><strong>{item.workOrder}</strong></td><td className="model-cell">{item.model || '—'}</td>
+        <td className="wo-cell"><strong><WorkOrderLink value={item.workOrder}/></strong></td><td className="model-cell">{item.model || '—'}</td>
         <td><div className="parts-list">{item.partTargets?.length ? item.partTargets.map(part => <div className="part-line" key={part.partNo}><strong>{part.partNo}</strong>{part.partName && <span>{part.partName}</span>}<small>Part target: <b>{part.planQty.toLocaleString()} pcs</b></small></div>) : <span className="no-parts">Waiting for part details</span>}</div></td>
         <td className="wo-target-value"><strong>{item.targetQty?.toLocaleString() ?? '—'}</strong><small>units</small></td>
         <td><div className={`production-progress ${current.actual > 0 ? 'active' : ''}`}><div><strong>{current.actual.toLocaleString()} of {current.target.toLocaleString()} parts</strong><span>{current.percent}%</span></div><div className="progress-track"><i style={{ width: `${current.percent}%` }}/></div><small>{current.actual > 0 ? 'Production data received' : 'No output recorded'}</small></div></td>

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import WorkOrderLink from '../components/WorkOrderLink.jsx'
+import { useEffect, useRef, useState } from 'react'
 import { rotorApi } from '../api/rotorApi.js'
 import { useApiResource } from '../hooks/useApiResource.js'
 import { navigate } from '../useRoute.js'
@@ -32,7 +33,65 @@ function Machines({processType,workOrder,minutes}) {
   </div>)}</div>
 }
 
-export default function OpenOrders({processType,minutes,initialOrder,onClose}) {
+function CloseOrder({item,processType,onDone}) {
+  const dialog=useRef(null)
+  const sending=useRef(false)
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState('')
+  const [note,setNote]=useState('')
+  async function submit(event) {
+    event.preventDefault()
+    if(sending.current || note.trim().length<8) return
+    sending.current=true
+    setBusy(true)
+    setError('')
+    try {
+      const result=await rotorApi.closeWorkOrderProcess(item.workOrder,{
+        processType,expectedUpdatedAt:item.updatedAt,note:note.trim()
+      })
+      if(!result) throw new Error('ไม่พบงาน กรุณารีเฟรชรายการ')
+      dialog.current?.close()
+      onDone(result)
+    } catch(err) {
+      setError(err.message)
+    } finally {
+      sending.current=false
+      setBusy(false)
+    }
+  }
+  return <>
+    <button className="oo-close-action" disabled={item.activity!=='offline' || !item.updatedAt}
+      title="ปิดได้เมื่อไม่มีเครื่องออนไลน์" onClick={()=>dialog.current.showModal()}>Close WO</button>
+    <dialog ref={dialog} className="oo-confirm" aria-label="ยืนยันปิด WO"
+      onCancel={e=>{if(sending.current)e.preventDefault()}} onClose={e=>{e.stopPropagation();setError('');setNote('')}}>
+      <form onSubmit={submit}>
+        <small>{processType.replaceAll('_',' ')}</small>
+        <h3>ปิด WO <WorkOrderLink value={item.workOrder}/>?</h3>
+        <div>{item.model} · PASS {item.actualQty.toLocaleString()} · WO target {item.targetQty.toLocaleString()}</div>
+        {item.parts.map(p=><div key={p.partNo}>{p.partNo} · {p.passQty.toLocaleString()} / {p.targetQty?.toLocaleString() ?? '—'} pcs</div>)}
+        <p>ปิดเฉพาะ Process นี้ ยกเลิกคิวและการส่งซ้ำไป MES รวมถึงรายการที่ส่งไม่สำเร็จ
+          ระบบจะเก็บรายละเอียดรายชิ้นอย่างน้อย 90 วันนับจากเวลาปิด แล้วจึงล้างรายละเอียดโดยเก็บยอดสรุปไว้ การปิดนี้ย้อนกลับไม่ได้</p>
+        <label>เหตุผลในการปิดงาน (8–1,000 ตัวอักษร)
+          <textarea required minLength={8} maxLength={1000} value={note} disabled={busy}
+            onChange={event=>setNote(event.target.value)} rows={3}/>
+        </label>
+        {error && <div role="alert">{error}</div>}
+        <div className="oo-confirm-actions">
+          <button type="button" disabled={busy} onClick={()=>dialog.current.close()}>ยกเลิก</button>
+          <button type="submit" disabled={busy || note.trim().length<8}>{busy?'กำลังปิด…':'ยืนยันปิด WO'}</button>
+        </div>
+      </form>
+    </dialog>
+  </>
+}
+
+export default function OpenOrders({canCloseOrders,processType,minutes,initialOrder,onClose}) {
+  const [notice,setNotice]=useState('')
+  function closed(result) {
+    setNotice(<>ปิด WO <WorkOrderLink value={result.workOrder}/> แล้ว · ยกเลิกรายการ MES {result.cancelled} รายการ · ครบกำหนด Retention {dateFormat.format(new Date(result.retentionDueAt))}</>)
+    setExpanded(null)
+    setRevision(n=>n+1)
+  }
   const [text,setText]=useState(initialOrder || '')
   const [query,setQuery]=useState({search:initialOrder || '',page:1,status:'all'})
   const [expanded,setExpanded]=useState(initialOrder)
@@ -67,6 +126,7 @@ export default function OpenOrders({processType,minutes,initialOrder,onClose}) {
         <button disabled={loading} onClick={()=>setRevision(n=>n+1)}>↻ Refresh</button>
       </div>
     </div>
+    {notice && <div className="oo-notice" role="status">{notice}</div>}
     <div className="oo-list" key={JSON.stringify(query)} aria-busy={loading}>
       {loading ? <p role="status">กำลังโหลดรายการ…</p> : error || !data ? <button onClick={reload}>โหลดอีกครั้ง</button> :
         !data.items.length ? <p>ไม่พบงานที่ตรงกับเงื่อนไข</p> : <>
@@ -75,7 +135,7 @@ export default function OpenOrders({processType,minutes,initialOrder,onClose}) {
             const open=expanded===item.workOrder
             return <div className="oo-entry" key={item.workOrder}>
               <button className="oo-columns" aria-expanded={open} onClick={()=>setExpanded(open?null:item.workOrder)}>
-                <span><strong>{item.workOrder}</strong><small>{item.model}</small></span>
+                <span><strong><WorkOrderLink value={item.workOrder}/></strong><small>{item.model}</small></span>
                 <span className="wo-parts">{item.parts.length ? item.parts.map(part=><RunningPart key={part.partNo} part={part}/>) : <span>{item.actualQty.toLocaleString()} PASS · รอข้อมูล Part</span>}</span>
                 <span><b data-state={item.activity}>{filters[item.activity]}</b> · {item.onlineCount} M/C
                   <small>{item.machineIds.slice(0,3).join(', ')}{item.onlineCount>3 && ' +'+(item.onlineCount-3)}</small>
@@ -86,6 +146,7 @@ export default function OpenOrders({processType,minutes,initialOrder,onClose}) {
               {open && <div className="oo-detail">
                 <div>WO target <strong>{item.targetQty.toLocaleString()}</strong> · Running {item.machineCount} / {item.onlineCount} M/C
                   <button onClick={()=>{onClose();navigate('/wo-yield?workOrder='+encodeURIComponent(item.workOrder))}}>WO Yield →</button>
+                  {canCloseOrders && <CloseOrder item={item} processType={processType} onDone={closed}/>}
                 </div>
                 <Machines processType={processType} workOrder={item.workOrder} minutes={minutes}/>
               </div>}

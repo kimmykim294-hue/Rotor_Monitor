@@ -1,6 +1,6 @@
 namespace RotorMonitor.Api.Domain;
 
-public enum ScheduleFlag : short { Unknown, Unproduced, InProduction, Closed }
+public enum ScheduleFlag : short { Unknown, Unproduced, InProduction, Closed, Paused }
 
 public sealed class PlanningSchedule
 {

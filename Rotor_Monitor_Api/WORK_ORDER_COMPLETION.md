@@ -1,5 +1,26 @@
 # Work order completion
 
+## Manual process closure
+
+Apply migration `20261219160000_ManualOrderClosure` before deploying the API.
+Admin and Rotor_Admin can expand an offline WO in Open Work Orders and choose Close WO.
+The POST to `/work-orders/{workOrder}/complete-process` takes processType,
+expectedUpdatedAt from the open-orders response and a reason in note (8–1000 characters).
+Refresh after a conflict. An online assignment, recent production, a changed summary or
+a concurrent MES delivery blocks closure.
+
+The commit marks only that process MANUAL, records the actor and reason and cancels
+outstanding MES deliveries (MANUAL_CANCELLED). It preserves SENT entries, attempts
+and delivery history. It cannot recall requests already received by MES.
+Manual closure starts the 90-day waiting period at CompletedAt. The scheduled worker
+can archive details only after PurgeAfter and the configured minimum period have elapsed.
+MES confirmation is not required for manually closed processes.
+Daily totals are verified before deletion. Failed or interrupted batches remain due
+for scheduled maintenance. Summary history follows the existing long-term policy.
+A manual closure cannot be reopened through a production extension.
+
+## Automatic completion
+
 Existing result ingestion completes a work order when ActualQty >= TargetQty.
 A fresh heartbeat can also complete the machine's current work order when its
 normalized status is ERROR (ALARM alias) and its trimmed message is exactly

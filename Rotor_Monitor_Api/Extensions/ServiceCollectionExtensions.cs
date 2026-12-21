@@ -1,3 +1,8 @@
+using RotorMonitor.Api.Infrastructure.Services;
+using RotorMonitor.Api.MES.Services;
+using RotorMonitor.Api.Monitoring.Services;
+using RotorMonitor.Api.Planning.Services;
+using RotorMonitor.Api.Production.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
@@ -9,7 +14,7 @@ using System.Threading.RateLimiting;
 using System.Security.Cryptography;
 using RotorMonitor.Api.Data;
 using RotorMonitor.Api.Options;
-using RotorMonitor.Api.Services;
+
 
 namespace RotorMonitor.Api.Extensions;
 
@@ -33,6 +38,8 @@ public static class ServiceCollectionExtensions
         });
         services.AddSignalR();
         services.AddSingleton<RotorMonitor.Api.Realtime.OverviewSubscriptions>();
+        services.AddSingleton<StartupReadiness>();
+        services.AddHostedService(provider => provider.GetRequiredService<StartupReadiness>());
         services.AddHostedService<OverviewBroadcastWorker>();
         services.AddHostedService<MesFailureBroadcastWorker>();
         services.AddSingleton<ProductionBroadcastWorker>();
@@ -125,6 +132,8 @@ public static class ServiceCollectionExtensions
             .Bind(configuration.GetSection(JobControlOptions.SectionName))
             .Validate(x => x.MesDeliveryParallelism is >= 1 and <= 32 && x.MesDeliveryBatchSize is >= 1 and <= 256 &&
                 x.MesRetryBaseSeconds is >= 5 and <= 3600 && x.MesRetryMaximumMinutes is >= 1 and <= 1440 &&
+                x.MesVerificationSeconds is >= 10 and <= 30 && x.MesFailureThreshold is >= 2 and <= 20 &&
+                x.MesPauseSeconds is >= 5 and <= 600 &&
                 x.StaleHeartbeatMinutes is >= 2 and <= 120, "Invalid job-control settings.")
             .ValidateOnStart();
         services.AddMemoryCache();
@@ -172,38 +181,21 @@ public static class ServiceCollectionExtensions
                 }));
         });
         services.AddSingleton(TimeProvider.System);
-        services.AddScoped<ShiftResolver>();
-        services.AddScoped<ProductionResultService>();
-        services.AddScoped<WorkOrderCompletionNotifier>();
-        services.AddScoped<WorkOrderService>();
-        services.AddScoped<WorkOrderAutoProvisionService>();
-        services.AddScoped<MachineRegistrationService>();
-        services.AddScoped<MachineService>();
-        services.AddScoped<MachineProductionHistoryService>();
-        services.AddScoped<MachineActivityTimelineService>();
-        services.AddScoped<ResultQueryService>();
+        services.AddProductionModule();
+        services.AddPlanningModule();
+        services.AddMonitoringModule();
+        services.AddInfrastructureModule();
+        services.AddMESModule();
         services.AddHttpContextAccessor();
-        services.AddScoped<DashboardQueryService>();
-        services.AddScoped<ProductionHourlySummaryService>();
-        services.AddScoped<OperatorHourlySummaryService>();
-        services.AddScoped<OperatorPerformanceService>();
-        services.AddScoped<MonthlyRankingService>();
         services.AddHostedService<MonthlyRankingWorker>();
-        services.AddScoped<ProductionIssueService>();
-        services.AddScoped<RetentionMaintenanceService>();
-        services.AddScoped<DatabaseDiagnosticsService>();
         services.AddHostedService<DatabaseMonitoringWorker>();
-        services.AddScoped<MesArchiveService>();
-        services.AddScoped<ModelProfileService>();
-        services.AddScoped<MesSessionStore>();
-        services.AddScoped<PlanningPreparationService>();
-        services.AddScoped<PlanningSyncService>();
-        services.AddSingleton<SystemJobMonitor>();
         services.AddHostedService<PlanningSyncWorker>();
         services.AddHostedService<PlanningPreparationWorker>();
         services.AddHostedService<RetentionWorker>();
         services.AddHostedService<ProductionIssueWorker>();
         services.AddHostedService<MesDeliveryWorker>();
+        services.AddHostedService<MesYieldAuditWorker>();
+        services.AddHostedService<VerifiedRouteRecoveryWorker>();
         services.AddHostedService<WorkOrderGroupBackfillWorker>();
         services.AddHttpClient<ExternalWorkOrderClient>((provider, client) =>
         {
@@ -218,13 +210,17 @@ public static class ServiceCollectionExtensions
             client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
             client.MaxResponseContentBufferSize = options.MaximumResponseMegabytes * 1024L * 1024L;
         });
-        services.AddHttpClient("MesData", (provider, client) =>
+        static void ConfigureMesData(IServiceProvider provider, HttpClient client)
         {
             var options = provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<MesArchiveOptions>>().Value;
             client.BaseAddress = new Uri(options.DataBaseUrl, UriKind.Absolute);
             client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
             client.MaxResponseContentBufferSize = options.MaximumResponseMegabytes * 1024L * 1024L;
-        });
+        }
+        services.AddHttpClient("MesData", ConfigureMesData).AddHttpMessageHandler<MesTrafficHandler>();
+        services.AddHttpClient("MesProductionWrite", ConfigureMesData)
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false })
+            .AddHttpMessageHandler<MesTrafficHandler>();
         services.AddHttpClient<PlanningApiClient>((provider, client) =>
         {
             var options = provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<PlanningOptions>>().Value;
@@ -247,11 +243,36 @@ public static class ServiceCollectionExtensions
         if (string.IsNullOrWhiteSpace(rotorMonitorConnection))
             throw new InvalidOperationException(
                 "ConnectionStrings:RotorMonitor is required. Set the ConnectionStrings__RotorMonitor environment variable.");
-        services.AddDbContextPool<RotorMonitorDbContext>((provider, options) =>
-            options.UseNpgsql(rotorMonitorConnection, npgsql =>
+        // Carve the worker budget out of the configured per-instance connection ceiling.
+        var requestPool = new Npgsql.NpgsqlConnectionStringBuilder(rotorMonitorConnection);
+        var available = requestPool.MaxPoolSize - Math.Max(1, requestPool.MinPoolSize);
+        var workerLimit = configuration.GetValue("Performance:WorkerConnections",
+            Math.Min(16, Math.Min(available, Math.Max(2, requestPool.MaxPoolSize / 4))));
+        if (workerLimit < 2 || workerLimit > available || requestPool.MaxPoolSize - workerLimit < 2)
+            throw new InvalidOperationException("Both database pools require at least two connections, including the MES advisory session.");
+        requestPool.MaxPoolSize -= workerLimit;
+        services.AddPooledDbContextFactory<RotorMonitorDbContext>((provider, options) =>
+            options.UseNpgsql(requestPool.ConnectionString, npgsql =>
                     npgsql.CommandTimeout(performance.DatabaseCommandTimeoutSeconds))
-                .AddInterceptors(provider.GetRequiredService<PerformanceDbCommandInterceptor>()),
+                .AddInterceptors(provider.GetRequiredService<PerformanceDbCommandInterceptor>(), provider.GetRequiredService<PerformanceMetrics>().Requests),
             performance.DbContextPoolSize);
+        services.AddScoped<WorkerDatabaseScope>();
+        services.AddSingleton(provider =>
+        {
+            var builder = new Npgsql.NpgsqlConnectionStringBuilder(rotorMonitorConnection);
+            var limit = workerLimit;
+            builder.ApplicationName = "RotorMonitor.Workers";
+            builder.MinPoolSize = 0;
+            builder.MaxPoolSize = limit;
+            var interceptor = provider.GetRequiredService<PerformanceDbCommandInterceptor>();
+            var options = new DbContextOptionsBuilder<RotorMonitorDbContext>()
+                .UseNpgsql(builder.ConnectionString, pg => pg.CommandTimeout(performance.DatabaseCommandTimeoutSeconds))
+                .AddInterceptors(interceptor, provider.GetRequiredService<PerformanceMetrics>().Workers).Options;
+            return new Microsoft.EntityFrameworkCore.Infrastructure.PooledDbContextFactory<RotorMonitorDbContext>(options, limit);
+        });
+        services.AddScoped(provider => provider.GetRequiredService<WorkerDatabaseScope>().Background
+            ? provider.GetRequiredService<Microsoft.EntityFrameworkCore.Infrastructure.PooledDbContextFactory<RotorMonitorDbContext>>().CreateDbContext()
+            : provider.GetRequiredService<IDbContextFactory<RotorMonitorDbContext>>().CreateDbContext());
         var allowedOrigins = configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
         services.AddCors(options => options.AddDefaultPolicy(policy =>
             policy.WithOrigins(allowedOrigins).AllowAnyHeader().AllowAnyMethod().AllowCredentials().WithExposedHeaders("ETag")));

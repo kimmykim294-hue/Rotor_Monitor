@@ -5,13 +5,20 @@ ASP.NET Core API for machine-result ingestion and dashboard summaries.
 For separate Dev/Production settings, Task Scheduler deployment and Admin-only
 production Swagger, see [deployment instructions](../deployment/README.md).
 
+MES send reservations are persisted in PostgreSQL. See [database dispatch](../deployment/database-mes-dispatch.md) before upgrading.
+
 ## Project structure
+
+Each module registers its services in its own module file. Hosted services start in the order defined by ServiceCollectionExtensions. Shared EF mappings and migrations remain in Data.
 
 ```text
 Endpoints/    HTTP routes only; receives requests and returns responses
-Services/     business rules, ingestion, summary updates and read queries
+Production/       Validation, Ingestion, Aggregation
+MES/              Clients, Routing, Delivery, Verification, Recovery
+Planning/         Synchronization, Preparation, WorkOrderStatus
+Monitoring/       Dashboard, Health, SystemJobs
+Infrastructure/   Database, BackgroundJobs, Realtime
 Contracts/    request/response payload contracts
-Validation/   request validation that is independent from business logic
 Domain/       database entities, one entity per file
 Data/         EF Core DbContext and PostgreSQL migrations
 Options/      settings bound from appsettings or environment variables

@@ -1,6 +1,7 @@
+import WorkOrderLink from '../components/WorkOrderLink.jsx'
 import './MachineDetail.css'
 import { usePageState } from '../hooks/usePageState.js'
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { PageTitle, Icon, Stat, SectionHead, MesLogTable } from '../components/Dashboard.jsx'
 import ProductionChart from '../components/ProductionResultsChart.jsx'
 import { formatDateTime, formatOpCycleTime, rotorApi, toLogRow } from '../api/rotorApi.js'
@@ -87,7 +88,7 @@ function MachineDetailContent({ machineId, system, systemKey, goBack, revision, 
   const [parameter, setParameter] = usePageState('pages/MachineDetail.jsx:parameter', 'RPM_Ref', undefined,
     value => measurementOptions.some(([key]) => key === value))
   const isBalance = systemKey === 'balance'
-  const period = useMemo(() => ({ ...utcPeriod(days), processType: system.processType, summary:true }), [days, system.processType, revision])
+  const period = { ...utcPeriod(days), processType: system.processType, summary:true }
   const dashboard = useApiResource(options => rotorApi.machineDashboard(machineId, period, options), [machineId, days, system.processType], revision)
   const results = useApiResource(options => rotorApi.machineResults(machineId, { page: 1, includeTotal: false, includeTestCycleTime: false, pageSize: 5, ...period }, options), [machineId, days, system.processType], revision)
   const parameterTrend = useApiResource(options => chartMode === 'parameter' ? rotorApi.machineParameterTrend(machineId, { ...period, parameter, bucket: days === 1 ? 'hour' : 'day' }, options) : Promise.resolve(null), [system.processType, machineId, days, chartMode, parameter], revision)
@@ -154,7 +155,7 @@ function MachineDetailContent({ machineId, system, systemKey, goBack, revision, 
       <article className="panel job-panel">
         <SectionHead title={live.machine.hasCurrentProduction && (liveState?.processType || live.machine.currentProcessType) === system.processType ? 'Current Production' : 'Latest Production'} sub={`${isBalance ? 'Balance' : 'Insert'} job information`}/>
         <dl>
-          <div><dt>Work Order</dt><dd>{live?.machine?.currentWorkOrder || '—'}</dd></div>
+          <div><dt>Work Order</dt><dd><WorkOrderLink value={live?.machine?.currentWorkOrder}/></dd></div>
           <div><dt>Model</dt><dd>{workOrder?.model || machine.model}</dd></div>
           <div><dt>Latest Part No.</dt><dd>{workOrder?.partNo || '—'}</dd></div>
           <div><dt>Latest Part Name</dt><dd>{workOrder?.partName || '—'}</dd></div>

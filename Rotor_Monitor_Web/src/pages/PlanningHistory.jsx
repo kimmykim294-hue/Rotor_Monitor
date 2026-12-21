@@ -1,0 +1,6 @@
+import { formatDateTime } from '../api/rotorApi.js'
+import JobsPagination from './JobsPagination.jsx'
+
+export default function PlanningHistory({ data, setSection, planning, setPlanningPage, setPlanningPageSize }) {
+  return <section className="jobs-panel"><div className="jobs-panel-head"><div><h2>Planning run history</h2><p>Recent schedule syncs and their results.</p></div><button className="planning-close" onClick={() => setSection('overview')}>Close</button></div><div className="jobs-table"><table><thead><tr><th>TYPE</th><th>STATUS</th><th>STARTED</th><th>DURATION</th><th>SCHEDULES</th><th>DISCOVERED</th><th>DETAIL</th></tr></thead><tbody>{(data?.recentPlanningRuns || []).map((run, index) => <tr key={`${run.type}-${run.startedAt}-${index}`}><td>{run.type}</td><td><span className={`job-status ${run.status.toLowerCase()}`}>{run.status}</span></td><td>{formatDateTime(run.startedAt)}</td><td>{run.completedAt ? `${Math.max(0, new Date(run.completedAt) - new Date(run.startedAt)).toLocaleString()} ms` : 'Running'}</td><td>{run.scheduleCount}</td><td>{run.preparedCount}</td><td className="job-detail">{run.error || '—'}</td></tr>)}</tbody></table></div><JobsPagination value={planning} setPage={setPlanningPage} setPageSize={value => { setPlanningPage(1); setPlanningPageSize(value) }}/></section>
+}

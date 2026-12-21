@@ -1,3 +1,4 @@
+import WorkOrderLink from './WorkOrderLink.jsx'
 const iconPaths={settings:<><path d="M10 2h4l.8 3 2 .9 2.8-1.5 2 3.5-2.2 2.1v2l2.2 2.1-2 3.5-2.8-1.5-2 .9-.8 3h-4l-.8-3-2-.9-2.8 1.5-2-3.5 2.2-2.1v-2L2.4 7.9l2-3.5 2.8 1.5 2-.9L10 2Z"/><circle cx="12" cy="11" r="3"/></>,profile:<><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6m-6 4h6m-6 4h4"/></>,grid:<><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></>,machine:<><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8"/><path d="M12 4V1m0 22v-3M4 12H1m22 0h-3"/></>,list:<><path d="M9 6h12M9 12h12M9 18h12M3 6h.01M3 12h.01M3 18h.01"/></>,search:<><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></>,bell:<><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></>,chev:<path d="m9 18 6-6-6-6"/>,down:<path d="m6 9 6 6 6-6"/>,back:<path d="m15 18-6-6 6-6"/>,check:<path d="m5 12 4 4L19 6"/>,clock:<><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>,refresh:<><path d="M20 6v5h-5"/><path d="M4 18v-5h5"/><path d="M6.1 9a7 7 0 0 1 11.5-2.6L20 11M4 13l2.4 4.6A7 7 0 0 0 17.9 15"/></>,link:<><path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/></>,calendar:<><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></>,download:<><path d="M12 3v12m-4-4 4 4 4-4M5 20h14"/></>,bolt:<path d="m13 2-9 12h7l-1 8 9-12h-7Z"/>}
 const Icon=({name,size=20})=><svg className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{iconPaths[name]}</svg>
 
@@ -101,7 +102,7 @@ export function MesLogTable({ rows, ...props }) {
   </>
 }
 
-function LogTable({rows,showPartNo=false,detailed,onOpenRecord,showMachine=false,showMesStatus=false,onOpenMesStatus,showOpCycleTime=false,showTestCycleTime=true}){return <div className="table-wrap"><table><thead><tr>{['TIME',...(showMachine?['MACHINE']:[]),'OPERATOR ID',showPartNo?'PART NO':'SERIAL NUMBER','WORK ORDER','MODEL','SHIFT',...(detailed?[...(showTestCycleTime?['TEST CYCLE TIME']:[]),...(showOpCycleTime?['OP CYCLE TIME']:[]),'END TIME']:[]),'OUTPUT',...(showMesStatus?['PRODUCTION TYPE','MES STATUS']:[]),''].map((x,i)=><th key={i}>{x}</th>)}</tr></thead><tbody>{rows.map((r,index)=>{const recordKey=r.eventId||r.serial;return <tr className={onOpenRecord?'clickable-row':''} key={`${recordKey}-${index}`} onClick={onOpenRecord?()=>onOpenRecord(recordKey):undefined}><td><span className="time"><i/>{r.time}</span></td>{showMachine&&<td><span className="table-machine"><strong>{r.machineName||r.machine||'—'}</strong><small>{r.machine&&r.machine!==r.machineName?r.machine:''}</small></span></td>}<td>{r.operation}</td><td><strong>{showPartNo?(r.partNo||'—'):r.serial}</strong></td><td>{r.work}</td><td>{r.model}</td><td>{r.shift}</td>{detailed&&<>{showTestCycleTime && <td>{r.cycleTime}</td>}{showOpCycleTime && <td title={r.opCycleDescription}>{r.opCycleTime}</td>}<td>{r.end}</td></>}<td><span className={'output '+r.output.toLowerCase()}><Icon name={r.output==='PASS'?'check':'clock'} size={12}/>{r.output}</span></td>{showMesStatus && <><td>{r.extensionNo ? <span className="extra-production">Overproduction #{r.extensionNo}</span> : 'Normal'}</td><td><MesStatus row={r} onOpen={onOpenMesStatus}/></td></>}<td><button aria-label={onOpenRecord?`View balance detail for ${r.serial}`:'View record'} onClick={event=>{event.stopPropagation();onOpenRecord?.(recordKey)}}><Icon name="chev" size={15}/></button></td></tr>})}</tbody></table></div>}
+function LogTable({rows,showPartNo=false,detailed,onOpenRecord,showMachine=false,showMesStatus=false,onOpenMesStatus,showOpCycleTime=false,showTestCycleTime=true}){return <div className="table-wrap"><table><thead><tr>{['TIME',...(showMachine?['MACHINE']:[]),'OPERATOR ID',showPartNo?'PART NO':'SERIAL NUMBER','WORK ORDER','MODEL','SHIFT',...(detailed?[...(showTestCycleTime?['TEST CYCLE TIME']:[]),...(showOpCycleTime?['OP CYCLE TIME']:[]),'END TIME']:[]),'OUTPUT',...(showMesStatus?['PRODUCTION TYPE','MES STATUS']:[]),''].map((x,i)=><th key={i}>{x}</th>)}</tr></thead><tbody>{rows.map((r,index)=>{const recordKey=r.eventId||r.serial;return <tr className={onOpenRecord?'clickable-row':''} key={`${recordKey}-${index}`} onClick={onOpenRecord?()=>onOpenRecord(recordKey):undefined}><td><span className="time"><i/>{r.time}</span></td>{showMachine&&<td><span className="table-machine"><strong>{r.machineName||r.machine||'—'}</strong><small>{r.machine&&r.machine!==r.machineName?r.machine:''}</small></span></td>}<td>{r.operation}</td><td><strong>{showPartNo?(r.partNo||'—'):r.serial}</strong></td><td><WorkOrderLink value={r.work}/></td><td>{r.model}</td><td>{r.shift}</td>{detailed&&<>{showTestCycleTime && <td>{r.cycleTime}</td>}{showOpCycleTime && <td title={r.opCycleDescription}>{r.opCycleTime}</td>}<td>{r.end}</td></>}<td><span className={'output '+r.output.toLowerCase()}><Icon name={r.output==='PASS'?'check':'clock'} size={12}/>{r.output}</span></td>{showMesStatus && <><td>{r.extensionNo ? <span className="extra-production">Overproduction #{r.extensionNo}</span> : 'Normal'}</td><td><MesStatus row={r} onOpen={onOpenMesStatus}/></td></>}<td><button aria-label={onOpenRecord?`View balance detail for ${r.serial}`:'View record'} onClick={event=>{event.stopPropagation();onOpenRecord?.(recordKey)}}><Icon name="chev" size={15}/></button></td></tr>})}</tbody></table></div>}
 
 export { Icon, Sidebar, Topbar, PageTitle, Stat, ProductionComboChart as ProductionChart, StatusPanel, SectionHead, MachineCard, RecentLogs, LogTable }
 function MesStatus({ row, onOpen }) {
@@ -115,6 +116,11 @@ function MesStatus({ row, onOpen }) {
     SENT: 'Sent',
     SENT_PENDING_PROFILE: 'Sent · verifying profile',
     UNVERIFIED: 'Unverified',
+    MANUAL_CANCELLED: 'Manually cancelled',
+    RECOVERED: 'Route recovered',
+    LINE_LOCKED: 'Line locked',
+    WO_PAUSED: 'WO paused',
+    WO_NOT_OPEN: 'WO not open',
     WAITING_MES_UNLOCK: 'Waiting MES Unlock',
     NEEDS_REVIEW: 'Needs review',
     MES_FULL: 'MES Full',
@@ -123,7 +129,7 @@ function MesStatus({ row, onOpen }) {
     EXCLUDED_NG: 'Excluded (NG)',
   }
   if (!row.mesStatus) return '—'
-  const label = labels[row.mesStatus] ?? row.mesStatus
+  const label = labels[row.mesLock?.holdState || row.mesStatus] ?? row.mesStatus
   return <button type="button" title={row.mesDetail || undefined} aria-label={label + " — delivery history"}
     className={`mes-delivery-badge mes-delivery-badge--${row.mesStatus.toLowerCase()}`}
     onClick={event => { event.stopPropagation(); onOpen?.(row) }}>

@@ -1,6 +1,10 @@
+using RotorMonitor.Api.Infrastructure.Services;
+using RotorMonitor.Api.Monitoring.Services;
+using RotorMonitor.Api.Planning.Services;
+using RotorMonitor.Api.Production.Services;
 using Microsoft.AspNetCore.Mvc;
 using RotorMonitor.Api.Contracts;
-using RotorMonitor.Api.Services;
+
 using Microsoft.EntityFrameworkCore;
 using RotorMonitor.Api.Data;
 using RotorMonitor.Api.Domain;
@@ -11,6 +15,12 @@ public static class WorkOrderEndpoints
 {
     public static RouteGroupBuilder MapWorkOrderEndpoints(this RouteGroupBuilder group)
     {
+        group.MapPost("/work-orders/{workOrder}/complete-process", (string workOrder, ManualCloseRequest input,
+            HttpContext http, RetentionMaintenanceService retention, WorkOrderCompletionNotifier notifier,
+            CancellationToken ct) =>
+            retention.CloseProcessAsync(workOrder, input, http.User, notifier, ct))
+            .RequireAuthorization(policy => policy.RequireAuthenticatedUser().RequireAssertion(
+                context => RotorMonitor.Api.Extensions.AdminAccess.IsAdmin(context.User)));
         group.MapGet("/work-orders/retention", async (RotorMonitorDbContext db, TimeProvider clock,
             string? status, string? search, int? page, string? cursor, string? processType, CancellationToken cancellationToken) =>
         {
@@ -62,6 +72,7 @@ public static class WorkOrderEndpoints
                     x.Status,
                     x.CompletedAt,
                     x.PurgeAfter,
+                    x.CompletedBy, x.CompletionNote,
                     x.DetailRetentionStartedAt,
                     x.DetailRetentionCompletedAt,
                     x.UpdatedAt,
@@ -91,6 +102,7 @@ public static class WorkOrderEndpoints
                     quantitySource = parts.Length == 0 ? "LEGACY" : "LOCAL_PART_TARGETS",
                     parts = parts.Select(p => new { p.PartNo, p.ActualQty, p.TargetQty }),
                     x.ProcessType, x.Status, x.CompletedAt, x.PurgeAfter,
+                    x.CompletedBy, x.CompletionNote,
                     x.DetailRetentionStartedAt, x.DetailRetentionCompletedAt, x.CompletionSource
                 };
             }).ToList();

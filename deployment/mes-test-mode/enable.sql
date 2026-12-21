@@ -16,10 +16,10 @@ END $$;
 CREATE OR REPLACE TRIGGER mark_mes_test_result BEFORE INSERT ON public.mes_delivery
     FOR EACH ROW EXECUTE FUNCTION public.mark_mes_test_result();
 CREATE OR REPLACE TRIGGER protect_mes_test_result BEFORE UPDATE ON public.mes_delivery
-    FOR EACH ROW WHEN (OLD.test_excluded) EXECUTE FUNCTION public.protect_mes_test_result();
+    FOR EACH ROW WHEN (OLD.test_excluded AND NEW.state<>16) EXECUTE FUNCTION public.protect_mes_test_result();
 ALTER TABLE public.mes_delivery ENABLE TRIGGER mark_mes_test_result;
-CREATE OR REPLACE FUNCTION public.pause_mes_claims() RETURNS trigger LANGUAGE plpgsql AS $
-BEGIN RETURN NULL; END $;
+CREATE OR REPLACE FUNCTION public.pause_mes_claims() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RETURN NULL; END $$;
 CREATE OR REPLACE TRIGGER pause_mes_claims BEFORE UPDATE ON public.mes_delivery
     FOR EACH ROW WHEN (NEW.state=public.mes_delivery_state_code('SENDING') AND NEW.attempts>OLD.attempts)
     EXECUTE FUNCTION public.pause_mes_claims();

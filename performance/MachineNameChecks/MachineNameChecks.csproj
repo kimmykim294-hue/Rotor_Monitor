@@ -1,4 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net9.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
-  <ItemGroup><Compile Include="../../Rotor_Monitor_Api/Services/MachineDisplayName.cs" Link="MachineDisplayName.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="../../Rotor_Monitor_Api/Monitoring/Dashboard/MachineDisplayName.cs" Link="MachineDisplayName.cs" /></ItemGroup>
 </Project>

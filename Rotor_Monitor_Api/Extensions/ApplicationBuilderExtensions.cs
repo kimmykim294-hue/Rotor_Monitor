@@ -1,5 +1,10 @@
+using RotorMonitor.Api.Infrastructure.Services;
+using RotorMonitor.Api.MES.Services;
+using RotorMonitor.Api.Monitoring.Services;
+using RotorMonitor.Api.Planning.Services;
+using RotorMonitor.Api.Production.Services;
 using Microsoft.AspNetCore.Diagnostics;
-using RotorMonitor.Api.Services;
+
 using Microsoft.Extensions.Options;
 using RotorMonitor.Api.Options;
 using System.Diagnostics;
@@ -11,6 +16,16 @@ public static class ApplicationBuilderExtensions
     public static WebApplication UseRotorMonitorApi(this WebApplication app)
     {
         app.UseCors();
+        app.Use(async (context, next) =>
+        {
+            if (!StartupReadiness.IsReady(app.Services) && !context.Request.Path.StartsWithSegments("/health"))
+            {
+                context.Response.Headers.RetryAfter = "5";
+                await Results.Problem(statusCode: 503, title: "Database initialization pending").ExecuteAsync(context);
+                return;
+            }
+            await next();
+        });
         app.UseResponseCompression();
         app.UseRequestTimeouts();
         app.UseMiddleware<PerformanceMetricsMiddleware>();
@@ -20,22 +35,6 @@ public static class ApplicationBuilderExtensions
         app.UseAuthorization();
         app.UseExceptionHandler(errorApp => errorApp.Run(WriteProblemAsync));
         return app;
-    }
-
-    public static async Task WarmApplicationAsync(
-        this WebApplication app,
-        CancellationToken cancellationToken = default)
-    {
-        await using var scope = app.Services.CreateAsyncScope();
-        var performance = scope.ServiceProvider.GetRequiredService<IOptions<PerformanceOptions>>().Value;
-        if (performance.WarmOverviewOnStartup)
-        {
-            var started = Stopwatch.GetTimestamp();
-            await scope.ServiceProvider.GetRequiredService<DashboardQueryService>()
-                .GetOverviewAsync(cancellationToken, 1);
-            app.Logger.LogInformation("Overview startup warm-up completed in {ElapsedMilliseconds} ms.",
-                Stopwatch.GetElapsedTime(started).TotalMilliseconds);
-        }
     }
 
     private static async Task WriteProblemAsync(HttpContext context)

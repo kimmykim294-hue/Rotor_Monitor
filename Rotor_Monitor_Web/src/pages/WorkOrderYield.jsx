@@ -1,3 +1,5 @@
+import TraceLink from '../components/TraceLink.jsx'
+import WorkOrderLink from '../components/WorkOrderLink.jsx'
 import { useEffect, useRef, useState } from 'react'
 import { rotorApi, formatDateTime, formatOpCycleTime } from '../api/rotorApi.js'
 import { Icon } from '../components/Dashboard.jsx'
@@ -54,7 +56,7 @@ function ExportPartsDialog({ workOrder, processType, onClose }) {
   return <dialog ref={dialog} className="wo-export" aria-label="Export all machines"
     onCancel={event => busy ? event.preventDefault() : onClose()}>
     <h3>Export all machines · {processName}</h3>
-    <p>WO {workOrder} · One Excel file with all test attempts for the selected parts.</p>
+    <p>WO <WorkOrderLink value={workOrder}/> · One Excel file with all test attempts for the selected parts.</p>
     {resource.loading ? <p>Loading parts…</p> : resource.error ? <p role="alert">{resource.error}</p>
       : !parts.length ? <p>No retained results for this work order.</p> : <>
         <label><input type="checkbox" disabled={busy} checked={selected.length === parts.length}
@@ -159,7 +161,7 @@ function GroupYieldDialog({ workOrder, processType, title, groupBy, close }) {
 
   return <dialog ref={dialog} className="weight-dialog" aria-labelledby="weight-title" onCancel={close}>
     <header>
-      <div><small>{title} &middot; WO {workOrder}</small>
+      <div><small>{title} &middot; WO <WorkOrderLink value={workOrder}/></small>
         <h2 id="weight-title">Yield by {byAngle ? 'Angle' : 'Weight Group'}</h2>
       </div>
       <button type="button" onClick={reload} disabled={loading}><Icon name="refresh" size={16}/>Refresh</button>
@@ -430,12 +432,12 @@ export default function WorkOrderYield({ canApprove = false }) {
         placeholder="Enter WO number" required onChange={event => setDraft(event.target.value)}/>
       <button type="submit"><Icon name="search" size={18}/>Search WO</button></div>
     </form>
-    {workOrder && loading && <p role="status">Loading results for WO {workOrder}…</p>}
+    {workOrder && loading && <p role="status">Loading results for WO <WorkOrderLink value={workOrder}/>…</p>}
     {workOrder && !loading && error && <p role="alert">Could not load WO yield. {error}</p>}
-    {workOrder && !loading && !error && !data && <p role="status">Work order {workOrder} was not found.</p>}
+    {workOrder && !loading && !error && !data && <p role="status">Work order <WorkOrderLink value={workOrder}/> was not found.</p>}
     {data && !error && <div className="wo-yield-report" aria-busy={loading}>
       <section className="wo-yield-identity">
-        <div><small>WORK ORDER</small><h2>{data.workOrder}</h2>
+        <div><small>WORK ORDER</small><h2><WorkOrderLink value={data.workOrder}/></h2><TraceLink wo={data.workOrder}/>
           <p>{data.model ? `Model ${data.model}` : 'Model not available'}</p></div>
         <div><small>TARGET QUANTITY</small><strong>{formatQty(data.targetQty)} <span>pcs</span></strong></div>
       </section>

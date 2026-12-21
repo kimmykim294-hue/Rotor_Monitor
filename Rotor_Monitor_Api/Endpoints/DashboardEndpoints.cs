@@ -1,6 +1,7 @@
+using RotorMonitor.Api.Monitoring.Services;
 using Microsoft.AspNetCore.Mvc;
 using RotorMonitor.Api.Contracts;
-using RotorMonitor.Api.Services;
+
 using RotorMonitor.Api.Realtime;
 
 namespace RotorMonitor.Api.Endpoints;

@@ -1,3 +1,5 @@
+import TraceLink from '../components/TraceLink.jsx'
+import WorkOrderLink from './WorkOrderLink.jsx'
 import { useEffect, useRef } from 'react'
 import './DeliveryHistory.css'
 
@@ -23,7 +25,7 @@ export function DeliveryHistory({ row, close, retry, retrying, retryError }) {
   return <dialog ref={dialog} className="delivery-dialog" aria-labelledby="delivery-title"
     onCancel={event => { event.preventDefault(); close() }}>
     <header>
-      <div><h2 id="delivery-title">MES delivery history</h2><p>{row.serial} · WO {row.work}</p></div>
+      <div><h2 id="delivery-title">MES delivery history</h2><p>{row.serial} · WO <WorkOrderLink value={row.work}/> <TraceLink wo={row.work} part={row.partNo}/></p></div>
       <button type="button" aria-label="Close delivery history" onClick={close}>×</button>
     </header>
     <div className="delivery-dialog-body">

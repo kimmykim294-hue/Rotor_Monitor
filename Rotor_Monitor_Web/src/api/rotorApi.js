@@ -52,6 +52,9 @@ function queryString(values) {
 }
 
 export const rotorApi = {
+  closeWorkOrderProcess: (workOrder, body) => request(`/work-orders/${encodeURIComponent(workOrder)}/complete-process`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  }),
   openOrders: (filters, options) => request(`/dashboard/open-orders${queryString(filters)}`, options),
   machineSettings: async options => {
     try {
@@ -69,9 +72,14 @@ export const rotorApi = {
     headers: { 'Content-Type': 'application/json', ...(etag ? { 'If-Match': etag } : { 'If-None-Match': '*' }) },
     body: json,
   }, { noContent: true }),
+  mesRoutes: (filters, options) => request('/api/mes/routes' + queryString(filters), options),
+  routeTrace: (wo, tab, filters, options) => request('/api/mes/routes/' + encodeURIComponent(wo) + '/' + tab + queryString(filters), options),
   systemJobs: (filters, options) => request(`/system/jobs${queryString(filters)}`, options),
   databaseStorage: (filters, options) => request(`/system/database/storage${queryString(filters)}`, options),
   mesDeliveryQueue: (filters, options) => request(`/system/mes-delivery-queue${queryString(filters)}`, options),
+  cancelMesDelivery: (resultId, updatedAt) => request('/system/mes-delivery-queue/' + resultId + '/cancel', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ updatedAt }),
+  }),
   mesFailureStatus: options => request('/system/mes-delivery-failures/status', options),
   mesDeliveryFailures: (filters, options) => request(`/system/mes-delivery-failures${queryString(filters)}`, options),
   setMesFailureHidden: (resultId, updatedAt, hidden) => request(`/system/mes-delivery-failures/${resultId}/visibility`, {
@@ -157,8 +165,11 @@ export const rotorApi = {
   }),
   rotorHistory: workOrder => request(`/model-profiles/rotor-history${queryString({workOrder})}`),
   routeRecovery: (id, options) => request(`/model-profiles/deliveries/${id}/recovery`, options),
-  recoverRoute: (id, station, updatedAt) => request(`/model-profiles/deliveries/${id}/recovery`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ station, updatedAt }),
+  recheckSerial: (id, updatedAt) => request(`/model-profiles/deliveries/${id}/recovery/recheck`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ updatedAt }),
+  }),
+  recoverRoute: (id, station, updatedAt, queueOnly = false) => request(`/model-profiles/deliveries/${id}/recovery`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ station, updatedAt, queueOnly }),
   }),
   retryDelivery: id => request(`/model-profiles/deliveries/${id}/retry`, { method: 'POST' }, { noContent: true }),
   deliveryHistory: (id,options) => request(`/model-profiles/deliveries/${id}/history`,options),

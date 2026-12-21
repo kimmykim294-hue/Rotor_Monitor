@@ -1,3 +1,4 @@
+import WorkOrderLink from './WorkOrderLink.jsx'
 import { useState } from 'react'
 import { usePageState } from '../hooks/usePageState.js'
 import { rotorApi, formatDateTime } from '../api/rotorApi.js'
@@ -50,10 +51,10 @@ export default function WorkOrderRetention({ onSelect,processType }) {
       <div className="retention-list-meta"><span>{data ? `${data.total.toLocaleString()} work orders${search ? ' matching search' : ''}` : 'Work orders'}</span><span role="status">{loading ? 'Updating…' : 'Dates shown in Thailand time'}</span></div>
       <div className="table-wrap retention-table-wrap"><table className="retention-table"><thead><tr><th>Work order / Model</th><th>Actual / Target</th><th>WO completed</th><th>{retentionDateLabel}</th><th>Status</th><th><span className="retention-sr-only">Open work order</span></th></tr></thead><tbody>
         {data?.items.map(item => { const state = retentionState(item, data.serverTime); const processLabel = item.processType === 'ACTIVE_BALANCE' ? 'Balance' : item.processType === 'AUTO_INSERT_MAGNET_RUBBER' ? 'Insert' : item.processType; return <tr key={`${item.workOrder}:${item.processType}`}>
-          <td><button className="retention-wo-link" onClick={() => onSelect(item.workOrder)}>{item.workOrder}</button><small>{item.model || 'No model supplied'} · {processLabel}</small></td>
+          <td><WorkOrderLink className="retention-wo-link" value={item.workOrder}/><small>{item.model || 'No model supplied'} · {processLabel}</small></td>
           <td title={item.parts?.length ? item.parts.map(part => `${part.partNo}: ${part.actualQty}/${part.targetQty}`).join('\n') : undefined}><strong>{item.actualQty == null ? '—' : item.actualQty.toLocaleString()}</strong><span className="retention-muted"> / {item.targetQty == null ? '—' : item.targetQty.toLocaleString()}</span><small>{item.parts?.length ? `${item.parts.length} Part No · local target` : 'Legacy target'}</small></td>
           <td>{item.completedAt ? formatDateTime(item.completedAt) : '—'}</td><td>{(item.status === 'ARCHIVED' ? item.detailRetentionCompletedAt : item.purgeAfter) ? formatDateTime(item.status === 'ARCHIVED' ? item.detailRetentionCompletedAt : item.purgeAfter) : '—'}</td>
-          <td><span className={`retention-badge ${state.kind}`}><i/>{state.label}</span><small>{state.note}</small></td>
+          <td><span className={`retention-badge ${state.kind}`}><i/>{state.label}</span><small>{state.note}</small>{item.completionSource==='MANUAL' && <small title={item.completionNote}>Manual · {item.completedBy}</small>}</td>
           <td><button className="retention-open-row" onClick={() => onSelect(item.workOrder)} aria-label={`Open work order ${item.workOrder}`}><Icon name="chev" size={18}/></button></td>
         </tr> })}
         {!data?.items.length && <tr><td colSpan={6}><div className="retention-empty"><Icon name={loading ? 'clock' : 'search'} size={28}/><strong>{loading ? 'Loading work orders…' : error ? 'Unable to load work orders' : 'No work orders found'}</strong><span>{!loading && !error && 'Try a different status or work order number.'}</span>{search && !loading && <button onClick={() => { setInput(''); setSearch(''); setPage(1) }}>Clear search</button>}</div></td></tr>}
@@ -64,6 +65,6 @@ export default function WorkOrderRetention({ onSelect,processType }) {
         <button disabled={loading || !data?.hasMore} onClick={() => { if (!data?.nextCursor) return; setCursors(value => { const copy=value.slice(0,current); copy[current]=data.nextCursor; return copy }); setPage(current + 1) }}>Next</button>
       </div></nav>
     </section>
-    <div className="retention-explanation"><Icon name="clock" size={18}/><p>Detailed results are retained for 90 days after WO completion. Summaries remain until one year after completion. Active production and unresolved issues can delay cleanup.</p></div>
+    <div className="retention-explanation"><Icon name="clock" size={18}/><p>Manual closure retains details for at least 90 days from the time of closure, regardless of MES status. Automatic closure follows the configured MES retention period. Summaries remain until one year after completion. Active production and unresolved issues can delay cleanup.</p></div>
   </div>
 }

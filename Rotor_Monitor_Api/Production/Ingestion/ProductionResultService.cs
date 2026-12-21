@@ -36,7 +36,6 @@ public sealed partial class ProductionResultService(
 {
     private static readonly HashSet<string> ValidResults = ["PASS", "FAIL", "NG"];
     private sealed record Allowance(int? Target,int? Extension);
-    private readonly int _retentionDays = retentionOptions.Value.CompletedWorkOrderDays;
     private readonly int _planningReceiptDays = Math.Max(1, planningOptions.Value.ReceiptRetentionDays);
 
     public async Task<ProductionResultAcceptedResponse> AcceptAsync(
@@ -441,13 +440,13 @@ public sealed partial class ProductionResultService(
                     """, cancellationToken);
             }
             processCompleted = await PartTargetProgress.CompleteProcessWhenCatalogReachedAsync(
-                db, workOrder.Id, processType, receivedAt, _retentionDays, cancellationToken);
+                db, workOrder.Id, processType, receivedAt, cancellationToken);
             if (processCompleted && processType == ProductionProcesses.ActiveBalance)
                 await db.WorkOrders.Where(x => x.Id == workOrder.Id && x.Status == "ACTIVE")
                     .ExecuteUpdateAsync(setters => setters
                         .SetProperty(x => x.Status, "COMPLETED")
                         .SetProperty(x => x.CompletedAt, receivedAt)
-                        .SetProperty(x => x.PurgeAfter, receivedAt.AddDays(_retentionDays))
+                        .SetProperty(x => x.PurgeAfter, RotorMonitor.Api.Infrastructure.Services.RetentionMaintenanceService.ArchiveAt(receivedAt))
                         .SetProperty(x => x.UpdatedAt, receivedAt), cancellationToken);
             await ConsumePlanningScheduleAsync(workOrder, receivedAt, cancellationToken);
             int? actualQty = processCompleted && completionNotifier is not null

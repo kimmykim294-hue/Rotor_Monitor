@@ -37,6 +37,11 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
         return null;
     }
 
+    // Hide a hot tail immediately on publication, even if its deletion spans several worker passes.
+    internal static IQueryable<ProductionResultEvent> VisibleResults(RotorMonitorDbContext db) =>
+        db.ProductionResultEvents.AsNoTracking().Where(e=>!db.WorkOrderProcessSummaries.Any(s=>
+            s.WorkOrderRefId==e.WorkOrderRefId && s.ProcessType==e.ProcessType && s.Status=="ARCHIVED"));
+
     public async Task<object?> GetByEventIdAsync(Guid eventId, CancellationToken cancellationToken)
     {
         var x = await db.ProductionResultEvents.AsNoTracking().Include(x => x.BalanceDetails)
@@ -68,7 +73,7 @@ public sealed class ResultQueryService(RotorMonitorDbContext db)
         string? workOrder = null,
         string? machineId = null)
     {
-        var query = ApplyFilters(db.ProductionResultEvents.AsNoTracking()
+        var query = ApplyFilters(VisibleResults(db)
             .Where(x => x.Disposition == "PRODUCTION"), parameters);
         if (!string.IsNullOrWhiteSpace(workOrder))
             query = query.Where(x => x.WorkOrderRecord!.WorkOrderNumber == workOrder);

@@ -12,8 +12,11 @@ public sealed class ShiftScheduleOptions
 public sealed class RetentionOptions
 {
     public const string SectionName = "Retention";
-    public const int MinimumCompletedWorkOrderDays = 90;
-    public int CompletedWorkOrderDays { get; set; } = 90;
+    public int ArchiveChunkSize { get; set; } = 1000;
+    public int ArchiveStartHour { get; set; } = 1;
+    public int ArchiveEndHour { get; set; } = 5;
+    public int ArchiveBatchDelayMs { get; set; } = 200;
+    public bool ArchiveEnabled { get; set; } = true;
     public int OperationalEventDays { get; set; } = 30;
     public int HistoryYears { get; set; } = 1;
     public int BatchSize { get; set; } = 1000;

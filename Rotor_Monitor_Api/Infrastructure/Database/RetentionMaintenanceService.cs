@@ -27,16 +27,33 @@ public sealed partial class RetentionMaintenanceService(
     private int Budget => Math.Clamp(policy.Value.MaxBatchesPerRun, 1, 100);
     private DateTimeOffset HistoryCutoff => clock.GetUtcNow().AddYears(-policy.Value.HistoryYears);
 
+    internal static DateTimeOffset ArchiveAt(DateTimeOffset completed) =>
+        completed.ToOffset(TimeSpan.FromHours(7)).AddMonths(2).ToUniversalTime();
+
+    private IQueryable<WorkOrderProcessSummary> ExpiredProcesses(DateTimeOffset now) =>
+        db.WorkOrderProcessSummaries.FromSqlInterpolated($"""
+            SELECT * FROM work_order_process_summaries
+            WHERE "Status"=3 AND "DetailRetentionCompletedAt" IS NOT NULL
+              AND "CompletedAt" <= {now.AddYears(-1).AddDays(1)}
+              AND (("CompletedAt" AT TIME ZONE 'Asia/Bangkok')+interval '1 year') AT TIME ZONE 'Asia/Bangkok' <= {now}
+            """);
+
+    private bool InArchiveWindow()
+    {
+        var hour=TimeZoneInfo.ConvertTime(clock.GetUtcNow(),
+            TimeZoneInfo.FindSystemTimeZoneById(timeOptions.Value.PlantTimeZoneId)).Hour;
+        return policy.Value.ArchiveEnabled && hour>=policy.Value.ArchiveStartHour && hour<policy.Value.ArchiveEndHour;
+    }
+
     public async Task<RetentionPreview> PreviewAsync(CancellationToken ct)
     {
         var now = clock.GetUtcNow();
-        var details = now.AddDays(-policy.Value.CompletedWorkOrderDays);
+
         var history = HistoryCutoff;
         return new(
-            await db.WorkOrderProcessSummaries.CountAsync(x => (x.Status == "COMPLETED" && x.CompletedAt <= details &&
+            await db.WorkOrderProcessSummaries.CountAsync(x => (x.Status == "COMPLETED" && x.CompletedAt != null &&
                 x.PurgeAfter <= now) || (x.Status == "ARCHIVED" && x.DetailRetentionCompletedAt == null), ct),
-            await db.WorkOrderProcessSummaries.CountAsync(x => x.Status == "ARCHIVED" && x.CompletedAt <= history &&
-                x.DetailRetentionCompletedAt != null, ct),
+            await ExpiredProcesses(now).CountAsync(ct),
             await db.MesSessionLeases.CountAsync(x => x.ExpiresAt <= now, ct),
             await db.MachineStatusEvents.CountAsync(x => x.OccurredAt <= history, ct),
             await db.Database.SqlQuery<long>($"SELECT count(*) AS \"Value\" FROM machine_status_spans WHERE \"EndAt\" <= {history}")
@@ -66,52 +83,52 @@ public sealed partial class RetentionMaintenanceService(
             if (ready)
             {
                 var now = clock.GetUtcNow();
-                var due = now.AddDays(-policy.Value.CompletedWorkOrderDays);
-                // Reconcile concurrent production completion and the last MES confirmation
-                // if neither transaction saw the other's commit.
-                await db.Database.ExecuteSqlRawAsync("""
-                    WITH ready AS MATERIALIZED (
-                        SELECT "Id",mes_retention_start("WorkOrderRefId","ProcessType","CompletedAt")
-                            + mes_retention_delay AS due
-                        FROM work_order_process_summaries
-                        WHERE "Status"=2 AND "PurgeAfter" IS NULL AND mes_retention_delay IS NOT NULL
-                    )
-                    UPDATE work_order_process_summaries s SET "PurgeAfter"=r.due FROM ready r
-                    WHERE r."Id"=s."Id" AND r.due IS NOT NULL AND s."PurgeAfter" IS NULL AND s."Status"=2
-                    """, ct);
-                var scopes = await WithoutLiveProduction(db.WorkOrderProcessSummaries.AsNoTracking())
-                    .Where(x => (x.Status == "COMPLETED" && x.PurgeAfter <= now &&
-                            x.CompletedAt <= due &&
-                            (x.CompletionSource == "MANUAL" || x.LastResultAt == null || x.LastResultAt <= due)) ||
-                        (x.Status == "ARCHIVED" && x.DetailRetentionCompletedAt == null))
-                    .OrderBy(x => x.CompletedAt).Select(x => x.Id).Take(Budget).ToArrayAsync(ct);
-                foreach (var id in scopes)
+                if (InArchiveWindow())
                 {
-                    while (detailBatches < Budget)
+                    var scopes = WithoutLiveProduction(db.WorkOrderProcessSummaries.AsNoTracking())
+                        .Where(x => (x.Status == "COMPLETED" && x.CompletedAt != null && x.PurgeAfter <= now) ||
+                            (x.Status == "ARCHIVED" && x.DetailRetentionCompletedAt == null));
+                    long after=0;
+                    while (detailBatches < Budget && InArchiveWindow())
                     {
-                        var step = await SafeBatchAsync(() => ArchiveDetailsBatchAsync(id, ct), blocked, ct);
-                        if (step.Progress) detailBatches++;
-                        if (step.Finished || !step.Progress) break;
+                        var ids=await scopes.Where(x=>x.Id>after).OrderBy(x=>x.Id)
+                            .Select(x=>x.Id).Take(Budget).ToArrayAsync(ct);
+                        if (ids.Length==0) break;
+                        foreach (var id in ids)
+                        {
+                            after=id;
+                            while (detailBatches < Budget && InArchiveWindow())
+                            {
+                                var step=await SafeBatchAsync(()=>ArchiveDetailsBatchAsync(id,ct),blocked,ct);
+                                if (!step.Progress) break;
+                                detailBatches++;
+                                await Task.Delay(policy.Value.ArchiveBatchDelayMs,ct);
+                                if (step.Finished) break;
+                            }
+                            if (detailBatches>=Budget) break;
+                        }
                     }
                 }
                 var cutoff = HistoryCutoff;
-                var historyScopes = await WithoutLiveProduction(db.WorkOrderProcessSummaries.AsNoTracking())
-                    .GroupBy(x => new { x.WorkOrderRefId, x.ProcessType })
-                    .Where(g => g.Count() == g.Count(x => x.Status == "ARCHIVED" &&
-                        x.CompletedAt != null && x.CompletedAt <= cutoff &&
-                        x.DetailRetentionCompletedAt != null && (x.LastResultAt == null || x.LastResultAt <= cutoff)))
-                    .Where(g => !db.ProductionIssues.Any(i =>
-                        (i.WorkOrderRefId == g.Key.WorkOrderRefId || i.CorrectionWorkOrderRefId == g.Key.WorkOrderRefId ||
-                         db.ProductionIssueActions.Any(a => a.ProductionIssueId == i.Id && a.WorkOrderRefId == g.Key.WorkOrderRefId)) &&
-                        (i.Status != "RESOLVED" || i.ResolvedAt == null)))
-                    .OrderBy(g => g.Key.WorkOrderRefId).Select(g => g.Key).Take(Budget).ToArrayAsync(ct);
-                foreach (var scope in historyScopes)
+                // A missing ranking or a pending delivery on the oldest scope must not
+                // starve other processes. Page the eligible IDs before taking WO locks.
+                long lastScope=0;
+                while (historyBatches<Budget)
                 {
-                    while (historyBatches < Budget)
+                    var due=await WithoutLiveProduction(ExpiredProcesses(now).AsNoTracking())
+                        .Where(s=>s.Id>lastScope).OrderBy(s=>s.Id)
+                        .Select(s=>new { s.Id,s.WorkOrderRefId,s.ProcessType }).Take(Budget).ToArrayAsync(ct);
+                    if (due.Length==0) break;
+                    foreach (var scope in due)
                     {
-                        var step = await SafeBatchAsync(() => PurgeProcessBatchAsync(scope.WorkOrderRefId, scope.ProcessType, ct), blocked, ct);
-                        if (step.Progress) historyBatches++;
-                        if (step.Finished || !step.Progress) break;
+                        lastScope=scope.Id;
+                        while (historyBatches<Budget)
+                        {
+                            var step=await SafeBatchAsync(()=>PurgeProcessBatchAsync(scope.WorkOrderRefId,scope.ProcessType,ct),blocked,ct);
+                            if (step.Progress) historyBatches++;
+                            if (step.Finished || !step.Progress) break;
+                        }
+                        if (historyBatches>=Budget) break;
                     }
                 }
                 var parents = await db.WorkOrders.AsNoTracking().Where(w => w.Status == "ARCHIVED" &&
@@ -228,15 +245,25 @@ public sealed partial class RetentionMaintenanceService(
              db.ProductionIssueActions.Any(a => a.ProductionIssueId == i.Id && a.WorkOrderRefId == id)) &&
             (i.Status != "RESOLVED" || i.ResolvedAt == null), ct);
 
+    private Task<bool> HasPendingDeliveryAsync(long id, short process, CancellationToken ct) =>
+        db.Database.SqlQuery<bool>($"""
+            SELECT EXISTS (
+              SELECT FROM work_orders w WHERE w."Id"={id} AND (
+                EXISTS(SELECT FROM mes_delivery_locks l WHERE l.wo=w."WorkOrderNumber" AND l.process={process})
+                OR EXISTS(SELECT FROM mes_delivery d WHERE d.wo=w."WorkOrderNumber" AND d.process={process}
+                    AND (d.state NOT IN (8,12,13,14,16) AND NOT mes_test_exempt(d)
+                      OR EXISTS(SELECT FROM mes_route_recovery r WHERE r.result_id=d.result_id AND r.confirmed_at IS NULL)))
+              )
+            ) AS "Value"
+            """).SingleAsync(ct);
+
     public async Task<RetentionBatch> ArchiveDetailsBatchAsync(long summaryId, CancellationToken ct)
     {
+        if (!policy.Value.ArchiveEnabled) return new(false,false,"Archive is disabled.");
         var key = await db.WorkOrderProcessSummaries.AsNoTracking().Where(x => x.Id == summaryId)
             .Select(x => (long?)x.WorkOrderRefId).SingleOrDefaultAsync(ct);
         if (key == null) return new(false, true);
         await using var tx = await BeginWorkOrderAsync(key.Value, ct);
-        // Another worker may have committed a batch after this context last read the scope.
-        var tracked = db.WorkOrderProcessSummaries.Local.FirstOrDefault(x => x.Id == summaryId);
-        if (tracked != null) db.Entry(tracked).State = EntityState.Detached;
         var summary = await db.WorkOrderProcessSummaries.SingleOrDefaultAsync(x => x.Id == summaryId, ct);
         if (summary == null || summary.DetailRetentionCompletedAt != null) return new(false, true);
         var now = clock.GetUtcNow();
@@ -247,30 +274,33 @@ public sealed partial class RetentionMaintenanceService(
             return new(false, false, "MES delivery in progress.");
         // Manual closure replaces MES confirmation, never the configured retention period.
         var manual = summary.CompletionSource == "MANUAL";
-        var confirmed = manual ? null : await db.Database.SqlQuery<DateTimeOffset?>($"""
+        var confirmed = manual || summary.Status=="ARCHIVED" ? null : await db.Database.SqlQuery<DateTimeOffset?>($"""
             SELECT mes_retention_start({key.Value},{process},{summary.CompletedAt}) AS "Value"
             """).SingleAsync(ct);
-        if (!manual && (confirmed == null || confirmed > now.AddDays(-policy.Value.CompletedWorkOrderDays)))
-            return new(false, false, "Waiting for confirmed MES delivery and its retention period.");
+        if (!manual && summary.Status=="COMPLETED" && confirmed == null)
+            return new(false, false, "Waiting for MES confirmation.");
+        if (await HasOpenIssueAsync(key.Value,ct) || await HasPendingDeliveryAsync(key.Value,process,ct))
+            return new(false,false,"Open issue or MES recovery.");
         if (summary.Status == "COMPLETED")
         {
-            var due = now.AddDays(-policy.Value.CompletedWorkOrderDays);
-            if (summary.CompletedAt == null || summary.PurgeAfter == null || summary.PurgeAfter > now ||
-                summary.CompletedAt > due || (!manual && summary.LastResultAt > due)) return new(false, false, "Details not yet due.");
-            await LockReferencingMachinesAsync(summary.WorkOrderRefId, ct);
+            if (summary.CompletedAt is not {} completedAt ||
+                ArchiveAt(completedAt)>now) return new(false,false,"Details not yet due.");
             if (await HasLiveProductionAsync(summary.WorkOrderRefId, summary.ProcessType, ct))
                 return new(false, false, "WO still has live production.");
-            if (manual && !await db.Database.SqlQueryRaw<bool>(
+            if (!await db.Database.SqlQueryRaw<bool>(
                 "SELECT (\"LastId\" >= \"TargetId\") AS \"Value\" FROM work_order_group_backfill WHERE \"Id\"=1").SingleAsync(ct))
                 return new(false, false, "Waiting for group-history backfill.");
             await PrepareDailySummariesAsync(summary, now, ct);
+            await ProductionArchiveStore.CaptureAsync(db,summary,workOrder,policy.Value.ArchiveChunkSize,ct);
+            // Avoid holding machine heartbeat locks during compression. Recheck before publishing.
+            await LockReferencingMachinesAsync(summary.WorkOrderRefId,ct);
+            if (await HasLiveProductionAsync(summary.WorkOrderRefId,summary.ProcessType,ct) ||
+                await HasOpenIssueAsync(key.Value,ct) || await HasPendingDeliveryAsync(key.Value,process,ct))
+                return new(false,false,"Production or delivery changed while archiving.");
+            summary.PurgeAfter = completedAt.ToOffset(TimeSpan.FromHours(7)).AddYears(1).ToUniversalTime();
             summary.Status = "ARCHIVED";
             summary.DetailRetentionStartedAt = now;
             summary.UpdatedAt = now;
-            await db.ProductionHourlySummaries.Where(x => x.WorkOrderRefId == summary.WorkOrderRefId &&
-                x.ProcessType == summary.ProcessType).ExecuteDeleteAsync(ct);
-            await db.OperatorHourlySummaries.Where(x => x.WorkOrderRefId == summary.WorkOrderRefId &&
-                x.ProcessType == summary.ProcessType).ExecuteDeleteAsync(ct);
             await db.SaveChangesAsync(ct);
             if (!await db.WorkOrderProcessSummaries.AnyAsync(x => x.WorkOrderRefId == summary.WorkOrderRefId &&
                 x.Status != "ARCHIVED", ct))
@@ -286,14 +316,18 @@ public sealed partial class RetentionMaintenanceService(
         summary.DetailRetentionStartedAt ??= now;
         var source = db.ProductionResultEvents.Where(x => x.WorkOrderRefId == summary.WorkOrderRefId &&
             x.ProcessType == summary.ProcessType &&
-            x.ReceivedAt <= summary.DetailRetentionStartedAt);
-        var ids = await source.OrderBy(x => x.Id).Select(x => x.Id).Take(BatchSize).ToArrayAsync(ct);
+            x.Disposition == "PRODUCTION");
+        var verified=await ProductionArchiveStore.NextIdsAsync(db,summary,BatchSize,ct);
+        var ids=verified ?? throw new InvalidDataException("Archive checkpoint missing. Source was retained.");
+        if (ids.Length==0 && await source.AnyAsync(ct))
+            throw new InvalidDataException("Unverified production events remain.");
         var deleted = await DeleteResultEventsAsync(ids, ct);
         var finished = !await source.AnyAsync(ct);
         if (finished)
         {
-            await db.SerialLatestResults.Where(x => x.WorkOrderRefId == summary.WorkOrderRefId &&
-                x.ProcessType == summary.ProcessType).ExecuteDeleteAsync(ct);
+            if (await db.SerialLatestResults.AnyAsync(x=>x.WorkOrderRefId==summary.WorkOrderRefId &&
+                x.ProcessType==summary.ProcessType,ct))
+                throw new InvalidDataException("Unarchived serial pointers remain.");
             summary.DetailRetentionCompletedAt = now;
         }
         await db.SaveChangesAsync(ct);
@@ -355,13 +389,33 @@ public sealed partial class RetentionMaintenanceService(
         await using var tx = await BeginWorkOrderAsync(id,ct);
         var summaries = await db.WorkOrderProcessSummaries.Where(x=>x.WorkOrderRefId==id && x.ProcessType==process).ToListAsync(ct);
         if (summaries.Count==0) return new(false,true);
-        var cutoff=HistoryCutoff;
-        if (summaries.Any(x=>x.Status!="ARCHIVED" || x.CompletedAt==null || x.CompletedAt>cutoff ||
-            x.DetailRetentionCompletedAt==null || x.LastResultAt>cutoff))
+        var now=clock.GetUtcNow();
+        if (summaries.Any(x=>x.Status!="ARCHIVED" || x.CompletedAt==null ||
+            x.CompletedAt.Value.ToOffset(TimeSpan.FromHours(7)).AddYears(1)>now ||
+            x.DetailRetentionCompletedAt==null))
             return new(false,false,"Process history is not yet due.");
         await LockReferencingMachinesAsync(id,ct);
         if (await HasLiveProductionAsync(id,process,ct)) return new(false,false,"WO still has live production.");
         if (await HasOpenIssueAsync(id,ct)) return new(false,false,"WO is referenced by an unresolved issue.");
+        var number=await db.WorkOrders.Where(w=>w.Id==id).Select(w=>w.WorkOrderNumber).SingleAsync(ct);
+        var deliveryKey=$"mes-delivery:{number}:{process}";
+        if(!await db.Database.SqlQuery<bool>($"SELECT pg_try_advisory_xact_lock(hashtextextended({deliveryKey},0)) AS \"Value\"").SingleAsync(ct)
+            || await HasPendingDeliveryAsync(id,ProductionProcessValueConverter.ToCode(process),ct))
+            return new(false,false,"Pending MES work.");
+        var code=ProductionProcessValueConverter.ToCode(process);
+        if (await db.Database.SqlQuery<bool>($"""
+            SELECT EXISTS (
+                SELECT FROM operator_hourly_summaries h
+                WHERE h."WorkOrderRefId"={id} AND h."ProcessType"={code}
+                  AND h."OperatorId"<>{OperatorHourlySummaryService.UnassignedOperator}
+                  AND NOT EXISTS(SELECT FROM ranking_rounds r WHERE r.process={code}
+                    AND r.month_start=date_trunc('month',h."BucketStart" AT TIME ZONE 'Asia/Bangkok')::date)
+            ) AS "Value"
+            """).SingleAsync(ct))
+            return new(false,false,$"Waiting for a ranking snapshot for {number}/{process}.");
+        if (await db.ProductionResultEvents.AnyAsync(x=>x.WorkOrderRefId==id && x.ProcessType==process &&
+            x.Disposition!="PRODUCTION" && x.ReceivedAt>=now.AddDays(-policy.Value.OperationalEventDays),ct))
+            return new(false,false,"Recent operational events are still retained.");
         var sourceIds=await db.ProductionResultEvents.Where(x=>x.WorkOrderRefId==id && x.ProcessType==process)
             .OrderBy(x=>x.Id).Select(x=>x.Id).Take(BatchSize).ToArrayAsync(ct);
         var deleted=await DeleteResultEventsAsync(sourceIds,ct);

@@ -29,7 +29,7 @@ public static class MachinePeriodMetrics {
                 WHERE m."MachineId"=ANY({ids}) AND h."ProcessType"={processCode} AND h."BucketStart">={from} AND h."BucketStart"<={to}
                 UNION ALL
                 SELECT m."MachineId",d."Output",d."CycleTimeTotalSeconds",d."CycleTimeSamples",d."RpmTotal",d."RpmSamples"
-                FROM production_daily_summaries d JOIN machines m ON m."Id"=d."MachineRefId"
+                FROM production_daily_fallback d JOIN machines m ON m."Id"=d."MachineRefId"
                 WHERE m."MachineId"=ANY({ids}) AND d."ProcessType"={processCode} AND d."ProductionDate">={first} AND d."ProductionDate"<={last}
             )
             SELECT "MachineId",SUM("Output")::int AS "Output",
@@ -65,7 +65,7 @@ public static class MachinePeriodMetrics {
                 WHERE m."MachineId"=ANY({ids}) AND h."ProcessType"={processCode} AND h."BucketStart">={from} AND h."BucketStart"<={to}
                 UNION ALL
                 SELECT m."MachineId",d."PassAttempts",d."FailAttempts",d."TestFailAttempts",d."Output",d."CycleTimeTotalSeconds",d."CycleTimeSamples",d."RpmTotal",d."RpmSamples"
-                FROM production_daily_summaries d JOIN machines m ON m."Id"=d."MachineRefId"
+                FROM production_daily_fallback d JOIN machines m ON m."Id"=d."MachineRefId"
                 WHERE m."MachineId"=ANY({ids}) AND d."ProcessType"={processCode} AND d."ProductionDate">={first} AND d."ProductionDate"<={last}
             )
             SELECT s."MachineId",SUM("PassAttempts"+"FailAttempts"+"TestFailAttempts")::int AS "Total",

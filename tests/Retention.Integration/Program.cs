@@ -108,7 +108,7 @@ if (isolatedRetention)
 }
 await using var isolatedDatabase = isolatedRetention ? new IsolatedRetentionDatabase(connection) : null;
 var clock = TimeProvider.System;
-var policy = Options.Create(new RetentionOptions { BatchSize = 2, MaxBatchesPerRun = 20 });
+var policy = Options.Create(new RetentionOptions { BatchSize = 2, MaxBatchesPerRun = 20, ArchiveChunkSize=2, ArchiveStartHour=0, ArchiveEndHour=24, ArchiveBatchDelayMs=0 });
 RotorMonitorDbContext Context(DbCommandInterceptor? interceptor = null)
 {
     var builder = new DbContextOptionsBuilder<RotorMonitorDbContext>().UseNpgsql(connection);
@@ -785,13 +785,9 @@ try
     await db.Database.ExecuteSqlInterpolatedAsync($"""
         UPDATE mes_delivery SET state=mes_delivery_state_code('SENT'),updated_at={now} WHERE result_id={ids[1]}
         """);
-    Check(await db.WorkOrderProcessSummaries.AnyAsync(x=>x.Id==summary.Id && x.PurgeAfter==now.AddDays(90)) &&
-        !(await Service(db).ArchiveDetailsBatchAsync(summary.Id,default)).Progress,
-        "Last MES confirmation starts a full 90 days excluding non-deliverable NG");
-    await db.Database.ExecuteSqlInterpolatedAsync($"""
-        UPDATE mes_delivery SET updated_at={old} WHERE result_id={ids[1]};
-        UPDATE work_order_process_summaries SET "PurgeAfter"={old.AddDays(90)} WHERE "Id"={summary.Id}
-        """);
+    Check(await db.WorkOrderProcessSummaries.AnyAsync(x=>x.Id==summary.Id && x.CompletedAt==old &&
+        x.PurgeAfter==old.ToOffset(TimeSpan.FromHours(7)).AddMonths(2).ToUniversalTime()),
+        "Late MES confirmation does not change the production completion date");
     db.ChangeTracker.Clear();
     await db.WorkOrderProcessSummaries.Where(x=>x.Id==summary.Id).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.PassAttemptQty,99));
     try { await Service(db).ArchiveDetailsBatchAsync(summary.Id,default);throw new Exception("Mismatched totals were accepted."); }
@@ -811,21 +807,80 @@ try
         await db.WorkOrderProcessSummaries.AnyAsync(x=>x.Id==summary.Id && x.Status=="COMPLETED"),
         "Failure rolls back summary preparation, state transition and source deletion together");
     var first=await Service(db).ArchiveDetailsBatchAsync(summary.Id,default);
-    Check(first.Progress && !first.Finished && first.DeletedRows==2,"90-day deletion obeys batch size and commits a resumable checkpoint");
-    Check(!await db.OperatorHourlySummaries.AnyAsync(x=>x.WorkOrderRefId==wo.Id),
-        "Operator hourly projection follows the existing 90-day detail retention lifecycle");
+    Check(first.Progress && !first.Finished && first.DeletedRows==2,"Compressed detail deletion obeys batch size and commits a resumable checkpoint");
+    Check(await db.OperatorHourlySummaries.AnyAsync(x=>x.WorkOrderRefId==wo.Id),
+        "Operator hourly projection survives compression");
     Check((await CurrentWorkOrderCycleTime.ReadAsync(db,assignment,balance,default))[mac]==25m,
         "Cycle time remains correct during partial source deletion without counting daily and raw twice");
     var daily=await db.ProductionDailySummaries.AsNoTracking().SingleAsync(x=>x.WorkOrderRefId==wo.Id);
     Check(daily.PassAttempts==2 && daily.FailAttempts==1 && daily.TestFailAttempts==1 && daily.Output==1 &&
         daily.CycleTimeSamples==4 && daily.RpmSamples==4,"Daily totals preserve attempts, latest PASS output, cycles and RPM");
+    var distribution=typeof(RotorMonitor.Api.Endpoints.WorkOrderEndpoints).GetMethod("GetWeightDistributionAsync",
+        System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!;
+    foreach (var field in new[]{"gav","ang"})
+    {
+        var distributionResult=await (Task<IResult>)distribution.Invoke(null,new object[]{wo.WorkOrderNumber,balance,field,db,CancellationToken.None})!;
+        var distributionJson=JsonSerializer.SerializeToElement(((IValueHttpResult)distributionResult).Value);
+        Check(distributionJson.GetProperty("totalTest").GetInt32()==3 &&
+            distributionJson.GetProperty("groupBy").GetString()==field, "Compressed distribution retains latest serial counts for "+field);
+    }
+    var hash=await db.Database.SqlQuery<byte[]>($"SELECT checksum AS \"Value\" FROM production_archive_chunks WHERE summary_id={summary.Id} AND chunk_no=2").SingleAsync();
+    await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE production_archive_chunks SET checksum=decode(repeat('00',32),'hex') WHERE summary_id={summary.Id} AND chunk_no=2");
+    try
+    {
+        await Service(db).ArchiveDetailsBatchAsync(summary.Id,default);
+        throw new Exception("Corrupt archive was accepted.");
+    }
+    catch (InvalidDataException)
+    {
+        Check(await db.ProductionResultEvents.CountAsync(x=>x.WorkOrderRefId==wo.Id)==2,
+            "Corrupt chunk stops resumed deletion and preserves remaining source");
+    }
+    await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE production_archive_chunks SET checksum={hash} WHERE summary_id={summary.Id} AND chunk_no=2");
+    var exportMethod=typeof(RotorMonitor.Api.Endpoints.MachineEndpoints).GetMethod("ExportWorkOrderAsync",
+        System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!;
+    var export=(IResult)exportMethod.Invoke(null,new object[]{
+        new RotorMonitor.Api.Endpoints.MachineEndpoints.WorkOrderExport(wo.WorkOrderNumber,balance,["PART-REAR"]),
+        db,CancellationToken.None})!;
+    var services=new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+    Microsoft.Extensions.DependencyInjection.LoggingServiceCollectionExtensions.AddLogging(services);
+    await using var provider=Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions.BuildServiceProvider(services);
+    var archiveHttp=new DefaultHttpContext { RequestServices=provider };
+    await using var excel=new MemoryStream();
+    archiveHttp.Response.Body=excel;
+    await export.ExecuteAsync(archiveHttp);
+    excel.Position=0;
+    using(var file=DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(excel,false))
+    {
+        var sheet=file.WorkbookPart!.WorksheetParts.Single().Worksheet;
+        Check(sheet.Descendants<DocumentFormat.OpenXml.Spreadsheet.Row>().Count()==3 &&
+            sheet.InnerText.Contains("PART-REAR") && !sheet.InnerText.Contains("PART-FRONT"),
+            "Excel exports selected archived parts exactly once during partial cleanup");
+    }
+    var pageMethod=typeof(RotorMonitor.Api.Endpoints.WorkOrderEndpoints).GetMethod("ReadArchiveAsync",
+        System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!;
+    async Task<JsonElement> ArchivePage(int page)
+    {
+        var response=await (Task<IResult>)pageMethod.Invoke(null,new object[]{wo.WorkOrderNumber,balance,mac,page,db,CancellationToken.None})!;
+        return JsonSerializer.SerializeToElement(((IValueHttpResult)response).Value);
+    }
+    Check((await ArchivePage(1)).GetProperty("items").GetArrayLength()==2 &&
+          (await ArchivePage(2)).GetProperty("items").GetArrayLength()==2,
+        "All archived rows are readable during partial hot deletion");
+    await using(var competing=Context())
+    {
+        var race=await Task.WhenAll(Service(db).ArchiveDetailsBatchAsync(summary.Id,default),
+            Service(competing).ArchiveDetailsBatchAsync(summary.Id,default));
+        Check(race.Sum(x=>x.DeletedRows)==2 && race.Count(x=>x.Progress)==1,
+            "Concurrent workers resume one archive exactly once");
+    }
     await Drain(()=>Service(db).ArchiveDetailsBatchAsync(summary.Id,default));
     Check(!await db.ProductionResultEvents.AnyAsync(x=>x.WorkOrderRefId==wo.Id) &&
         !await db.BalanceResultDetails.AnyAsync(x=>ids.Contains(x.ProductionResultEventId)) &&
         !await db.SerialLatestResults.AnyAsync(x=>x.WorkOrderRefId==wo.Id),"Detail deletion removes child measurements and serial pointers without FK errors");
     Check(await db.WorkOrderGroups.AnyAsync(x=>x.WorkOrderRefId==wo.Id) &&
         await db.WorkOrderProductionScopes.AnyAsync(x=>x.WorkOrderRefId==wo.Id) &&
-        !await db.ProductionHourlySummaries.AnyAsync(x=>x.WorkOrderRefId==wo.Id),"90-day archive keeps MES groups and production scope; hourly rows are removed");
+        await db.ProductionHourlySummaries.AnyAsync(x=>x.WorkOrderRefId==wo.Id),"Archive keeps MES groups, scope and hourly summaries");
     Check(!(await Service(db).ArchiveDetailsBatchAsync(summary.Id,default)).Progress &&
         (await db.ProductionDailySummaries.AsNoTracking().SingleAsync(x=>x.WorkOrderRefId==wo.Id)).PassAttempts==2,
         "Repeating an archived batch does not count results twice");
@@ -838,11 +893,22 @@ try
     Check(yieldProcess.GetProperty("InputQty").GetInt32()==3 && yieldProcess.GetProperty("PassQty").GetInt32()==1 &&
         yieldProcess.GetProperty("FailQty").GetInt32()==1 && yieldProcess.GetProperty("TestFailQty").GetInt32()==1,
         "Yield still returns separate PASS, FAIL and Test fail totals after source retention");
-    Check(yieldProcess.GetProperty("NgYieldPercent").GetDecimal()==99m,
-        "Pass Yield uses (Target minus Material Fail) divided by Target");
+    if (isolatedRetention && args.Contains("--archive-restore"))
+    {
+        await ArchiveRestoreCheck.RunAsync(connection,wo.WorkOrderNumber,balance,mac);
+        Check(true,"PostgreSQL dump and restore retain the archive across twelve concurrent readers");
+    }
+    Check(yieldProcess.GetProperty("Compressed").GetBoolean() &&
+        yieldProcess.GetProperty("Parts").GetArrayLength()==2, "Archive retains part breakdown");
+    Check(yieldProcess.GetProperty("NgYieldPercent").GetDecimal()==liveProcess.GetProperty("NgYieldPercent").GetDecimal(),
+        "Archived material yield matches live part targets");
     Check(!(await Service(db).PurgeProcessBatchAsync(wo.Id,balance,default)).Progress,"100-day history is kept until the one-year deadline");
-    var recent=await Order("_89",now.AddDays(-89));var recentSummary=await Summary(recent,balance);
-    Check(!(await Service(db).ArchiveDetailsBatchAsync(recentSummary.Id,default)).Progress,"89-day WO details are not eligible");
+    Check(!await db.ProductionDailySummaries.FromSqlRaw("SELECT * FROM production_daily_fallback")
+        .AnyAsync(d=>d.WorkOrderRefId==wo.Id),"Dashboard never adds daily totals over retained hourly results");
+    Check(await db.OperatorHourlySummaries.AnyAsync(x=>x.WorkOrderRefId==wo.Id),
+        "Annual ranking retains the operator source until the expiry gate");
+    var recent=await Order("_recent",now.AddMonths(-1));var recentSummary=await Summary(recent,balance);
+    Check(!(await Service(db).ArchiveDetailsBatchAsync(recentSummary.Id,default)).Progress,"One-month-old WO details are not eligible");
     // Retesting the same serial updates its single latest result for the process.
     foreach (var item in new[] { (Result: "PASS", Attempt: 1), (Result: "NG", Attempt: 2) })
     {
@@ -935,6 +1001,73 @@ try
     await Drain(()=>Service(db).ArchiveDetailsBatchAsync(insertOnlySummary.Id,default));
     Check(await db.WorkOrders.AnyAsync(x=>x.Id==insertOnly.Id && x.CompletedAt==insertOnlySummary.CompletedAt),
         "Insert-only archive sets the shared WO completion date from its process");
+    if (isolatedRetention && args.Contains("--archive-load"))
+    {
+        var largePolicy=Options.Create(new RetentionOptions { BatchSize=1000, ArchiveChunkSize=1000 });
+        var archiver=new RetentionMaintenanceService(db,largePolicy,Options.Create(new TimeOptions()),clock,
+            NullLogger<RetentionMaintenanceService>.Instance);
+        foreach (var size in new[]{1000,10000,100000})
+        {
+            var order=await Order("_LOAD"+size,old);
+            var scope=await Summary(order,balance);
+            // Synthetic bulk seeding skips per-piece dispatch and group replay only in the disposable DB.
+            await using var seed=await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE production_result_events DISABLE TRIGGER USER; ALTER TABLE mes_delivery DISABLE TRIGGER USER");
+            db.Database.SetCommandTimeout(180);
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE work_order_process_summaries SET "CurrentPassQty"={size},"CurrentFailQty"=0,
+                    "CurrentTestFailQty"=0,"PassAttemptQty"={size},"FailAttemptQty"=0,"TestFailAttemptQty"=0
+                    WHERE "Id"={scope.Id};
+                WITH events AS (
+                  INSERT INTO production_result_events("EventId","SchemaVersion","ProcessType","ResultAt","ReceivedAt",
+                    "MachineRefId","WorkOrderRefId","SerialNumber","AttemptNo","Result","Disposition","Shift","PartNo","GroupName")
+                  SELECT gen_random_uuid(),1,1,{old}+i*interval '1 second',{old}+i*interval '1 second',
+                    {machine.Id},{order.Id},'LOAD-'||i,1,1,1,1,'P','G'
+                  FROM generate_series(1,{size}) i RETURNING "Id","SerialNumber"
+                ), pointers AS (
+                  INSERT INTO serial_latest_results("ProcessType","WorkOrderRefId","SerialNumber","ProductionResultEventId")
+                  SELECT 1,{order.Id},"SerialNumber","Id" FROM events
+                )
+                INSERT INTO mes_delivery(result_id,wo,process,result,state,received_at,updated_at,attempts)
+                SELECT "Id",{order.WorkOrderNumber},1,1,8,{old},{old},1 FROM events
+                """);
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE production_result_events ENABLE TRIGGER USER; ALTER TABLE mes_delivery ENABLE TRIGGER USER");
+            await seed.CommitAsync();
+            db.Database.SetCommandTimeout(30);
+            await db.Database.ExecuteSqlRawAsync("ANALYZE production_result_events; ANALYZE serial_latest_results; ANALYZE mes_delivery");
+            var elapsed=System.Diagnostics.Stopwatch.StartNew();
+            var firstBatch=await archiver.ArchiveDetailsBatchAsync(scope.Id,default);
+            Check(firstBatch.Progress,"Bulk capture "+size+" "+firstBatch.BlockedReason);
+            var stats=await db.Database.SqlQuery<long>($"SELECT sum(octet_length(payload)) AS \"Value\" FROM production_archive_chunks WHERE summary_id={scope.Id}").SingleAsync();
+            Console.WriteLine($"ARCHIVE LOAD n={size} firstBatchMs={elapsed.ElapsedMilliseconds} bytes={stats}");
+            while(!firstBatch.Finished)
+            {
+                firstBatch=await archiver.ArchiveDetailsBatchAsync(scope.Id,default);
+                if(!firstBatch.Progress) throw new Exception(firstBatch.BlockedReason);
+            }
+            Console.WriteLine($"ARCHIVE LOAD n={size} totalMs={elapsed.ElapsedMilliseconds}");
+        }
+    }
+    if (isolatedRetention)
+    {
+        var cutoff=now.AddYears(-1).AddDays(-1);
+        await db.WorkOrderProcessSummaries.Where(x=>x.Id==summary.Id)
+            .ExecuteUpdateAsync(q=>q.SetProperty(x=>x.CompletedAt,cutoff));
+        var waiting=await Service(db).PurgeProcessBatchAsync(wo.Id,balance,default);
+        Check(!waiting.Progress && waiting.BlockedReason?.Contains("ranking snapshot")==true,
+            "Missing operator month blocks final deletion");
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO ranking_rounds(month_start,process,revision,actor,reason)
+              SELECT DISTINCT date_trunc('month',"BucketStart" AT TIME ZONE 'Asia/Bangkok')::date,1,1,'test','expiry'
+              FROM operator_hourly_summaries WHERE "WorkOrderRefId"={wo.Id}
+            """);
+        await Drain(()=>Service(db).PurgeProcessBatchAsync(wo.Id,balance,default));
+        Check(!await db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT FROM production_archive_chunks WHERE summary_id={summary.Id}) AS \"Value\"").SingleAsync()
+            && !await db.OperatorHourlySummaries.AnyAsync(x=>x.WorkOrderRefId==wo.Id)
+            && !await db.ProductionDailySummaries.AnyAsync(x=>x.WorkOrderRefId==wo.Id)
+            && !await db.ProductionHourlySummaries.AnyAsync(x=>x.WorkOrderRefId==wo.Id),
+            "Final process purge removes compressed chunks and all summaries together with their owner");
+    }
     var operationalEvents=new List<Guid>();
     foreach(var disposition in new[]{"WO_OR_LINE_REJECTED","ARCHIVED_LATE"})
     {

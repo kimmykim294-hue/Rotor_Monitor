@@ -1,3 +1,4 @@
+using RotorMonitor.Api.Infrastructure.Services;
 using RotorMonitor.Api.Monitoring.Services;
 using RotorMonitor.Api.Production.Services;
 using Microsoft.AspNetCore.Mvc;
@@ -245,6 +246,12 @@ public static class MachineEndpoints
             !ProductionProcesses.All.Contains(ProductionProcesses.Normalize(processType)))
             return Results.BadRequest(new { error = "Invalid work order or process." });
         var process = ProductionProcesses.Normalize(processType);
+        await using var snapshot = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,ct);
+        if (await ProductionArchiveStore.FindAsync(db,workOrder.Trim(),process,ct) is long archive)
+        {
+            var header=await ProductionArchiveStore.ReadAsync<ProductionArchiveStore.Header>(db,archive,0,ct);
+            return Results.Ok(header.Parts.OrderBy(p=>p.Key).Select(p=>new { partNo=p.Key,count=p.Value }));
+        }
         var parts = await ProductionRows(db, workOrder.Trim()).Where(x => x.ProcessType == process)
             .GroupBy(x => (x.PartNo ?? "").Trim())
             .Select(g => new { partNo = g.Key, count = g.Count() })
@@ -285,7 +292,7 @@ public static class MachineEndpoints
 
         var rows = query.Select(x => new
         {
-            x.Id,
+            x.Id, x.ProcessType,
             x.ResultAt,
             x.OperatorId,
             x.SerialNumber,
@@ -354,6 +361,43 @@ public static class MachineEndpoints
                     // Use one snapshot for the exported results and their status history across all batches.
                     await using var snapshot = await db.Database.BeginTransactionAsync(
                         System.Data.IsolationLevel.RepeatableRead, cancellationToken);
+                    void WriteRow(object?[] values,string? name,string machine)
+                    {
+                        if (rowNumber>1048576) throw new InvalidOperationException("Excel row limit exceeded.");
+                        sheetWriter.WriteStartElement(new Row { RowIndex = rowNumber });
+                        foreach (var value in values)
+                            sheetWriter.WriteElement(value is decimal or double or float or int or long
+                                ? CreateNumberCell(value)
+                                : CreateTextCell(value?.ToString() ?? ""));
+                        if (machineId == null)
+                        {
+                            sheetWriter.WriteElement(CreateTextCell(name ?? machine));
+                            sheetWriter.WriteElement(CreateTextCell(machine));
+                        }
+                        sheetWriter.WriteEndElement();
+                        rowNumber++;
+                    }
+                    foreach (var process in processType is null ? ProductionProcesses.All.AsEnumerable() :
+                        new[] { ProductionProcesses.Normalize(processType) })
+                    {
+                        if (await ProductionArchiveStore.FindAsync(db,selectedWorkOrder,process,cancellationToken) is not long archive)
+                            continue;
+                        rows=rows.Where(x=>x.ProcessType!=process);
+                        var header=await ProductionArchiveStore.ReadAsync<ProductionArchiveStore.Header>(db,archive,0,cancellationToken);
+                        var chunks=machineId==null ? Enumerable.Range(1,header.Chunks)
+                            : header.Machines.GetValueOrDefault(machineId,[]);
+                        foreach(var number in chunks)
+                        {
+                            var items=await ProductionArchiveStore.ReadAsync<ProductionArchiveStore.Item[]>(db,archive,number,cancellationToken);
+                            foreach(var item in items)
+                            {
+                                cancellationToken.ThrowIfCancellationRequested();
+                                if(machineId!=null && item.Machine!=machineId) continue;
+                                if(parts!=null && !parts.Contains(item.Part?.Trim() ?? "")) continue;
+                                WriteRow(item.Export(selectedWorkOrder),item.Data[5].GetString(),item.Machine);
+                            }
+                        }
+                    }
                     const int batchSize = 1000;
                     DateTimeOffset? cursorAt = null;
                     long cursorId = 0;
@@ -383,18 +427,7 @@ public static class MachineEndpoints
                                 row.ExtensionNo.HasValue ? "OVERPRODUCTION" : "NORMAL", row.ExtensionNo,
                                 deliveries.GetValueOrDefault(row.Id)?.State
                             };
-                            sheetWriter.WriteStartElement(new Row { RowIndex = rowNumber });
-                            foreach (var value in values)
-                                sheetWriter.WriteElement(value is decimal or double or float or int or long
-                                    ? CreateNumberCell(value)
-                                    : CreateTextCell(value?.ToString() ?? ""));
-                            if (machineId == null)
-                            {
-                                sheetWriter.WriteElement(CreateTextCell(row.MachineName ?? row.MachineId));
-                                sheetWriter.WriteElement(CreateTextCell(row.MachineId));
-                            }
-                            sheetWriter.WriteEndElement();
-                            rowNumber++;
+                            WriteRow(values,row.MachineName,row.MachineId);
                         }
                         if (batch.Count < batchSize) break;
                         cursorAt = batch[^1].ResultAt;

@@ -23,6 +23,7 @@ internal static class RankingCheck
             CREATE TEMP TABLE ranking_rounds (LIKE public.ranking_rounds INCLUDING ALL);
             CREATE TEMP TABLE monthly_rankings (LIKE public.monthly_rankings INCLUDING ALL);
             CREATE TEMP TABLE production_daily_summaries ("ProductionDate" date, "ProcessType" smallint);
+            CREATE TEMP VIEW production_daily_fallback AS SELECT * FROM production_daily_summaries;
             CREATE TEMP TABLE operator_hourly_summaries ("BucketStart" timestamptz, "ProcessType" smallint,
                 "OperatorId" text, "Output" int, "PassAttempts" int, "MaterialFailAttempts" int, "TestFailAttempts" int);
             INSERT INTO operator_hourly_summaries VALUES
@@ -34,8 +35,7 @@ internal static class RankingCheck
             CREATE TEMP TABLE production_hourly_summaries AS SELECT "BucketStart","ProcessType",
                 "Output","PassAttempts","MaterialFailAttempts" AS "FailAttempts","TestFailAttempts" FROM operator_hourly_summaries;
             """);
-        var service = new MonthlyRankingService(db, new Clock(), Options.Create(new TimeOptions()),
-            Options.Create(new RetentionOptions()));
+        var service = new MonthlyRankingService(db, new Clock(), Options.Create(new TimeOptions()));
         var process = ProductionProcesses.ActiveBalance;
         var month = new DateOnly(2026,11,1);
         static void Check(bool ok) { if (!ok) throw new Exception("Ranking assertion failed"); }

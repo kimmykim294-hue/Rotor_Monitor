@@ -61,14 +61,17 @@ internal static class OperatorCycleTimes
                 WHERE r."WorkOrderRefId" = p."WorkOrderRefId" AND r."ProcessType" = p."ProcessType"
                     AND r."PartNo" IS NOT NULL AND r."PartNo" = p."PartNo"
                     AND r."SerialNumber" <> p."SerialNumber" AND r."ResultAt" > p."ResultAt"
-                    AND NOT EXISTS (
+                    -- Keep both bounds correlated to this gap. A decorrelated anti-join
+                    -- can otherwise scan the entire machine history for every attempt.
+                    AND (
                         SELECT 1 FROM production_result_events h
                         WHERE h."MachineRefId" = r."MachineRefId" AND h."Disposition" = 1
                             AND (h."ResultAt", h."Id") > (p."ResultAt", p."Id")
                             AND (h."ResultAt", h."Id") < (r."ResultAt", r."Id")
                             AND (h."WorkOrderRefId", h."PartNo", h."ProcessType")
                                 IS DISTINCT FROM (r."WorkOrderRefId", r."PartNo", r."ProcessType")
-                    )
+                        LIMIT 1
+                    ) IS NULL
                     AND NOT EXISTS (
                         SELECT 1 FROM machine_process_changes c
                         WHERE c."MachineRefId" = r."MachineRefId"

@@ -71,13 +71,13 @@ internal static class PartTargetProgress
 
     internal static async Task<bool> CompleteProcessWhenCatalogReachedAsync(
         RotorMonitorDbContext db, long wo, string process, DateTimeOffset completedAt,
-        int retentionDays, CancellationToken token)
+        CancellationToken token)
     {
         var changed = await db.Database.ExecuteSqlInterpolatedAsync($"""
             UPDATE work_order_process_summaries s
             SET "Status"={WorkOrderStatusValueConverter.ToCode("COMPLETED")},"CompletedAt"={completedAt},
-                mes_retention_delay={TimeSpan.FromDays(retentionDays)},
-                "PurgeAfter"=mes_retention_start(s."WorkOrderRefId",s."ProcessType",{completedAt})+{TimeSpan.FromDays(retentionDays)},
+                mes_retention_delay=NULL,
+                "PurgeAfter"={RotorMonitor.Api.Infrastructure.Services.RetentionMaintenanceService.ArchiveAt(completedAt)},
                 "CompletionSource"={CompletionSourceValueConverter.ToCode("LOCAL_PART_TARGETS_REACHED")},
                 "UpdatedAt"=GREATEST(s."UpdatedAt",{completedAt})
             WHERE s."WorkOrderRefId"={wo} AND s."ProcessType"={ProductionProcessValueConverter.ToCode(process)}

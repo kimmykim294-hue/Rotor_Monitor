@@ -187,3 +187,15 @@
 .wo-export label span{margin-left:auto;color:#516c65;font-size:.875rem}
 .wo-export input{width:1rem;height:1rem;accent-color:var(--yield-accent,#14735a)}
 .wo-export .wo-export-actions{margin-top:1.3rem}
+
+.wo-archive { color:#163a32; width:min(95vw,1450px); border:0; border-radius:16px; padding:20px }
+.wo-archive::backdrop { background:#06232499 }
+.wo-archive header,.wo-archive footer { display:flex; gap:1rem; align-items:center; justify-content:space-between }
+.wo-archive small { display:block; margin-top:5px; color:#526d65 }
+.wo-archive button,.wo-archive-label { background:#e0f3ee; border:0; color:#165d4f; border-radius:8px; padding:7px 12px; font-size:13px }
+.wo-archive button:disabled { opacity:.45 }
+.wo-archive-scroll { max-height:65vh; overflow:auto; margin:16px 0 }
+.wo-archive table { font-size:13px; border-spacing:0; white-space:nowrap }
+.wo-archive :is(th,td) { padding:9px; border-bottom:1px solid #e0ebe7 }
+.wo-archive th { position:sticky; top:0; color:white; background:#174b41 }
+.wo-archive tr:hover { background:#edf9f5 }

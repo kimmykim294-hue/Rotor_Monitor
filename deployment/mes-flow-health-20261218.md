@@ -58,19 +58,17 @@ This Serial and Recheck All only reconcile evidence. Try Selected Group can
 test an untried eligible destination after the server revalidates the
 selection and verifies that the barcode is absent.
 
-For an older acknowledged PASS with three missing yield checks, one matching
-barcode in MES, no relevant yield and one eligible alternative, the worker
-holds the original and tries one untouched PASS from the same WO, process,
-line and part. It stores ReviewProbeId on the original destination before
-sending. The original keeps its reservation. After the [route recovery migration](mes-recovered-20261219.sql) the original changes from UNVERIFIED to RECOVERED when the linked probe is SENT with a verified route. It contributes no additional SENT quantity. A
-confirmed alternative updates the model profile and releases the waiting
-queue to the normal hourly sender. Missing or conflicting yield holds the
-queue. A second worker or restart cannot select a third serial for the same
-original. Apply 20261219093000_RecoveredMesRoute after MesFlowHealth to update eligible historical records and handle future recoveries.
+After three missing yield checks on an acknowledged PASS, the worker can
+use the original serial at one untried group when the only matching MES
+record belongs to the first station and its yield stays at the original baseline.
+The worker persists the second destination before dispatch. Two stable
+yield observations at one destination confirm a single SENT quantity.
+Conflicting yield, missing evidence or a timeout keeps the queue blocked.
+No new ReviewProbeId is created. Existing RECOVERED rows retain their
+historical meaning and require separate reconciliation before any write.
 
-Deploy API instances together. Older builds do not interpret additional
-destinations in the discovery evidence. Preserve the shared receipt directory.
-The worker can send the fresh trial on startup even outside the hourly batch.
+Deploy API instances together and preserve the shared receipt directory.
+The worker can resume discovery outside the hourly batch.
 
 ## Automatic recovery after route verification
 

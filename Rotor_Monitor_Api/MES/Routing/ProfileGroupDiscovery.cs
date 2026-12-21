@@ -100,13 +100,15 @@ public sealed partial class WorkOrderDeliveryPlanService
             alternatives.Any(r => !RotorPartRules.IsSplit(r.Group)))
             await EnsureSharedQuotaAsync(plan, result, token);
 
-        // Exclude a recorded barcode. History alone is never evidence for selecting a group.
+        // A PASS at the first station permits the same serial at one distinct group.
         var wo = result.WorkOrderRecord!;
         var history = checkedHistory ?? await profiles.ReadTestHistoryAsync(plan.Wo, wo.FirstResultAt ?? wo.CreatedAt, token);
-        if (legacy && selected == null && checkedHistory != null && RecordedPass(history,result))
-            return await ProbeNextAsync(result,plan,first,attempt,alternatives.ToArray(),history,groups,token);
-        if (history.Any(row => string.IsNullOrWhiteSpace(row.SerialNumber) ||
-            string.Equals(row.SerialNumber.Trim(), result.SerialNumber.Trim(), StringComparison.OrdinalIgnoreCase)))
+        if (history.Any(row => string.IsNullOrWhiteSpace(row.SerialNumber)))
+            return await Hold("Barcode present or incomplete MES history. Verify this serial before continuing.");
+        var recorded = history.Any(row => string.Equals(row.SerialNumber?.Trim(), result.SerialNumber.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (recorded && (selected != null || alternatives.Count != 1 ||
+            groups.Keys.Any(group => !group.Equals(first.Group, StringComparison.OrdinalIgnoreCase)) ||
+            attempt.BeforeQuantity is null or < -1 || !RecordedPass(history, result, first)))
             return await Hold("Barcode present or incomplete MES history. Verify this serial before continuing.");
         var latest = await ReadYieldAsync(result, token);
         await TraceYieldAsync(result, plan, first, attempt.BeforeQuantity, latest.GetValueOrDefault(first.Group));
@@ -126,6 +128,21 @@ public sealed partial class WorkOrderDeliveryPlanService
         // A restart after reservation must not schedule a second copy of this POST.
         await using (var tx = await db.Database.BeginTransactionAsync(token))
         {
+            if (recorded)
+            {
+                // Do not release already recorded backlog pieces with the verified route.
+                var barcodes = history.Select(x => x.SerialNumber!.Trim().ToUpperInvariant()).Distinct().ToArray();
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE mes_delivery d SET state=mes_delivery_state_code('NEEDS_REVIEW'),next_retry_at=NULL,
+                        detail='Barcode already recorded in MES. Verify history before release.',updated_at=now()
+                    FROM production_result_events e WHERE e."Id"=d.result_id AND d.wo={plan.Wo}
+                      AND d.process={ProductionProcessValueConverter.ToCode(plan.Process)}
+                      AND e."PartNo"={plan.Part} AND e."LineName"={plan.Line} AND d.destination IS NULL
+                      AND d.state IN (mes_delivery_state_code('WAITING_PROFILE'),mes_delivery_state_code('QUEUED'))
+                      AND upper(trim(e."SerialNumber"))=ANY({barcodes})
+                      AND NOT EXISTS(SELECT FROM mes_wo_attempt a WHERE a.result_id=d.result_id)
+                    """,token);
+            }
             var reserved = await db.Database.ExecuteSqlInterpolatedAsync($"""
                 UPDATE mes_wo_attempt SET state=mes_attempt_state_code('RESERVED'),verification_checks=0,
                     response={trial.Encode()},updated_at=now()

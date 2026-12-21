@@ -12,7 +12,7 @@ public sealed record RankingEntry(int Month, int Rank, string OperatorId, int Ou
 public sealed record RankingRound(DateOnly Month, int Revision, DateTimeOffset FinalizedAt, string Actor, string Reason);
 
 public sealed class MonthlyRankingService(RotorMonitorDbContext db, TimeProvider clock,
-    IOptions<TimeOptions> time, IOptions<RetentionOptions> retention)
+    IOptions<TimeOptions> time)
 {
     private readonly TimeZoneInfo zone = TimeZoneInfo.FindSystemTimeZoneById(time.Value.PlantTimeZoneId);
     private DateTime LocalNow => TimeZoneInfo.ConvertTime(clock.GetUtcNow(), zone).DateTime;
@@ -24,7 +24,7 @@ public sealed class MonthlyRankingService(RotorMonitorDbContext db, TimeProvider
     public IEnumerable<DateOnly> DueMonths()
     {
         var now = LocalNow;
-        var cutoff = DateOnly.FromDateTime(now.AddDays(-retention.Value.CompletedWorkOrderDays));
+        var cutoff = DateOnly.FromDateTime(now.AddYears(-1));
         for (var d = First(now.AddHours(-1)).AddMonths(-1); d >= cutoff; d = d.AddMonths(-1))
             yield return d;
     }
@@ -49,7 +49,7 @@ public sealed class MonthlyRankingService(RotorMonitorDbContext db, TimeProvider
         var to = Start(next);
         var firstDay = month.ToDateTime(TimeOnly.MinValue);
         var nextDay = next.ToDateTime(TimeOnly.MinValue);
-        if (await db.ProductionDailySummaries.AnyAsync(x => x.ProcessType == process &&
+        if (await db.ProductionDailySummaries.FromSqlRaw("SELECT * FROM production_daily_fallback").AnyAsync(x => x.ProcessType == process &&
             x.ProductionDate >= firstDay && x.ProductionDate < nextDay, ct)) return false;
 
         var rows = await db.OperatorHourlySummaries.AsNoTracking().Where(x => x.ProcessType == process &&

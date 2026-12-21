@@ -140,9 +140,8 @@ public sealed partial class DashboardQueryService
                 foreach (var process in processes)
                 {
                     var completedAt = timeProvider.GetUtcNow();
-                    var completedRetentionDays = retentionOptions?.Value.CompletedWorkOrderDays ?? RetentionOptions.MinimumCompletedWorkOrderDays;
                     if (!await PartTargetProgress.CompleteProcessWhenCatalogReachedAsync(targetDb, order.Id, process,
-                            completedAt, completedRetentionDays, token)) continue;
+                            completedAt, token)) continue;
                     var actualQty = await targetDb.WorkOrderProcessSummaries.AsNoTracking()
                         .Where(x => x.WorkOrderRefId == order.Id && x.ProcessType == process)
                         .Select(x => x.CurrentPassQty).SingleAsync(token);
@@ -152,7 +151,7 @@ public sealed partial class DashboardQueryService
                             .ExecuteUpdateAsync(setters => setters
                                 .SetProperty(x => x.Status, "COMPLETED")
                                 .SetProperty(x => x.CompletedAt, completedAt)
-                                .SetProperty(x => x.PurgeAfter, completedAt.AddDays(completedRetentionDays))
+                                .SetProperty(x => x.PurgeAfter, RotorMonitor.Api.Infrastructure.Services.RetentionMaintenanceService.ArchiveAt(completedAt))
                                 .SetProperty(x => x.UpdatedAt, completedAt), token);
                 }
             }

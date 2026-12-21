@@ -354,6 +354,7 @@ public sealed class MesDeliveryRecheckService(RotorMonitorDbContext db, ModelPro
                     bool Corroborated(RotorMonitor.Api.Contracts.MesTestDataRow row) =>
                         known.Any(k => Same(k.Part, piece.PartNo) && Same(row.LineName, k.Line) &&
                             Same(row.GroupName, k.GroupName) && Same(row.StationName, k.Station));
+                    var allMatches = matches;
                     var supported = matches.Where(Corroborated).ToArray();
                     if (supported.Length == 1 && matches.Length > 1 &&
                         matches.Count(x => Same(x.GroupName, supported[0].GroupName)) == 1)
@@ -372,6 +373,17 @@ public sealed class MesDeliveryRecheckService(RotorMonitorDbContext db, ModelPro
                     if (trial != null)
                     {
                         var winners = probes.Where(p => HasYield(p.Route.Group, p.Baseline)).ToArray();
+                        // A late yield can arrive after MES has recorded both destinations.
+                        // Only collapse exact, distinct trial stations to the unique yield winner.
+                        if (winners.Length == 1 && allMatches.Length > 1)
+                        {
+                            matches = allMatches;
+                            if (matches.All(row => probes.Any(p => Same(p.Route.Group, row.GroupName) &&
+                                Same(p.Route.Station, row.StationName) && p.Reply != null &&
+                                ModelProfileService.DeliveryState(p.Reply) == "SENT")) &&
+                                matches.Select(row => row.GroupName!.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Count() == matches.Length)
+                                matches = matches.Where(row => Same(row.GroupName, winners[0].Route.Group)).ToArray();
+                        }
                         if (trial.State != "UNKNOWN" || incomplete || matches.Length != 1 || winners.Length != 1 ||
                             item.Detail?.Contains("possible double counting", StringComparison.OrdinalIgnoreCase) == true ||
                             probes.Any(p => p.Reply == null || ModelProfileService.DeliveryState(p.Reply) != "SENT" &&

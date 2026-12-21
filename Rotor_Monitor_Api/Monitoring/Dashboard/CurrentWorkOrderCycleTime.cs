@@ -32,7 +32,7 @@ public static class CurrentWorkOrderCycleTime
             UNION ALL
             SELECT a.machine_id, SUM(d."CycleTimeTotalSeconds"), SUM(d."CycleTimeSamples")
             FROM assignments a
-            JOIN production_daily_summaries d ON d."MachineRefId"=a.machine_ref_id
+            JOIN production_daily_fallback d ON d."MachineRefId"=a.machine_ref_id
                 AND d."WorkOrderRefId"=a.work_order_ref_id AND d."ProcessType"={processCode}
                 AND d."CycleTimeTotalSeconds">=0 AND d."CycleTimeSamples">0
             GROUP BY a.machine_id

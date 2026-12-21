@@ -92,10 +92,14 @@ internal sealed partial class MesFlowCheck : HttpMessageHandler, IHttpClientFact
                     GROUP_NAME = g, LINE_NAME = "STF_08", STATION_NAME = g, RESULT = "PASS" }) }));
         if (scenarioWo == "TWIN-EMPTY-DELAY" && path == "/mes/get-test-data" && scenarioRecorded.Count>0)
             return Reply(HttpStatusCode.OK, """{"success":true,"data":[{"MO_NUMBER":"TWIN-EMPTY-DELAY","SERIAL_NUMBER":"TWIN-EMPTY-DELAY-F-0","GROUP_NAME":"ROTOR_BALANCE_F","LINE_NAME":"STF_08","STATION_NAME":"ROTOR_BALANCE_F","RESULT":"PASS"}]}""");
-        if (scenarioWo == "RECORDED-CONFLICT" && path=="/mes/get-test-data" && sends.Any(x=>x.StartsWith("RECORDED-CONFLICT-F-1/")))
+        if (scenarioWo == "PROFILE-MISS" && path == "/mes/get-test-data")
             return Reply(HttpStatusCode.OK,JsonSerializer.Serialize(new { success=true,data=new[] { new {
-                MO_NUMBER=scenarioWo, SERIAL_NUMBER=scenarioWo+"-F-1", MODEL_NAME=Model, GROUP_NAME="ROTOR_BALANCE_F",
-                LINE_NAME="STF_08",STATION_NAME="ROTOR_BALANCE_F",RESULT="PASS" }}}));
+                MO_NUMBER=scenarioWo, SERIAL_NUMBER=scenarioWo+"-0", MODEL_NAME=Model, GROUP_NAME="ROTOR1",
+                LINE_NAME="STF_08",STATION_NAME="ROTOR1",RESULT="PASS" }}}));
+        if (scenarioWo == "RECORDED-MISSING" && path == "/mes/get-test-data" && scenarioRecorded.Contains("ROTOR_BALANCE_F"))
+            return Reply(HttpStatusCode.OK,JsonSerializer.Serialize(new { success=true, data=new[] {"BALANCING","ROTOR_BALANCE_F"}
+                .Select(group => new { MO_NUMBER=scenarioWo, SERIAL_NUMBER=scenarioWo+"-F-0", MODEL_NAME=Model,
+                    GROUP_NAME=group, LINE_NAME="STF_08", STATION_NAME=group, RESULT="PASS" }) }));
         if (scenarioWo?.StartsWith("RECORDED-")==true && path == "/mes/get-test-data" && sends.Any(x=>x.StartsWith(scenarioWo+"-")))
             return Reply(HttpStatusCode.OK,JsonSerializer.Serialize(new { success=true,data=new[] { new {
                 MO_NUMBER=scenarioWo, SERIAL_NUMBER=scenarioWo+"-F-0", MODEL_NAME=Model, GROUP_NAME="BALANCING",
@@ -1066,23 +1070,25 @@ internal sealed partial class MesFlowCheck : HttpMessageHandler, IHttpClientFact
                 if (fake.sends.Count!=before || !(await OrderStates("TWIN-EMPTY-DELAY")).SequenceEqual(["SENT"]))
                     throw new Exception("Delayed split evidence not applied.");
                 Console.WriteLine("PASS: delayed barcode and yield select the second group without sending again.");
-                foreach (var testWo in new[] { "RECORDED-SUCCESS", "RECORDED-MISSING", "RECORDED-CONFLICT" })
+                foreach (var testWo in new[] { "RECORDED-SUCCESS", "RECORDED-TIMEOUT", "RECORDED-CONFLICT", "RECORDED-MISSING" })
                 {
                     var parentId = await Legacy(testWo);
                     await Side(testWo, "F", 3, 1);
                     await Next(); await Next(); await Next();
                     before = fake.sends.Count;
+                    fake.timeoutOnSend = testWo == "RECORDED-TIMEOUT";
                     await Task.WhenAll(ReviewDue(), ReviewDue());
-                    if (fake.sends.Count != before + 1 || fake.sends[^1] != $"{testWo}-F-1/ROTOR_BALANCE_F/ROTOR_BALANCE_F/PASS")
-                        throw new Exception($"Must probe one fresh F only: {string.Join(',',fake.sends.Skip(before))} {string.Join(',',await OrderStates(testWo))}");
+                    fake.timeoutOnSend = false;
+                    if (fake.sends.Count != before + 1 || fake.sends[^1] != $"{testWo}-F-0/ROTOR_BALANCE_F/ROTOR_BALANCE_F/PASS")
+                        throw new Exception($"Must reuse the original F only: {string.Join(',',fake.sends.Skip(before))} {string.Join(',',await OrderStates(testWo))}");
                     if (testWo == "RECORDED-CONFLICT") fake.scenarioRecorded.Add("BALANCING");
                     await Next(true); await Next(true); await Next(true); await Next(); await Next();
                     await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE mes_delivery SET next_retry_at=NULL WHERE wo={testWo} AND state=mes_delivery_state_code('UNVERIFIED')");
-                    await ReviewDue(); await Next();
+                    await ReviewDue(); await Next(); await Next();
                     var all = await OrderStates(testWo);
-                    var count = testWo == "RECORDED-SUCCESS" ? 3 : 1;
-                    if (fake.sends.Count != before+count || all[0]!=(count==3 ? "RECOVERED" : "UNVERIFIED") ||
-                        (count==3 ? all.Skip(1).Any(s=>s!="SENT") : all[1]!="UNVERIFIED" || all.Skip(2).Any(s=>s!="WAITING_PROFILE")))
+                    var count = testWo == "RECORDED-SUCCESS" ? 4 : 1;
+                    if (fake.sends.Count != before+count || all[0]!=(count==4 ? "SENT" : "UNVERIFIED") ||
+                        (count==4 ? all.Skip(1).Any(s=>s!="SENT") : all.Skip(1).Any(s=>s!="WAITING_PROFILE")))
                         throw new Exception($"Gate failed {testWo}: {string.Join(',',all)} / {string.Join(',',fake.sends.Skip(before))}");
                     if (testWo=="RECORDED-CONFLICT")
                     {
@@ -1090,21 +1096,20 @@ internal sealed partial class MesFlowCheck : HttpMessageHandler, IHttpClientFact
                         if (rechecked.Confirmed != 0 || fake.sends.Count != before+1)
                             throw new Exception("Recheck must not override conflicting group yields.");
                     }
-                    if (count == 3)
+                    if (testWo=="RECORDED-MISSING")
+                    {
+                        fake.scenarioRecorded.Add("ROTOR_BALANCE_F");
+                        await new MesDeliveryRecheckService(db,profiles).RunAsync(default,testWo);
+                        if ((await OrderStates(testWo))[0]!="SENT" || fake.sends.Count!=before+1)
+                            throw new Exception("Late yield must reconcile the same serial without replay.");
+                    }
+                    if (count == 4)
                     {
                         if ((await MesDeliveryRecheckService.PendingOrdersAsync(db,default)).Contains(testWo) ||
                             (await MesFailureBroadcastWorker.ReadAsync(db,default)).Ids.Contains(parentId.ToString()))
                             throw new Exception("Recovered serial still counted as a failure.");
-                        await Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>(db.Database).MigrateAsync("20261218160000_MesFlowHealth");
-                        await Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>(db.Database).MigrateAsync();
-                        if ((await OrderStates(testWo))[0]!="RECOVERED") throw new Exception("Backfill missed linked original.");
                     }
-                    else
-                    {
-                        var held = JsonSerializer.SerializeToElement(await previewService.PreviewAsync(parentId,default));
-                        if (held.GetProperty("stations").GetArrayLength()!=0) throw new Exception("Recorded serial must not be offered another trial.");
-                    }
-                    Console.WriteLine($"PASS: {testWo} keeps the original held, one new probe only, release depends on yield.");
+                    Console.WriteLine($"PASS: {testWo} reuses only the original serial across groups, release depends on yield.");
                 }
 
 

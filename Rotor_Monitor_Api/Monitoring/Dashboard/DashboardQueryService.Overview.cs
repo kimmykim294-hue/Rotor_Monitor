@@ -122,7 +122,7 @@ public sealed partial class DashboardQueryService
                 CycleTimeTotalSeconds = g.Sum(x => x.CycleTimeTotalSeconds),
                 CycleTimeSamples = g.Sum(x => x.CycleTimeSamples)
             }).SingleOrDefaultAsync(cancellationToken);
-        var archivedMetrics = await db.ProductionDailySummaries.AsNoTracking()
+        var archivedMetrics = await db.ProductionDailySummaries.FromSqlRaw("SELECT * FROM production_daily_fallback").AsNoTracking()
             .Where(x => x.ProductionDate >= fromPlantDate &&
                 x.ProductionDate <= toPlantDate && x.ProcessType == processType)
             .GroupBy(_ => 1)
@@ -138,7 +138,7 @@ public sealed partial class DashboardQueryService
         var output = await db.ProductionHourlySummaries.AsNoTracking()
             .Where(x => x.ProcessType == processType && x.BucketStart >= from && x.BucketStart <= now)
             .SumAsync(x => x.Output, cancellationToken);
-        output += await db.ProductionDailySummaries.AsNoTracking()
+        output += await db.ProductionDailySummaries.FromSqlRaw("SELECT * FROM production_daily_fallback").AsNoTracking()
             .Where(x => x.ProductionDate >= fromPlantDate &&
                 x.ProductionDate <= toPlantDate && x.ProcessType == processType)
             .SumAsync(x => x.Output, cancellationToken);
@@ -163,7 +163,7 @@ public sealed partial class DashboardQueryService
             })
             .OrderBy(x => x.Year).ThenBy(x => x.Month).ThenBy(x => x.Day).ThenBy(x => x.Hour)
             .ToListAsync(cancellationToken);
-        var archivedProductionOutput = await db.ProductionDailySummaries.AsNoTracking()
+        var archivedProductionOutput = await db.ProductionDailySummaries.FromSqlRaw("SELECT * FROM production_daily_fallback").AsNoTracking()
             .Where(x => x.ProductionDate >= fromPlantDate &&
                 x.ProductionDate <= toPlantDate && x.ProcessType == processType)
             .GroupBy(x => new
@@ -198,7 +198,7 @@ public sealed partial class DashboardQueryService
             .OrderBy(x => x.Year).ThenBy(x => x.Month).ThenBy(x => x.Day).ThenBy(x => x.Hour)
             .ToList();
 
-        var recentResults = await db.ProductionResultEvents.AsNoTracking()
+        var recentResults = await ResultQueryService.VisibleResults(db)
             .Where(x => x.ProcessType == processType && x.Disposition == "PRODUCTION" && x.ResultAt >= from && x.ResultAt <= now)
             .OrderByDescending(x => x.ResultAt)
             .ThenByDescending(x => x.Id)
@@ -270,7 +270,7 @@ public sealed partial class DashboardQueryService
         var outputSources = db.ProductionHourlySummaries.AsNoTracking()
             .Where(x => x.ProcessType == processType && x.BucketStart >= from && x.BucketStart <= now)
             .Select(x => new { MachineId = x.Machine.MachineId, x.Output })
-            .Concat(db.ProductionDailySummaries.AsNoTracking()
+            .Concat(db.ProductionDailySummaries.FromSqlRaw("SELECT * FROM production_daily_fallback").AsNoTracking()
                 .Where(x => x.ProcessType == processType && x.ProductionDate >= fromPlantDate && x.ProductionDate <= toPlantDate)
                 .Select(x => new { MachineId = x.Machine.MachineId, x.Output }));
         var topMachineOutputs = await outputSources.GroupBy(x => x.MachineId)

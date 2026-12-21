@@ -10,7 +10,7 @@ public sealed class ProductionShiftValueConverter() : ValueConverter<string, sho
         "UNASSIGNED" => 0, "DAY" => 1, "NIGHT" => 2,
         _ => throw new InvalidOperationException($"Unsupported production shift '{value}'.")
     };
-    private static string FromCode(short value) => value switch
+    internal static string FromCode(short value) => value switch
     {
         0 => "UNASSIGNED", 1 => "DAY", 2 => "NIGHT",
         _ => throw new InvalidOperationException($"Unsupported production shift code '{value}'.")

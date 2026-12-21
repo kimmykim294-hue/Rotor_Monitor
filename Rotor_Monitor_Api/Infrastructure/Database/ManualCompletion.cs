@@ -36,7 +36,7 @@ public sealed partial class RetentionMaintenanceService
             return Results.Conflict(new { error = "MES is processing this order. Wait for the current request to finish." });
         await LockReferencingMachinesAsync(orderId.Value, ct);
         var now = clock.GetUtcNow();
-        var retentionDueAt = now.AddDays(policy.Value.CompletedWorkOrderDays);
+        var retentionDueAt = ArchiveAt(now);
         var cutoff = now - MachineStatus.HeartbeatTimeout;
         if (await db.MachineStates.AnyAsync(m => m.CurrentWorkOrderRefId == orderId &&
             m.Machine.ProcessType == process && m.LastHeartbeatAt >= cutoff && m.Status != MachineStatus.Offline, ct) ||

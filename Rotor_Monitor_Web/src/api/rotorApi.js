@@ -144,6 +144,7 @@ export const rotorApi = {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   }),
   weightDistribution: (workOrder, processType, groupBy, options) => request(`/work-orders/${encodeURIComponent(workOrder)}/weight-distribution${queryString({ processType, groupBy })}`, options),
+  archivedMachinePage: (wo, filters, options) => request(`/work-orders/${encodeURIComponent(wo)}/archive${queryString(filters)}`, options),
   workOrderYield: (workOrder, options) => request(`/work-orders/${encodeURIComponent(workOrder)}/yield`, options),
   exportParts: (filters, options) => request(`/work-orders/results/export-parts${queryString(filters)}`, options),
   exportWorkOrder: filters => download('/work-orders/results/export', {

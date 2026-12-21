@@ -18,6 +18,34 @@ const quantity = new Intl.NumberFormat()
 const percent = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
 const formatQty = count => count == null ? '—' : quantity.format(count)
 
+const archiveColumns = ['Time (Thailand)', 'Operator', 'Serial', 'Part', 'WO', 'Model', 'Shift', 'Test cycle', 'OP cycle',
+  'Result', 'P1 Mass', 'P1 Phase', 'P2 Mass', 'P2 Phase', 'ST Mass', 'ST Phase', 'RPM Ref', 'RPM Max', 'RPM Min',
+  'Cavity', 'Angle', 'Production type', 'Extension', 'MES at archive']
+
+function ArchiveDetails({ workOrder, processType, machineId, onClose }) {
+  const dialog = useRef(null)
+  const [page, setPage] = useState(1)
+  const { data, loading, error, reload } = useApiResource(
+    options => rotorApi.archivedMachinePage(workOrder, { processType, machineId, page }, options),
+    [workOrder, processType, machineId, page])
+  useEffect(() => { dialog.current.showModal() }, [])
+  return <dialog ref={dialog} className="wo-archive" onClose={onClose} aria-label="Archived production results">
+    <header><div><strong>{workOrder} &middot; {machineId}</strong><small>Archived &middot; Read only &middot; {processType}</small></div>
+      <button type="button" onClick={onClose}>Close</button></header>
+    {loading ? <p role="status">Reading archived results...</p> : error || !data ?
+      <p role="alert">Cannot load archive. <button onClick={reload}>Retry</button></p> :
+      <><div className="wo-archive-scroll"><table>
+        <thead><tr>{archiveColumns.map(label => <th key={label}>{label}</th>)}<th>Attempt</th><th>Latest</th><th>Failure</th></tr></thead>
+        <tbody>{data.items.map((item,i) => <tr key={i}>
+          {item.values.map((value,j) => <td key={j}>{value ?? '-'}</td>)}
+          <td>{item.attempt}</td><td>{item.latest ? 'Yes' : 'No'}</td><td>{item.failure ?? '-'}</td>
+        </tr>)}</tbody></table></div>
+        <footer><button disabled={page===1} onClick={() => setPage(page-1)}>Previous</button>
+          <span>Page {page} / {data.pages}</span>
+          <button disabled={page===data.pages} onClick={() => setPage(page+1)}>Next</button></footer></>}
+  </dialog>
+}
+
 function ExportPartsDialog({ workOrder, processType, onClose }) {
   const dialog = useRef(null)
   const resource = useApiResource(options => rotorApi.exportParts({ workOrder, processType }, options), [workOrder, processType])
@@ -78,6 +106,7 @@ function ExportPartsDialog({ workOrder, processType, onClose }) {
 }
 
 function MachineBreakdown({ result, workOrder, processType }) {
+  const [archiveMachine, setArchiveMachine] = useState(null)
   const [showExport, setShowExport] = useState(false)
   const machines = [...(result.machines ?? [])].sort((left, right) => {
     const leftYield = left.inputQty > 0 ? left.passQty / left.inputQty : Number.POSITIVE_INFINITY
@@ -95,6 +124,7 @@ function MachineBreakdown({ result, workOrder, processType }) {
           <Icon name="download" size={16}/> Export All</button>}
       </span>
     </div>
+    {archiveMachine && <ArchiveDetails machineId={archiveMachine} workOrder={workOrder} processType={processType} onClose={() => setArchiveMachine(null)}/>}
     {showExport && <ExportPartsDialog key={workOrder + processType} workOrder={workOrder} processType={processType}
       onClose={() => setShowExport(false)}/>}
     {passOnly && <p>Archived records retain PASS counts by machine. Total Test, Material Fail and TEST FAIL counts are unavailable.</p>}
@@ -118,13 +148,14 @@ function MachineBreakdown({ result, workOrder, processType }) {
         <span data-label="Avg. OP Cycle Time">{formatOpCycleTime(machine.averageOpCycleTimeSeconds)}</span>
         <strong data-label="Yield" className="wo-yield-machine-rate">
           {yieldRate == null ? '—' : percent.format(yieldRate) + '%'}</strong>
+        {result.compressed ? <button type="button" className="wo-yield-machine-details" onClick={() => setArchiveMachine(machine.machineId)}>View details</button> :
         <a className="wo-yield-machine-details"
           href={`/${systemKey}/machine/${encodeURIComponent(machine.machineId)}/results?${new URLSearchParams({ workOrder })}`}
           onClick={event => {
             if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
             event.preventDefault()
             navigate(event.currentTarget.getAttribute('href'))
-          }}>View details</a>
+          }}>View details</a>}
       </article>
     })}</div>
     {!machines.length && <p>No machine breakdown available.</p>}
@@ -223,7 +254,7 @@ function YieldSummary({ processType, title, result, workOrder, extensions, canAp
 
   return <article className={`wo-yield-summary ${title === 'Insert' ? 'wo-yield-insert' : ''}`}>
     <div className="wo-yield-process-heading"><h2>{title}</h2>
-      <span>{available ? 'Production data available' : 'No production data'}</span></div>
+      <span>{result?.compressed ? 'Archived / Read only' : available ? 'Production data available' : 'No production data'}</span></div>
     <div className="wo-yield-summary-main">
       <div className="wo-yield-rates">
       <div className={`wo-yield-rate ${available ? 'has-results' : ''}`}
@@ -283,7 +314,7 @@ function YieldSummary({ processType, title, result, workOrder, extensions, canAp
       close={() => setSelectedNo(null)}>
       {selectedProgress?.extensionCount > 0 && <ExtensionSummary
         part={{ ...selectedProgress, pass: selectedPart.passQty }} workOrder={workOrder}
-        processType={processType} canApprove={canApprove} onSynced={onSynced}/>}
+        processType={processType} canApprove={canApprove && !result.compressed} onSynced={onSynced}/>}
     </PartYieldModal>}
   </article>
 }
@@ -382,6 +413,7 @@ function ProcessDetails({ title, result, workOrder, processType }) {
   return <section className={`wo-yield-detail ${title === 'Insert' ? 'wo-yield-insert' : ''}`}>
     <header className="wo-yield-detail-head">
       <div><small>{title.toUpperCase()} DETAILS</small><h2>{title} production performance</h2>
+        {result.compressed && <b className="wo-archive-label">Archived &middot; Read only</b>}
         <p>Latest result of each serial, attributed to the machine that reported it.</p></div>
       <strong>{available ? percent.format(result.yieldPercent) + '%' : '—'}<span>Yield</span></strong>
     </header>

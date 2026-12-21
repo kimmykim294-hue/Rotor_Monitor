@@ -70,7 +70,7 @@ function CloseOrder({item,processType,onDone}) {
         <div>{item.model} · PASS {item.actualQty.toLocaleString()} · WO target {item.targetQty.toLocaleString()}</div>
         {item.parts.map(p=><div key={p.partNo}>{p.partNo} · {p.passQty.toLocaleString()} / {p.targetQty?.toLocaleString() ?? '—'} pcs</div>)}
         <p>ปิดเฉพาะ Process นี้ ยกเลิกคิวและการส่งซ้ำไป MES รวมถึงรายการที่ส่งไม่สำเร็จ
-          ระบบจะเก็บรายละเอียดรายชิ้นอย่างน้อย 90 วันนับจากเวลาปิด แล้วจึงล้างรายละเอียดโดยเก็บยอดสรุปไว้ การปิดนี้ย้อนกลับไม่ได้</p>
+          ระบบจะเริ่มบีบอัดเมื่อปิดครบ 2 เดือน ดูรายละเอียดแบบอ่านอย่างเดียวใน WO Yield ได้จนครบ 1 ปีนับจากวันปิด การปิดนี้ย้อนกลับไม่ได้</p>
         <label>เหตุผลในการปิดงาน (8–1,000 ตัวอักษร)
           <textarea required minLength={8} maxLength={1000} value={note} disabled={busy}
             onChange={event=>setNote(event.target.value)} rows={3}/>

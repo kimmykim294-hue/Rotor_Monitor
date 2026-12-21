@@ -1,3 +1,4 @@
+using System.Text.Json;
 using RotorMonitor.Api.Infrastructure.Services;
 using RotorMonitor.Api.Monitoring.Services;
 using RotorMonitor.Api.Planning.Services;
@@ -91,13 +92,17 @@ public static class WorkOrderEndpoints
                 WHERE s."Id"=ANY({summaryIds}) AND t.plan_qty IS NOT NULL
                 ORDER BY s."Id",t.part_no
                 """).ToArrayAsync(cancellationToken);
+            var compressed = (await db.Database.SqlQuery<long>($"""
+                SELECT "Id" AS "Value" FROM work_order_process_summaries
+                WHERE "Id"=ANY({summaryIds}) AND archive_chunks IS NOT NULL
+                """).ToListAsync(cancellationToken)).ToHashSet();
             var partsBySummary = partRows.GroupBy(x => x.SummaryId).ToDictionary(x => x.Key, x => x.ToArray());
             var items = rows.Select(x =>
             {
                 var parts = partsBySummary.GetValueOrDefault(x.Id) ?? [];
                 return new
                 {
-                    x.workOrder, x.model, x.actualQty,
+                    x.workOrder, x.model, x.actualQty, compressed = compressed.Contains(x.Id),
                     targetQty = parts.Length == 0 ? x.legacyTargetQty : parts.Sum(p => p.TargetQty),
                     quantitySource = parts.Length == 0 ? "LEGACY" : "LOCAL_PART_TARGETS",
                     parts = parts.Select(p => new { p.PartNo, p.ActualQty, p.TargetQty }),
@@ -117,6 +122,8 @@ public static class WorkOrderEndpoints
             .WithTags("Work Orders").WithSummary("Create or update a WO and its target");
         group.MapGet("/work-orders/{workOrder}", GetByNumberAsync)
             .WithTags("Work Orders").WithSummary("Get a WO production summary");
+        group.MapGet("/work-orders/{workOrder}/archive", ReadArchiveAsync)
+            .WithTags("Work Orders").WithSummary("Read one machine page from a compressed work order");
         group.MapGet("/work-orders/{workOrder}/yield", GetYieldAsync)
             .RequireRateLimiting("dashboard")
             .WithTags("Work Orders").WithSummary("Get serial-based yield by production process");
@@ -149,6 +156,21 @@ public static class WorkOrderEndpoints
         catch { return false; }
     }
 
+    private static async Task<IResult> ReadArchiveAsync(string workOrder,string processType,string machineId,
+        int page,RotorMonitorDbContext db,CancellationToken ct)
+    {
+        if (!ProductionProcesses.All.Contains(processType) || page<1) return Results.BadRequest();
+        await using var snapshot=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,ct);
+        var id=await ProductionArchiveStore.FindAsync(db,workOrder,processType,ct);
+        if (id is null) return Results.NotFound();
+        var header=await ProductionArchiveStore.ReadAsync<ProductionArchiveStore.Header>(db,id.Value,0,ct);
+        if (!header.Machines.TryGetValue(machineId,out var numbers) || page>numbers.Length) return Results.NotFound();
+        var items=await ProductionArchiveStore.ReadAsync<ProductionArchiveStore.Item[]>(db,id.Value,numbers[page-1],ct);
+        return Results.Ok(new { page, pages=numbers.Length, items=items.Where(i=>i.Machine==machineId)
+            .Select(i=>new { values=i.Export(workOrder), attempt=i.Event.GetProperty("AttemptNo"),
+                failure=i.Event.GetProperty("FailureMessage"), latest=i.Data[2].ValueKind!=JsonValueKind.Null }) });
+    }
+
     private static IQueryable<SerialLatestResult> LatestForYield(
         RotorMonitorDbContext db, long orderId, string processType, bool singleOperation)
     {
@@ -171,7 +193,7 @@ public static class WorkOrderEndpoints
         processType = ProductionProcesses.Normalize(processType);
         if (!ProductionProcesses.All.Contains(processType))
             return Results.BadRequest(new { error = "Unsupported process." });
-        await using var snapshot = await db.Database.BeginTransactionAsync(
+        await using var snapshot = db.Database.CurrentTransaction != null ? null : await db.Database.BeginTransactionAsync(
             System.Data.IsolationLevel.RepeatableRead, token);
         var orderId = await db.WorkOrders.Where(x => x.WorkOrderNumber == workOrder)
             .Select(x => (long?)x.Id).SingleOrDefaultAsync(token);
@@ -182,6 +204,12 @@ public static class WorkOrderEndpoints
                 (x.CurrentPassQty > 0 || x.CurrentFailQty > 0 || x.CurrentTestFailQty > 0))
             .Select(x => new { x.Status, x.DetailRetentionStartedAt, x.DetailRetentionCompletedAt })
             .ToListAsync(token);
+        if (summaries.Any(x => x.Status == "ARCHIVED") &&
+            await ProductionArchiveStore.FindAsync(db,workOrder,processType,token) is long archive)
+        {
+            var header = await ProductionArchiveStore.ReadAsync<ProductionArchiveStore.Header>(db,archive,0,token);
+            return Results.Ok(byAngle ? header.Ang : header.Gav);
+        }
         // Never present a partial distribution during batched retention.
         if (summaries.Any(x => x.Status == "ARCHIVED" || x.DetailRetentionStartedAt != null ||
             x.DetailRetentionCompletedAt != null))
@@ -218,10 +246,21 @@ public static class WorkOrderEndpoints
         });
     }
 
+    internal static async Task<(JsonElement Yield, JsonElement Gav, JsonElement Ang)> CaptureYieldAsync(
+        RotorMonitorDbContext db, string wo, string process, CancellationToken ct)
+    {
+        static JsonElement Value(IResult result) =>
+            JsonSerializer.SerializeToElement(((IValueHttpResult)result).Value, JsonSerializerOptions.Web);
+        var yield = Value(await GetYieldAsync(wo,db,ct)).GetProperty("processes").EnumerateArray()
+            .Single(x => x.GetProperty("processType").GetString() == process);
+        return (yield, Value(await GetWeightDistributionAsync(wo,process,"gav",db,ct)),
+            Value(await GetWeightDistributionAsync(wo,process,"ang",db,ct)));
+    }
+
     private static async Task<IResult> GetYieldAsync(
         string workOrder, RotorMonitorDbContext db, CancellationToken cancellationToken)
     {
-        await using var snapshot = await db.Database.BeginTransactionAsync(
+        await using var snapshot = db.Database.CurrentTransaction != null ? null : await db.Database.BeginTransactionAsync(
             System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         var order = await db.WorkOrders.AsNoTracking()
             .Where(x => x.WorkOrderNumber == workOrder)
@@ -244,6 +283,14 @@ public static class WorkOrderEndpoints
                 processes.Add(new(processType, "NO_DATA"));
             else if (operations.Any(x => x.Status == "ARCHIVED"))
             {
+                if (await ProductionArchiveStore.FindAsync(db,workOrder,processType,cancellationToken) is long archive)
+                {
+                    var header = await ProductionArchiveStore.ReadAsync<ProductionArchiveStore.Header>(db,archive,0,cancellationToken);
+                    var saved = header.Yield.Deserialize<WorkOrderYieldProcess>(JsonSerializerOptions.Web)
+                        ?? throw new InvalidDataException("Invalid archived yield.");
+                    processes.Add(saved with { Compressed = true });
+                    continue;
+                }
                 if (operations.Length == 1)
                 {
                     var archived = await db.ProductionDailySummaries.AsNoTracking()
@@ -421,7 +468,7 @@ public static class WorkOrderEndpoints
         decimal? YieldPercent = null, decimal? NgYieldPercent = null,
         WorkOrderYieldMachine[]? Machines = null, string? MachineData = null,
         DateTimeOffset? StartedAt = null, DateTimeOffset? LatestOutputAt = null,
-        WorkOrderYieldPart[]? Parts = null)
+        WorkOrderYieldPart[]? Parts = null, bool Compressed = false)
     {
         public static WorkOrderYieldProcess FromCounts(string processType, int passQty, int failQty, int testFailQty,
             int targetQty, WorkOrderYieldMachine[] machines, string machineData,

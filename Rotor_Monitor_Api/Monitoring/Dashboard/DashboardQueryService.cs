@@ -19,7 +19,6 @@ public sealed partial class DashboardQueryService(
     IOptions<TimeOptions> timeOptions,
     IHttpClientFactory? clients = null, IHttpContextAccessor? httpContext = null,
     ILogger<DashboardQueryService>? logger = null, IServiceScopeFactory? scopes = null,
-    IOptions<RetentionOptions>? retentionOptions = null,
     WorkOrderCompletionNotifier? completionNotifier = null,
     HistoricalDashboardCache? historicalCache = null)
 {
@@ -372,7 +371,7 @@ public sealed partial class DashboardQueryService(
             }).ToListAsync(cancellationToken);
         var fromDate = from.ToOffset(_plantOffset).Date;
         var toDate = to.ToOffset(_plantOffset).Date;
-        var archived = await db.ProductionDailySummaries.AsNoTracking()
+        var archived = await db.ProductionDailySummaries.FromSqlRaw("SELECT * FROM production_daily_fallback").AsNoTracking()
             .Where(x => x.ProductionDate >= fromDate && x.ProductionDate <= toDate &&
                 x.ProcessType == ProductionProcesses.Normalize(parameters.ProcessType) &&
                 (string.IsNullOrWhiteSpace(parameters.MachineId) || x.Machine.MachineId == parameters.MachineId.Trim()))
